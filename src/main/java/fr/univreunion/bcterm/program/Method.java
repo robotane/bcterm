@@ -144,11 +144,32 @@ public class Method {
     private void executeRecursive(BasicBlock currentBlock, JVMState currentState,
             Set<JVMState> finalStates, Set<BasicBlock> visitedInPath, AbstractAnalysisEngine analysisEngine) {
 
+        // Back-edge: abstract fixpoint has converged but the concrete loop may still
+        // have an exit path reachable. Execute the block fully (ignoring fixpoint) and
+        // explore only the exit successors (those not already on the current path).
+        if (visitedInPath.contains(currentBlock)) {
+            logger.info(() -> "Back edge to block " + currentBlock.getId() + " in method " + name
+                    + " — executing fully to find loop exit");
+
+            JVMState stateAfterBackEdge = executeBlock(currentBlock, currentState, analysisEngine, true);
+            if (stateAfterBackEdge == null) {
+                return;
+            }
+
+            for (BasicBlock nextBlock : getBlockSuccessors(currentBlock)) {
+                if (!visitedInPath.contains(nextBlock)) {
+                    executeRecursive(nextBlock, new JVMState(stateAfterBackEdge, true, false), finalStates,
+                            new HashSet<>(visitedInPath), analysisEngine);
+                }
+            }
+            return;
+        }
+
         visitedInPath.add(currentBlock);
 
         logger.fine(() -> "Executing block " + currentBlock.getId() + " in method " + name);
 
-        JVMState stateAfterBlock = executeBlock(currentBlock, currentState, analysisEngine);
+        JVMState stateAfterBlock = executeBlock(currentBlock, currentState, analysisEngine, false);
 
         if (stateAfterBlock == null) {
             logger.warning(() -> "Execution of block " + currentBlock.getId() + " failed in method " + name);
@@ -169,7 +190,9 @@ public class Method {
             finalStates.add(stateAfterBlock.deepCopy());
         } else {
             for (BasicBlock nextBlock : nextBlocks) {
-                executeRecursive(nextBlock, stateAfterBlock.deepCopy(), finalStates,
+                // Share the heap so callee side-effects (putfield, new) are visible to the
+                // caller, but give each branch its own locals and stack to prevent corruption.
+                executeRecursive(nextBlock, new JVMState(stateAfterBlock, true, false), finalStates,
                         new HashSet<>(visitedInPath), analysisEngine);
             }
         }
@@ -177,7 +200,8 @@ public class Method {
         visitedInPath.remove(currentBlock);
     }
 
-    private JVMState executeBlock(BasicBlock block, JVMState state, AbstractAnalysisEngine analysisEngine) {
+    private JVMState executeBlock(BasicBlock block, JVMState state, AbstractAnalysisEngine analysisEngine,
+            boolean ignoreFixpoint) {
         if (block == null || state == null) {
             return null;
         }
@@ -213,7 +237,13 @@ public class Method {
             if (executionSucceeded) {
                 analysisSucceeded = analysisEngine.analyze(instruction);
                 if (!analysisSucceeded) {
-                    logger.info(() -> "  Fixpoint reached: " + instruction);
+                    if (ignoreFixpoint) {
+                        // Back-edge traversal: fixpoint is already known; continue executing
+                        analysisSucceeded = true;
+                        logger.fine(() -> "  Back-edge: ignoring fixpoint for " + instruction);
+                    } else {
+                        logger.info(() -> "  Fixpoint reached: " + instruction);
+                    }
                 } else {
                     logger.info(() -> "  " + instruction + " " + instructionLabel);
                 }
