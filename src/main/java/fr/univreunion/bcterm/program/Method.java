@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Collections;
 
 import fr.univreunion.bcterm.analysis.AbstractAnalysisEngine;
 import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
@@ -107,6 +108,7 @@ public class Method {
 
     // Sentinel returned by executeBlock when the loop fixpoint is reached (not an error)
     private static final JVMState LOOP_CONVERGED = new JVMState();
+    private static final int MAX_LOOP_UNROLLING = 10;
 
     public Set<JVMState> execute(JVMState initialState, AbstractAnalysisEngine analysisEngine) {
         return execute(initialState, analysisEngine, null);
@@ -143,24 +145,37 @@ public class Method {
 
     private void executeRecursive(BasicBlock currentBlock, JVMState currentState,
             Set<JVMState> finalStates, Set<BasicBlock> visitedInPath, AbstractAnalysisEngine analysisEngine) {
+        executeRecursive(currentBlock, currentState, finalStates, visitedInPath, analysisEngine, new HashMap<>());
+    }
 
-        // Back-edge: abstract fixpoint has converged but the concrete loop may still
-        // have an exit path reachable. Execute the block fully (ignoring fixpoint) and
-        // explore only the exit successors (those not already on the current path).
+    private void executeRecursive(BasicBlock currentBlock, JVMState currentState,
+            Set<JVMState> finalStates, Set<BasicBlock> visitedInPath, AbstractAnalysisEngine analysisEngine,
+            Map<BasicBlock, Integer> backEdgeCounts) {
+
         if (visitedInPath.contains(currentBlock)) {
+            int count = backEdgeCounts.getOrDefault(currentBlock, 0);
+            if (count >= MAX_LOOP_UNROLLING) {
+                logger.fine(() -> "Max loop unrolling reached for block " + currentBlock.getId());
+                return;
+            }
+            Map<BasicBlock, Integer> newCounts = new HashMap<>(backEdgeCounts);
+            newCounts.put(currentBlock, count + 1);
+
             logger.info(() -> "Back edge to block " + currentBlock.getId() + " in method " + name
-                    + " — executing fully to find loop exit");
+                    + " — executing fully to find loop exit (iteration " + (count + 1) + ")");
 
             JVMState stateAfterBackEdge = executeBlock(currentBlock, currentState, analysisEngine, true);
             if (stateAfterBackEdge == null) {
                 return;
             }
 
+            // Use a fresh visited set with only the back-edge block so that ALL successors
+            // (including those already on the original path) can be explored from here.
+            Set<BasicBlock> backEdgeVisited = new HashSet<>(Collections.singleton(currentBlock));
+
             for (BasicBlock nextBlock : getBlockSuccessors(currentBlock)) {
-                if (!visitedInPath.contains(nextBlock)) {
-                    executeRecursive(nextBlock, new JVMState(stateAfterBackEdge, true, false), finalStates,
-                            new HashSet<>(visitedInPath), analysisEngine);
-                }
+                executeRecursive(nextBlock, new JVMState(stateAfterBackEdge, true, false), finalStates,
+                        new HashSet<>(backEdgeVisited), analysisEngine, newCounts);
             }
             return;
         }
@@ -193,7 +208,7 @@ public class Method {
                 // Share the heap so callee side-effects (putfield, new) are visible to the
                 // caller, but give each branch its own locals and stack to prevent corruption.
                 executeRecursive(nextBlock, new JVMState(stateAfterBlock, true, false), finalStates,
-                        new HashSet<>(visitedInPath), analysisEngine);
+                        new HashSet<>(visitedInPath), analysisEngine, backEdgeCounts);
             }
         }
 
