@@ -117,4 +117,8 @@ public class AliasingAnalysisEngine implements AbstractAnalysisEngine {
     public Map<BytecodeInstruction, AliasingState> getCurrentInstructionState() {
         return currentInstructionState;
     }
+
+    public static Map<BytecodeInstruction, AliasingState> getMethodInstructionStates(String methodCallId) {
+        return methodInstructionStates.get(methodCallId);
+    }
 }

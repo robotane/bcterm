@@ -2,6 +2,7 @@ package fr.univreunion.bcterm;
 
 import fr.univreunion.bcterm.analysis.aliasing.AliasingAnalysisEngine;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAnalysisEngine;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthAnalysisEngine;
 import fr.univreunion.bcterm.analysis.sharing.SharingAnalysisEngine;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.jvm.state.Value;
@@ -45,6 +46,7 @@ public class ExampleRunner {
         runAliasingAnalysis(program);
         runSharingAnalysis(program);
         runCyclicityAnalysis(program);
+        runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
             program.getMethods().values().forEach(method -> method.saveToFile());
@@ -104,6 +106,25 @@ public class ExampleRunner {
 
         logger.info(() -> "Final state after cyclicity analysis:");
         for (JVMState state : cyclicityAnalysisResults) {
+            logger.info(() -> "Local variables: " + state.getLocalVariablesSize());
+            logger.info(() -> "Stack size: " + state.getStackSize());
+            logger.info(() -> state.toDetailedString());
+        }
+    }
+
+    private static void runPathLengthAnalysis(Program program) {
+        JVMState initialState = new JVMState();
+        initialState.setLocalVariable(0, Value.NULL);
+
+        logger.info(() -> "========================================");
+        logger.info(() -> "EXECUTING PROGRAM WITH PATH-LENGTH ANALYSIS");
+        logger.info(() -> "========================================");
+
+        PathLengthAnalysisEngine pathLengthEngine = new PathLengthAnalysisEngine();
+        Set<JVMState> pathLengthResults = program.execute(initialState, pathLengthEngine);
+
+        logger.info(() -> "Final state after path-length analysis:");
+        for (JVMState state : pathLengthResults) {
             logger.info(() -> "Local variables: " + state.getLocalVariablesSize());
             logger.info(() -> "Stack size: " + state.getStackSize());
             logger.info(() -> state.toDetailedString());

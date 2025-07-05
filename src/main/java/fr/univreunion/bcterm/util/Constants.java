@@ -16,6 +16,7 @@ public class Constants {
     public static final String ANALYSIS_RESULT_LOCAL_VARS_AND_STACK = "localVarsAndStack";
     public static final String ANALYSIS_RESULT_CYCLIC_VARS = "cyclicVars";
     public static final String ANALYSIS_RESULT_ALIAS_PAIRS = "aliasPairs";
+    public static final String ANALYSIS_RESULT_PATH_LENGTH = "pathLength";
     public static final String ANALYSIS_RESULT_ALL = "all";
 
     // File generation constants

@@ -9,6 +9,7 @@ import fr.univreunion.bcterm.analysis.aliasing.AliasPair;
 import fr.univreunion.bcterm.analysis.aliasing.AliasingAbstractInterpreter;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAbstractInterpreter;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthValue;
 import fr.univreunion.bcterm.analysis.sharing.SharingPair;
 import fr.univreunion.bcterm.analysis.sharing.SharingAbstractInterpreter;
 import fr.univreunion.bcterm.jvm.state.JVMState;
@@ -89,6 +90,14 @@ public abstract class BytecodeInstruction {
             }
             builtLabel.append(aliasPairs);
         }
+
+        String pathLength = getLabelFor(Constants.ANALYSIS_RESULT_PATH_LENGTH);
+        if (!pathLength.isEmpty()) {
+            if (builtLabel.length() > 0) {
+                builtLabel.append(",");
+            }
+            builtLabel.append(pathLength);
+        }
         return builtLabel.toString();
     }
 
@@ -155,6 +164,19 @@ public abstract class BytecodeInstruction {
                 return analysisResults.get(Constants.ANALYSIS_RESULT_LOCAL_VARS_COUNT).toString();
             case Constants.ANALYSIS_RESULT_STACK_SIZE:
                 return analysisResults.get(Constants.ANALYSIS_RESULT_STACK_SIZE).toString();
+            case Constants.ANALYSIS_RESULT_PATH_LENGTH:
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, PathLengthValue> plMap =
+                        (java.util.Map<String, PathLengthValue>) value;
+                if (plMap.isEmpty()) return "{}";
+                StringBuilder pl = new StringBuilder("{");
+                boolean plFirst = true;
+                for (java.util.Map.Entry<String, PathLengthValue> e : plMap.entrySet()) {
+                    if (!plFirst) pl.append(",");
+                    pl.append(e.getKey()).append(":").append(e.getValue());
+                    plFirst = false;
+                }
+                return pl.append("}").toString();
             case Constants.ANALYSIS_RESULT_ALL:
                 return getLabel();
             default:
