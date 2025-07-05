@@ -26,17 +26,15 @@ public class CyclicityAnalysisEngine implements AbstractAnalysisEngine {
         CyclicityAbstractInterpreter.execute(instruction, currentState, currentMethodCall);
 
         if (currentInstructionState.containsKey(instruction)) {
-            logger.warning("Warning: Instruction already analyzed for cyclicity");
             CyclicityState oldState = currentInstructionState.get(instruction);
-            logger.info(() -> "Before: " + oldState);
-            logger.info(() -> "After: " + newState);
-
             CyclicityState lub = computeLUB(oldState, newState);
-            logger.info(() -> "LUB: " + lub);
 
             if (lub.getPossiblyCyclicVariables().equals(oldState.getPossiblyCyclicVariables())) {
-                return false;
+                return false;  // fixpoint reached
             }
+
+            currentInstructionState.put(instruction, lub);
+            return true;
         }
 
         currentInstructionState.put(instruction, newState);

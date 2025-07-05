@@ -26,17 +26,15 @@ public class AliasingAnalysisEngine implements AbstractAnalysisEngine {
         AliasingAbstractInterpreter.execute(instruction, currentState, currentMethodCall);
 
         if (currentInstructionState.containsKey(instruction)) {
-            logger.warning(() -> "Warning: Instruction already analyzed");
             AliasingState oldState = currentInstructionState.get(instruction);
-            logger.info(() -> "Before: " + oldState);
-            logger.info(() -> "After: " + newState);
-
             AliasingState lub = computeLUB(oldState, newState);
-            logger.info(() -> "LUB: " + lub);
 
             if (lub.getAliasPairs().equals(oldState.getAliasPairs())) {
-                return false;
+                return false;  // fixpoint reached
             }
+
+            currentInstructionState.put(instruction, lub);
+            return true;
         }
 
         currentInstructionState.put(instruction, newState);

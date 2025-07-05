@@ -105,6 +105,9 @@ public class Method {
         this.program = program;
     }
 
+    // Sentinel returned by executeBlock when the loop fixpoint is reached (not an error)
+    private static final JVMState LOOP_CONVERGED = new JVMState();
+
     public Set<JVMState> execute(JVMState initialState, AbstractAnalysisEngine analysisEngine) {
         return execute(initialState, analysisEngine, null);
     }
@@ -153,6 +156,12 @@ public class Method {
             return;
         }
 
+        if (stateAfterBlock == LOOP_CONVERGED) {
+            logger.info(() -> "Fixpoint reached in block " + currentBlock.getId() + " in method " + name);
+            visitedInPath.remove(currentBlock);
+            return;
+        }
+
         Set<BasicBlock> nextBlocks = getBlockSuccessors(currentBlock);
 
         if (nextBlocks.isEmpty()) {
@@ -160,12 +169,11 @@ public class Method {
             finalStates.add(stateAfterBlock.deepCopy());
         } else {
             for (BasicBlock nextBlock : nextBlocks) {
-                executeRecursive(nextBlock, stateAfterBlock, finalStates,
+                executeRecursive(nextBlock, stateAfterBlock.deepCopy(), finalStates,
                         new HashSet<>(visitedInPath), analysisEngine);
             }
         }
 
-        // Remove the block from visited path before going back up
         visitedInPath.remove(currentBlock);
     }
 
@@ -205,7 +213,7 @@ public class Method {
             if (executionSucceeded) {
                 analysisSucceeded = analysisEngine.analyze(instruction);
                 if (!analysisSucceeded) {
-                    logger.warning("  Analysis failed");
+                    logger.info(() -> "  Fixpoint reached: " + instruction);
                 } else {
                     logger.info(() -> "  " + instruction + " " + instructionLabel);
                 }
@@ -228,11 +236,14 @@ public class Method {
                     MemoryGraphGenerator.generateMemoryGraph(oldState, memoryGraphPath, instruction, analysisEngine,
                             Constants.MEMORY_GRAPH_SHOW_OBJECTS, Constants.MEMORY_GRAPH_SHOW_PRIMITIVES);
                 }
-
             }
 
-            if (!executionSucceeded || !analysisSucceeded) {
+            if (!executionSucceeded) {
                 return null;
+            }
+
+            if (!analysisSucceeded) {
+                return LOOP_CONVERGED;
             }
         }
 

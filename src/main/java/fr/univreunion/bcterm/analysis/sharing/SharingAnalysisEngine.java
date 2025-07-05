@@ -26,17 +26,15 @@ public class SharingAnalysisEngine implements AbstractAnalysisEngine {
         SharingAbstractInterpreter.execute(instruction, currentState, currentMethodCall);
 
         if (currentInstructionState.containsKey(instruction)) {
-            logger.warning("Warning: Instruction already analyzed");
             SharingState oldState = currentInstructionState.get(instruction);
-            logger.info(() -> "Before: " + oldState);
-            logger.info(() -> "After: " + newState);
-
             SharingState lub = computeLUB(oldState, newState);
-            logger.info(() -> "LUB: " + lub);
 
             if (lub.getSharingPairs().equals(oldState.getSharingPairs())) {
-                return false;
+                return false;  // fixpoint reached
             }
+
+            currentInstructionState.put(instruction, lub);
+            return true;
         }
 
         currentInstructionState.put(instruction, newState);
