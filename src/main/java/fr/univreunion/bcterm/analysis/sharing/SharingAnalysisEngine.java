@@ -19,6 +19,7 @@ public class SharingAnalysisEngine implements AbstractAnalysisEngine {
     private String currentMethodCall = null;
     private SharingState currentState = null;
     private static Map<BytecodeInstruction, SharingState> currentInstructionState = new HashMap<>();
+    private static SharingState lastCalleeState = null;
 
     @Override
     public boolean analyze(BytecodeInstruction instruction) {
@@ -43,12 +44,20 @@ public class SharingAnalysisEngine implements AbstractAnalysisEngine {
 
     @Override
     public void setCurrentMethodCall(String methodCallId) {
+        if (methodStates.containsKey(methodCallId) && currentState != null) {
+            lastCalleeState = currentState.copy();
+        }
         this.currentMethodCall = methodCallId;
         methodInstructionStates.putIfAbsent(methodCallId, new HashMap<>());
         methodStates.putIfAbsent(methodCallId, new SharingState());
         SharingAnalysisEngine.currentInstructionState = methodInstructionStates.get(methodCallId);
-
         currentState = methodStates.get(methodCallId);
+    }
+
+    public static SharingState consumeLastCalleeState() {
+        SharingState s = lastCalleeState;
+        lastCalleeState = null;
+        return s;
     }
 
     public String getCurrentMethodCall() {
@@ -80,6 +89,7 @@ public class SharingAnalysisEngine implements AbstractAnalysisEngine {
         currentInstructionState = null;
         currentMethodCall = null;
         currentState = null;
+        lastCalleeState = null;
     }
 
     @Override
@@ -120,5 +130,17 @@ public class SharingAnalysisEngine implements AbstractAnalysisEngine {
     @Override
     public Map<BytecodeInstruction, SharingState> getCurrentInstructionState() {
         return currentInstructionState;
+    }
+
+    @Override
+    public Object snapshotCurrentState() {
+        return currentState != null ? currentState.copy() : new SharingState();
+    }
+
+    @Override
+    public void restoreCurrentState(Object snapshot) {
+        SharingState restored = ((SharingState) snapshot).copy();
+        methodStates.put(currentMethodCall, restored);
+        currentState = restored;
     }
 }

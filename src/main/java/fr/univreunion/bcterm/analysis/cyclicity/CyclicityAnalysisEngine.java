@@ -121,4 +121,16 @@ public class CyclicityAnalysisEngine implements AbstractAnalysisEngine {
     public Map<BytecodeInstruction, CyclicityState> getCurrentInstructionState() {
         return currentInstructionState;
     }
+
+    @Override
+    public Object snapshotCurrentState() {
+        return currentState != null ? currentState.deepCopy() : new CyclicityState();
+    }
+
+    @Override
+    public void restoreCurrentState(Object snapshot) {
+        CyclicityState restored = ((CyclicityState) snapshot).deepCopy();
+        methodStates.put(currentMethodCall, restored);
+        currentState = restored;
+    }
 }

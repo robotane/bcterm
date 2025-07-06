@@ -33,6 +33,7 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
     private String currentMethodCall = null;
     private PathLengthState currentState = null;
     private static Map<BytecodeInstruction, PathLengthState> currentInstructionState = new HashMap<>();
+    private static PathLengthState lastCalleeState = null;
 
     // ---- AbstractAnalysisEngine interface ----------------------------
 
@@ -43,13 +44,13 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
 
         if (currentInstructionState.containsKey(instruction)) {
             PathLengthState oldState = currentInstructionState.get(instruction);
-            PathLengthState lub = oldState.union(stateBefore);
+            PathLengthState joined = oldState.union(stateBefore);
 
-            if (lub.getPathLengths().equals(oldState.getPathLengths())) {
+            if (joined.equals(oldState)) {
                 return false;  // fixpoint reached
             }
 
-            currentInstructionState.put(instruction, lub);
+            currentInstructionState.put(instruction, joined);
             return true;
         }
 
@@ -59,6 +60,10 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
 
     @Override
     public void setCurrentMethodCall(String methodCallId) {
+        // Switching back to an already-known caller context = callee-return transition
+        if (methodStates.containsKey(methodCallId) && currentState != null) {
+            lastCalleeState = currentState.copy();
+        }
         this.currentMethodCall = methodCallId;
         methodInstructionStates.putIfAbsent(methodCallId, new HashMap<>());
         methodStates.putIfAbsent(methodCallId, new PathLengthState());
@@ -78,6 +83,13 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
         currentInstructionState = new HashMap<>();
         currentMethodCall = null;
         currentState = null;
+        lastCalleeState = null;
+    }
+
+    public static PathLengthState consumeLastCalleeState() {
+        PathLengthState s = lastCalleeState;
+        lastCalleeState = null;
+        return s;
     }
 
     @Override
@@ -87,7 +99,7 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
 
     @Override
     public Object getCurrentAnalysisResults() {
-        return getCurrentState().getPathLengths();
+        return getCurrentState().copy();
     }
 
     @Override
@@ -110,6 +122,18 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
     @Override
     public Map<BytecodeInstruction, PathLengthState> getCurrentInstructionState() {
         return currentInstructionState;
+    }
+
+    @Override
+    public Object snapshotCurrentState() {
+        return currentState != null ? currentState.copy() : new PathLengthState();
+    }
+
+    @Override
+    public void restoreCurrentState(Object snapshot) {
+        PathLengthState restored = ((PathLengthState) snapshot).copy();
+        methodStates.put(currentMethodCall, restored);
+        currentState = restored;
     }
 
     // ---- Static accessor (used by downstream analyses) ---------------

@@ -55,4 +55,20 @@ public interface AbstractAnalysisEngine {
     Map<BytecodeInstruction, ?> getCurrentInstructionState();
 
     Object getCurrentState();
+
+    /**
+     * Captures a snapshot of the engine's current abstract state so that it can be
+     * restored before each branch is explored (prevents state contamination when
+     * multiple successors share a single mutable engine state).
+     *
+     * @return an opaque snapshot object understood by {@link #restoreCurrentState}
+     */
+    Object snapshotCurrentState();
+
+    /**
+     * Restores the engine's abstract state to a previously captured snapshot.
+     *
+     * @param snapshot the object returned by a prior call to {@link #snapshotCurrentState}
+     */
+    void restoreCurrentState(Object snapshot);
 }

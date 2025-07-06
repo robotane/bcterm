@@ -173,7 +173,9 @@ public class Method {
             // (including those already on the original path) can be explored from here.
             Set<BasicBlock> backEdgeVisited = new HashSet<>(Collections.singleton(currentBlock));
 
+            Object savedBackEdgeState = analysisEngine.snapshotCurrentState();
             for (BasicBlock nextBlock : getBlockSuccessors(currentBlock)) {
+                analysisEngine.restoreCurrentState(savedBackEdgeState);
                 executeRecursive(nextBlock, new JVMState(stateAfterBackEdge, true, false), finalStates,
                         new HashSet<>(backEdgeVisited), analysisEngine, newCounts);
             }
@@ -194,6 +196,10 @@ public class Method {
 
         if (stateAfterBlock == LOOP_CONVERGED) {
             logger.info(() -> "Fixpoint reached in block " + currentBlock.getId() + " in method " + name);
+            if (getBlockSuccessors(currentBlock).isEmpty()) {
+                // Terminal block converged at fixpoint — the loop exited here; record exit state.
+                finalStates.add(currentState.deepCopy());
+            }
             visitedInPath.remove(currentBlock);
             return;
         }
@@ -204,9 +210,11 @@ public class Method {
             logger.fine(() -> "End of path at block " + currentBlock.getId() + " in method " + name);
             finalStates.add(stateAfterBlock.deepCopy());
         } else {
+            Object savedAnalysisState = analysisEngine.snapshotCurrentState();
             for (BasicBlock nextBlock : nextBlocks) {
                 // Share the heap so callee side-effects (putfield, new) are visible to the
                 // caller, but give each branch its own locals and stack to prevent corruption.
+                analysisEngine.restoreCurrentState(savedAnalysisState);
                 executeRecursive(nextBlock, new JVMState(stateAfterBlock, true, false), finalStates,
                         new HashSet<>(visitedInPath), analysisEngine, backEdgeCounts);
             }

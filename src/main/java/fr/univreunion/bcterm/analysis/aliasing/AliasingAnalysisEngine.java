@@ -121,4 +121,16 @@ public class AliasingAnalysisEngine implements AbstractAnalysisEngine {
     public static Map<BytecodeInstruction, AliasingState> getMethodInstructionStates(String methodCallId) {
         return methodInstructionStates.get(methodCallId);
     }
+
+    @Override
+    public Object snapshotCurrentState() {
+        return currentState != null ? currentState.copy() : new AliasingState();
+    }
+
+    @Override
+    public void restoreCurrentState(Object snapshot) {
+        AliasingState restored = ((AliasingState) snapshot).copy();
+        methodStates.put(currentMethodCall, restored);
+        currentState = restored;
+    }
 }
