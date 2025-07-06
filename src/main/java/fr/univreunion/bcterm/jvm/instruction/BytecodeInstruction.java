@@ -9,6 +9,7 @@ import fr.univreunion.bcterm.analysis.aliasing.AliasPair;
 import fr.univreunion.bcterm.analysis.aliasing.AliasingAbstractInterpreter;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAbstractInterpreter;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthState;
 import fr.univreunion.bcterm.analysis.pathlength.PathLengthValue;
 import fr.univreunion.bcterm.analysis.sharing.SharingPair;
 import fr.univreunion.bcterm.analysis.sharing.SharingAbstractInterpreter;
@@ -165,6 +166,8 @@ public abstract class BytecodeInstruction {
             case Constants.ANALYSIS_RESULT_STACK_SIZE:
                 return analysisResults.get(Constants.ANALYSIS_RESULT_STACK_SIZE).toString();
             case Constants.ANALYSIS_RESULT_PATH_LENGTH:
+                if (value instanceof PathLengthState)
+                    return ((PathLengthState) value).formatForLabel();
                 @SuppressWarnings("unchecked")
                 java.util.Map<String, PathLengthValue> plMap =
                         (java.util.Map<String, PathLengthValue>) value;
@@ -182,6 +185,42 @@ public abstract class BytecodeInstruction {
             default:
                 return value.toString();
         }
+    }
+
+    /**
+     * Generates a DOT-formatted label for graph visualization.
+     * For "all": multi-line format with labelled sections per analysis.
+     * For a specific key: localVarsAndStack context followed by the analysis result.
+     */
+    public String getDOTLabel(String key) {
+        if (key == null || key.isEmpty()) {
+            return "";
+        }
+
+        if (key.equals(Constants.ANALYSIS_RESULT_ALL)) {
+            StringBuilder sb = new StringBuilder();
+            String ctx = getLabelFor(Constants.ANALYSIS_RESULT_LOCAL_VARS_AND_STACK);
+            if (!ctx.isEmpty()) sb.append(ctx);
+
+            String alias = getLabelFor(Constants.ANALYSIS_RESULT_ALIAS_PAIRS);
+            if (!alias.isEmpty()) sb.append("\\lA:").append(alias);
+
+            String sharing = getLabelFor(Constants.ANALYSIS_RESULT_SHARING_PAIRS);
+            if (!sharing.isEmpty()) sb.append("\\lS:").append(sharing);
+
+            String cyclic = getLabelFor(Constants.ANALYSIS_RESULT_CYCLIC_VARS);
+            if (!cyclic.isEmpty()) sb.append("\\lC:").append(cyclic);
+
+            String pl = getLabelFor(Constants.ANALYSIS_RESULT_PATH_LENGTH);
+            if (!pl.isEmpty()) sb.append("\\lPL:").append(pl);
+
+            return sb.toString();
+        }
+
+        String ctx = getLabelFor(Constants.ANALYSIS_RESULT_LOCAL_VARS_AND_STACK);
+        String specific = getLabelFor(key);
+        if (specific.isEmpty()) return ctx;
+        return ctx.isEmpty() ? specific : ctx + "," + specific;
     }
 
     public void addAnalysisResult(String key, Object value) {

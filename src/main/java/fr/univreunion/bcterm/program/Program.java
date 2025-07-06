@@ -262,6 +262,43 @@ public class Program {
         }
     }
 
+    public void saveToFile(String labelKey, String extension, String filenameSuffix) {
+        String dot = toDOT(labelKey);
+        String suffix = (filenameSuffix != null && !filenameSuffix.isEmpty()) ? "_" + filenameSuffix : "";
+        String filename = this.name + suffix;
+        String programDir = Constants.GENERATED_DIR + File.separator + this.name;
+
+        try {
+            File generatedDir = new File(programDir);
+            if (!generatedDir.exists()) {
+                generatedDir.mkdirs();
+            }
+
+            File dotFile = new File(generatedDir, filename + Constants.DOT_FILE_EXTENSION);
+            File outputFile = new File(generatedDir, filename + "." + extension);
+            try (FileWriter writer = new FileWriter(dotFile)) {
+                writer.write(dot);
+                logger.info(() -> "Generated " + dotFile + " successfully.");
+            } catch (IOException e) {
+                logger.severe(() -> "Error generating dot file: " + e.getMessage());
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(
+                    Constants.DOT_COMMAND,
+                    Constants.DOT_TYPE_FLAG_PREFIX + extension,
+                    dotFile.getAbsolutePath(),
+                    Constants.DOT_OUTPUT_FLAG,
+                    outputFile.getAbsolutePath());
+            Process process = pb.start();
+            process.waitFor();
+
+            logger.info(() -> "Generated " + outputFile + " successfully.");
+
+        } catch (IOException | InterruptedException e) {
+            logger.severe(() -> "Error generating image. Make sure GraphViz is installed.\n" + e.getMessage());
+        }
+    }
+
     /**
      * Saves the program's DOT graph representation to a file as a PNG image.
      *

@@ -423,6 +423,45 @@ public class Method {
         }
     }
 
+    public void saveToFile(String labelKey, String extension, String filenameSuffix) {
+        String dot = toDOT(-1, labelKey);
+        String suffix = (filenameSuffix != null && !filenameSuffix.isEmpty()) ? "_" + filenameSuffix : "";
+        String filename = cleanString(name) + suffix;
+        String programName = program.getName();
+        String programDir = Constants.GENERATED_DIR + File.separator + programName;
+
+        try {
+            File generatedDir = new File(programDir);
+            if (!generatedDir.exists()) {
+                generatedDir.mkdirs();
+            }
+
+            File dotFile = new File(generatedDir, filename + Constants.DOT_FILE_EXTENSION);
+            File outputFile = new File(generatedDir, filename + "." + extension);
+
+            try (FileWriter writer = new FileWriter(dotFile)) {
+                writer.write(dot);
+                logger.info(() -> "Generated " + dotFile + " successfully.");
+            } catch (IOException e) {
+                logger.severe(() -> "Error generating dot file: " + e.getMessage());
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(
+                    Constants.DOT_COMMAND,
+                    Constants.DOT_TYPE_FLAG_PREFIX + extension,
+                    dotFile.getAbsolutePath(),
+                    Constants.DOT_OUTPUT_FLAG,
+                    outputFile.getAbsolutePath());
+            Process process = pb.start();
+            process.waitFor();
+
+            logger.info(() -> "Generated " + outputFile + " successfully.");
+
+        } catch (IOException | InterruptedException e) {
+            logger.severe(() -> "Error generating image. Make sure GraphViz is installed.\n" + e.getMessage());
+        }
+    }
+
     /**
      * Saves the method's control flow graph as a PNG file using the specified label
      * key.

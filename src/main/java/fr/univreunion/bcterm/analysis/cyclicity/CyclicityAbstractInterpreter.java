@@ -157,16 +157,19 @@ public class CyclicityAbstractInterpreter {
         SharingState sharingState = SharingAnalysisEngine.getMethodInstructionStates(currentMethodCall)
                 .get(instruction);
 
-        Set<String> allSharingVariables = new java.util.HashSet<>();
-        if (sharingState != null) {
+        // Only propagate cyclicity through a call when at least one argument is
+        // already possibly cyclic — otherwise a call on fresh/acyclic objects cannot
+        // introduce cycles (e.g. new Node(null)).
+        boolean anyParamCyclic = params.stream().anyMatch(state::isPossiblyCyclic);
+        if (anyParamCyclic && sharingState != null) {
+            Set<String> allSharingVariables = new java.util.HashSet<>();
             for (String paramVar : params) {
                 allSharingVariables.addAll(sharingState.getSharingVarsWith(paramVar));
             }
+            for (String var : allSharingVariables) {
+                state.addPossiblyCyclic(var);
+            }
         }
-
-         for (String var : allSharingVariables) {
-             state.addPossiblyCyclic(var);
-         }
 
         for (String paramVar : params) {
             state.removePossiblyCyclic(paramVar);
@@ -175,7 +178,7 @@ public class CyclicityAbstractInterpreter {
         if (!instruction.getReturnType().equals("void")) {
             String resultVar = "s" + state.getStackSize();
             state.pushToStack(resultVar);
-
+            // A non-void return from an unknown callee is conservatively cyclic
             state.addPossiblyCyclic(resultVar);
         }
     }
@@ -186,7 +189,8 @@ public class CyclicityAbstractInterpreter {
 
         state.pushToStack(resultVar);
 
-        if (state.isPossiblyCyclic(objectVar)) {
+        // Primitive fields (int, boolean, etc.) cannot form cyclic structures
+        if (!instruction.isPrimitiveField() && state.isPossiblyCyclic(objectVar)) {
             state.addPossiblyCyclic(resultVar);
         }
         state.removePossiblyCyclic(objectVar);

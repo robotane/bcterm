@@ -49,8 +49,22 @@ public class ExampleRunner {
         runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
-            program.getMethods().values().forEach(method -> method.saveToFile(Constants.ANALYSIS_RESULT_ALL));
+            String ext = Constants.DEFAULT_GRAPH_EXTENSION;
+            program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_ALL));
             program.saveToFile(Constants.ANALYSIS_RESULT_ALL);
+
+            program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_ALIAS_PAIRS, ext, "aliasing"));
+            program.saveToFile(Constants.ANALYSIS_RESULT_ALIAS_PAIRS, ext, "aliasing");
+
+            program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_SHARING_PAIRS, ext, "sharing"));
+            program.saveToFile(Constants.ANALYSIS_RESULT_SHARING_PAIRS, ext, "sharing");
+
+            program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_CYCLIC_VARS, ext, "cyclicity"));
+            program.saveToFile(Constants.ANALYSIS_RESULT_CYCLIC_VARS, ext, "cyclicity");
+
+            program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_PATH_LENGTH, ext, "pathlength"));
+            program.saveToFile(Constants.ANALYSIS_RESULT_PATH_LENGTH, ext, "pathlength");
+
             MemoryGraphGenerator.generateImagesFromDotFiles(programDir);
         }
     }
