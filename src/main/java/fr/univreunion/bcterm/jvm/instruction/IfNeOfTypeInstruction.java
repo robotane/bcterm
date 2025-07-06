@@ -1,9 +1,7 @@
 package fr.univreunion.bcterm.jvm.instruction;
 
-import fr.univreunion.bcterm.jvm.state.IntegerValue;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.jvm.state.LocationValue;
-import fr.univreunion.bcterm.jvm.state.NullValue;
 import fr.univreunion.bcterm.jvm.state.Value;
 
 /**
@@ -27,22 +25,8 @@ public class IfNeOfTypeInstruction extends BytecodeInstruction {
     @Override
     public boolean execute(JVMState state) {
         if (state.getStackSize() > 0) {
-            Value value = state.peekStack();
-
-            boolean conditionMet;
-            if (expectedValue instanceof IntegerValue) {
-                conditionMet = value instanceof IntegerValue &&
-                        ((IntegerValue) value).getValue() != 0;
-            } else {
-                conditionMet = !(value instanceof NullValue);
-            }
-
-            if (conditionMet) {
-                state.popStack();
-                return true;
-            } else {
-                return false;
-            }
+            state.popStack();
+            return true;
         }
         return false;
     }

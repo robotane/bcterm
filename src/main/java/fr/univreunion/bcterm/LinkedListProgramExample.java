@@ -173,7 +173,7 @@ public class LinkedListProgramExample {
         List<BytecodeInstruction> block1Instructions = new ArrayList<>();
 
         block1Instructions.add(new LoadInstruction(0));
-        block1Instructions.add(new GetFieldInstruction("value"));
+        block1Instructions.add(new GetFieldInstruction("value", "prim"));
 
         CFG cfg = new CFG();
         BasicBlock bb1 = new BasicBlock(1, block1Instructions);

@@ -55,11 +55,15 @@ public class SharingState {
     }
 
     public void addSharingPair(String var1, String var2) {
-        if (var1.equals(var2)) {
-            return;
-        }
-
         sharingPairs.add(new SharingPair(var1, var2));
+    }
+
+    public boolean hasSelfPair(String var) {
+        return sharingPairs.contains(new SharingPair(var, var));
+    }
+
+    public boolean isStackEmpty() {
+        return abstractStack.isEmpty();
     }
 
     public Set<SharingPair> getSharingPairs() {
@@ -190,8 +194,7 @@ public class SharingState {
                         newPair = new SharingPair(pair1.getVar2(), pair2.getVar1());
                     }
 
-                    if (newPair != null && !sharingPairs.contains(newPair) &&
-                            !newPair.getVar1().equals(newPair.getVar2())) {
+                    if (newPair != null && !sharingPairs.contains(newPair)) {
                         newPairs.add(newPair);
                         changed = true;
                     }
@@ -205,6 +208,20 @@ public class SharingState {
 
     public void removeSharingPairsFor(String var) {
         sharingPairs.removeIf(pair -> pair.getVar1().equals(var) || pair.getVar2().equals(var));
+    }
+
+    // Definition 27 (Secci-Spoto SAS 2005): sh^*_V — add (v1,v2) if both share with some element of V
+    public void starClosureWrtV(Set<String> V) {
+        Set<String> reachFromV = new HashSet<>();
+        for (String v : V) {
+            reachFromV.addAll(getSharingVarsWith(v));
+            if (hasSelfPair(v)) reachFromV.add(v);
+        }
+        for (String v1 : reachFromV) {
+            for (String v2 : reachFromV) {
+                sharingPairs.add(new SharingPair(v1, v2));
+            }
+        }
     }
 
     SharingState deepCopy() {

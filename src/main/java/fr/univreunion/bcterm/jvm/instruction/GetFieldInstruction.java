@@ -13,14 +13,23 @@ import fr.univreunion.bcterm.jvm.state.Value;
  */
 public class GetFieldInstruction extends BytecodeInstruction {
     private final String fieldName;
+    private final String fieldType; // "prim" for primitive (int, boolean, etc.) or "ref" for reference
 
-    /**
-     * Constructs a GetFieldInstruction with the specified field name.
-     * 
-     * @param fieldName the name of the field to get
-     */
     public GetFieldInstruction(String fieldName) {
+        this(fieldName, "ref");
+    }
+
+    public GetFieldInstruction(String fieldName, String fieldType) {
         this.fieldName = fieldName;
+        this.fieldType = fieldType;
+    }
+
+    public boolean isPrimitiveField() {
+        return "prim".equals(fieldType);
+    }
+
+    public String getFieldType() {
+        return fieldType;
     }
 
     @Override

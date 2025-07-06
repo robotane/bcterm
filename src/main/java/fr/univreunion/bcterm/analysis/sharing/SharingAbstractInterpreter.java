@@ -1,5 +1,10 @@
 package fr.univreunion.bcterm.analysis.sharing;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import fr.univreunion.bcterm.jvm.instruction.AddInstruction;
@@ -93,6 +98,10 @@ public class SharingAbstractInterpreter {
 
         state.pushToStack(stackVar);
         state.addSharingPair(localVar, stackVar);
+        // Propagate non-null marker (paper SE[load i]: (s,s) if (l_i,l_i) ∈ sh)
+        if (state.hasSelfPair(localVar)) {
+            state.addSharingPair(stackVar, stackVar);
+        }
         state.computeTransitiveClosure();
     }
 
@@ -135,6 +144,8 @@ public class SharingAbstractInterpreter {
     private static void handleNewInstruction(NewInstruction instruction, SharingState state) {
         String newObjectVar = "s" + state.getStackSize();
         state.pushToStack(newObjectVar);
+        // new always returns a non-null fresh object (paper SE[new κ]: add (s,s))
+        state.addSharingPair(newObjectVar, newObjectVar);
     }
 
     private static void handleConstInstruction(ConstInstruction instruction, SharingState state) {

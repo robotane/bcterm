@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.analysis.pathlength;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -24,26 +25,23 @@ import fr.univreunion.bcterm.jvm.instruction.PutFieldInstruction;
 import fr.univreunion.bcterm.jvm.instruction.StoreInstruction;
 
 /**
- * Abstract interpreter for the path-length domain.
+ * Abstract interpreter for the path-length domain (DBM representation).
  *
- * Implements the transfer function for each JVM instruction.
- * For each instruction the rule is:
+ * Transfer functions (DBM notation: D[x][y] = upper bound on PL(x)-PL(y)):
  *
- *   load i       : PL(s_new) = PL(l_i)
- *   store i      : PL(l_i)   = PL(s_top)
- *   dup          : PL(s_new) = PL(s_top)
- *   new C        : PL(s_new) = 1  (fresh object, all fields null)
- *   getfield f   : PL(s_new) = (PL(obj) == ω) ? ω : max(0, PL(obj) - 1)
- *   putfield f   : PL(obj)   = max(PL(obj), PL(val)+1)
- *                  if obj is possibly cyclic (cyclicity analysis): PL(obj) = ω
- *                  aliases of obj inherit the new PL
- *   const        : PL = 0  (null / integer)
- *   add          : PL = 0  (integer arithmetic)
- *   ifeq/ifne    : pop stack
- *   call         : pop receiver+params; if non-void push ω (conservative)
- *
- * Cyclicity and aliasing information from their respective analyses are
- * consulted at putfield and getfield to maintain soundness.
+ *   load i       : assign(s_new, l_i, 0)
+ *   store i      : assign(l_i, s_top, 0); projectOut(s_top)
+ *   dup          : assign(s_new, s_top, 0)
+ *   new C        : assignConst(s_new, 1)
+ *   getfield f
+ *     primitive  : assignConst(result, 0); projectOut(obj)
+ *     cyclic obj : projectOut(obj)  [result unconstrained = ω]
+ *     normal     : addUpperBound(result, obj, -1); projectOut(obj)
+ *   putfield f   : D[obj][val] ≤ -1 (tighten), alias propagation, projectOut both
+ *   const        : assignConst(s_new, 0)
+ *   add          : projectOut(op1, op2); assignConst(res, 0)
+ *   ifeq/ifne    : projectOut(top)
+ *   call         : projectOut each param; push result unconstrained (= ω)
  */
 public class PathLengthAbstractInterpreter {
 
@@ -59,7 +57,7 @@ public class PathLengthAbstractInterpreter {
         else if (instruction instanceof NewInstruction)
             handleNew(state);
         else if (instruction instanceof GetFieldInstruction)
-            handleGetField(state, currentMethodCall, instruction);
+            handleGetField((GetFieldInstruction) instruction, state, currentMethodCall);
         else if (instruction instanceof PutFieldInstruction)
             handlePutField(state, currentMethodCall, instruction);
         else if (instruction instanceof ConstInstruction)
@@ -82,117 +80,132 @@ public class PathLengthAbstractInterpreter {
         String localVar = "l" + instruction.getIndex();
         String stackVar = "s" + state.getStackSize();
         state.pushToStack(stackVar);
-        state.setPathLength(stackVar, state.getPathLength(localVar));
+        state.assign(stackVar, localVar, 0);
     }
 
     private static void handleStore(StoreInstruction instruction, PathLengthState state) {
         String stackVar = state.popFromStack();
         String localVar = "l" + instruction.getIndex();
-        state.setPathLength(localVar, state.getPathLength(stackVar));
-        state.removePathLength(stackVar);
+        state.assign(localVar, stackVar, 0);
+        state.projectOut(stackVar);
     }
 
     private static void handleDup(PathLengthState state) {
-        String topVar  = state.peekStack();
-        String newVar  = "s" + state.getStackSize();
+        String topVar = state.peekStack();
+        String newVar = "s" + state.getStackSize();
         state.pushToStack(newVar);
-        state.setPathLength(newVar, state.getPathLength(topVar));
+        state.assign(newVar, topVar, 0);
     }
 
     private static void handleNew(PathLengthState state) {
         String newVar = "s" + state.getStackSize();
         state.pushToStack(newVar);
-        // A freshly allocated object has all fields set to null (PL=0),
-        // so its own PL = 1 + max(PL of fields) = 1 + 0 = 1.
-        state.setPathLength(newVar, PathLengthValue.ONE);
+        state.assignConst(newVar, 1);
     }
 
-    private static void handleGetField(PathLengthState state,
-            String currentMethodCall, BytecodeInstruction instruction) {
-        String objVar    = state.popFromStack();
+    private static void handleGetField(GetFieldInstruction instruction,
+            PathLengthState state, String currentMethodCall) {
+        String objVar = state.popFromStack();
         String resultVar = "s" + state.getStackSize();
         state.pushToStack(resultVar);
 
-        PathLengthValue objPL   = state.getPathLength(objVar);
-        boolean         cyclic  = isPossiblyCyclic(objVar, currentMethodCall, instruction);
-
-        // Following a field is one step deeper; PL decreases by 1.
-        // If the object is cyclic or unbounded, the field content is also ω.
-        PathLengthValue resultPL = (cyclic || objPL.isOmega())
-                ? PathLengthValue.OMEGA
-                : objPL.decrement();
-
-        state.setPathLength(resultVar, resultPL);
-        state.removePathLength(objVar);
+        if (instruction.isPrimitiveField()) {
+            // int/boolean fields have no pointer depth
+            state.projectOut(objVar);
+            state.assignConst(resultVar, 0);
+        } else if (isPossiblyCyclic(objVar, currentMethodCall, instruction)) {
+            // Cyclic receiver: result is unconstrained (ω)
+            state.projectOut(objVar);
+        } else {
+            // Non-cyclic reference field: PL(result) = PL(obj) - 1
+            // When the stack had exactly one element, objVar and resultVar share the same
+            // name "s0". Rename obj in the DBM before establishing the offset relationship.
+            if (objVar.equals(resultVar)) {
+                String objTmp = "__gf_obj__";
+                state.rename(objVar, objTmp);
+                state.assign(resultVar, objTmp, -1);
+                state.projectOut(objTmp);
+            } else {
+                state.assign(resultVar, objVar, -1);
+                state.projectOut(objVar);
+            }
+        }
     }
 
     private static void handlePutField(PathLengthState state,
             String currentMethodCall, BytecodeInstruction instruction) {
         String valueVar = state.popFromStack();
-        String objVar   = state.popFromStack();
+        String objVar = state.popFromStack();
 
-        PathLengthValue valuePL = state.getPathLength(valueVar);
-        PathLengthValue objPL   = state.getPathLength(objVar);
+        // After o.f = v: PL(o) ≥ PL(v) + 1, i.e. PL(v) - PL(o) ≤ -1
+        state.addUpperBoundRelative(valueVar, objVar, -1);
 
-        // After o.f = v: PL(o) ≥ 1 + PL(v), kept monotone via lub.
-        PathLengthValue newObjPL = objPL.lub(valuePL.increment());
+        // Propagate to definite aliases
+        for (String alias : getAliasesOf(objVar, currentMethodCall, instruction)) {
+            state.addUpperBoundRelative(valueVar, alias, -1);
+        }
 
-        // If the cyclicity analysis says the object is now cyclic, bound = ω.
-        if (isPossiblyCyclic(objVar, currentMethodCall, instruction))
-            newObjPL = PathLengthValue.OMEGA;
-
-        state.setPathLength(objVar, newObjPL);
-
-        // Definite aliases of obj must carry the same path-length.
-        for (String alias : getAliasesOf(objVar, currentMethodCall, instruction))
-            state.setPathLength(alias, newObjPL);
-
-        state.removePathLength(valueVar);
-        state.removePathLength(objVar);
+        state.projectOut(valueVar);
+        state.projectOut(objVar);
     }
 
     private static void handleConst(PathLengthState state) {
         String constVar = "s" + state.getStackSize();
         state.pushToStack(constVar);
-        state.setPathLength(constVar, PathLengthValue.ZERO);  // null or int literal
+        state.assignConst(constVar, 0);
     }
 
     private static void handleAdd(PathLengthState state) {
         String op2 = state.popFromStack();
         String op1 = state.popFromStack();
         String res = "s" + state.getStackSize();
-        state.removePathLength(op2);
-        state.removePathLength(op1);
+        state.projectOut(op2);
+        state.projectOut(op1);
         state.pushToStack(res);
-        state.setPathLength(res, PathLengthValue.ZERO);  // integer result
+        state.assignConst(res, 0);
     }
 
     private static void handleIfEq(PathLengthState state) {
         String top = state.popFromStack();
-        state.removePathLength(top);
+        state.projectOut(top);
     }
 
     private static void handleIfNe(PathLengthState state) {
         String top = state.popFromStack();
-        state.removePathLength(top);
+        state.projectOut(top);
     }
 
     private static void handleCall(CallInstruction instruction, PathLengthState state) {
         int paramCount = instruction.getParameterCount();
-        List<String> popped = new ArrayList<>();
+        List<String> poppedVars = new ArrayList<>();
         for (int i = 0; i < paramCount + 1; i++) {
             if (state.isStackEmpty()) break;
-            String p = state.popFromStack();
-            popped.add(p);
+            poppedVars.add(state.popFromStack());
         }
-        for (String p : popped) state.removePathLength(p);
+
+        // Always consume to clear stale state even for void calls
+        PathLengthState calleeState = PathLengthAnalysisEngine.consumeLastCalleeState();
 
         if (!instruction.getReturnType().equals("void")) {
             String resultVar = "s" + state.getStackSize();
             state.pushToStack(resultVar);
-            // Conservative over-approximation for the callee's return value.
-            state.setPathLength(resultVar, PathLengthValue.OMEGA);
+            if (calleeState != null && !calleeState.isStackEmpty()) {
+                String calleeRetVar = calleeState.peekStack();
+                // Map callee formals to caller actuals:
+                // poppedVars[0] = top of stack = last actual -> callee l(paramCount)
+                // poppedVars[1]                             -> callee l(paramCount-1)
+                // ...
+                // poppedVars[paramCount] = receiver         -> callee l0
+                Map<String, String> mapping = new HashMap<>();
+                for (int i = 0; i < poppedVars.size(); i++) {
+                    mapping.put("l" + (paramCount - i), poppedVars.get(i));
+                }
+                mapping.put(calleeRetVar, resultVar);
+                state.instantiateFrom(calleeState, mapping);
+            }
         }
+
+        for (String p : poppedVars) state.projectOut(p);
     }
 
     // ---- Helpers: consult prior analyses ------------------------------
