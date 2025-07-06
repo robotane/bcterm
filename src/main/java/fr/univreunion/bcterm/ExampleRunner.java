@@ -49,8 +49,8 @@ public class ExampleRunner {
         runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
-            program.getMethods().values().forEach(method -> method.saveToFile());
-            program.saveToFile();
+            program.getMethods().values().forEach(method -> method.saveToFile(Constants.ANALYSIS_RESULT_ALL));
+            program.saveToFile(Constants.ANALYSIS_RESULT_ALL);
             MemoryGraphGenerator.generateImagesFromDotFiles(programDir);
         }
     }
