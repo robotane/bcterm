@@ -24,7 +24,20 @@ public class SharingProgramExample {
 
     private static final java.util.logging.Logger logger = Logger.getLogger(SharingProgramExample.class);
 
-    public static Program createSharingProgram() {
+    /**
+     * Builds the Sharing example program.
+     *
+     * @param includeMainCycle when true, also adds main_cycle (which calls expand
+     *                         with a cyclic receiver, making the cursor l2 appear
+     *                         cyclic in the context-insensitive cyclicity analysis
+     *                         and producing the weaker CLP constraint T5>=L2).
+     *                         When false (paper Figure 15 context), only main_term
+     *                         is included; the loop-widening alias l2=l2.next still
+     *                         makes l2 cyclic inside expand's own fixpoint, so the
+     *                         constraint stays T5>=L2 regardless.  Both modes are
+     *                         kept here to allow direct comparison.
+     */
+    public static Program createSharingProgram(boolean includeMainCycle) {
         // Create a new Program
         Program program = new Program("Sharing");
 
@@ -36,18 +49,27 @@ public class SharingProgramExample {
         CFG initCfg = createInitCFG(program);
         program.addMethod("<init>", "(Sharing):void", initCfg);
 
-        // Add the "main_term" method
+        // Add the "main_term" method  (Figure 15 context: acyclic receiver)
         CFG mainTermCfg = createMainTermCFG(program);
         program.addMethod("main_term", "(String[]):void", mainTermCfg);
 
-        // Add the "main_cycle" method
-        CFG mainCycleCfg = createMainCycleCFG(program);
-        program.addMethod("main_cycle", mainCycleCfg);
-
-        // Set the main method
-        program.setMainMethodName("main_cycle");
+        if (includeMainCycle) {
+            // main_cycle calls expand with a cyclic receiver, contaminating the
+            // context-insensitive cyclicity analysis of expand.
+            CFG mainCycleCfg = createMainCycleCFG(program);
+            program.addMethod("main_cycle", mainCycleCfg);
+            program.setMainMethodName("main_cycle");
+        } else {
+            // main_term only: expand is analyzed solely from an acyclic context.
+            program.setMainMethodName("main_term");
+        }
 
         return program;
+    }
+
+    /** Convenience overload: default to main_term-only (paper Figure 15 context). */
+    public static Program createSharingProgram() {
+        return createSharingProgram(false);
     }
 
     private static CFG createExpandCFG(Program program) {
