@@ -4,6 +4,7 @@ import fr.univreunion.bcterm.analysis.aliasing.AliasingAnalysisEngine;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAnalysisEngine;
 import fr.univreunion.bcterm.analysis.pathlength.PathLengthAnalysisEngine;
 import fr.univreunion.bcterm.analysis.sharing.SharingAnalysisEngine;
+import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.jvm.state.Value;
 import fr.univreunion.bcterm.program.Program;
@@ -49,6 +50,8 @@ public class ExampleRunner {
         runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
+            ClpPlExporter.saveToFile(program);
+
             String ext = Constants.DEFAULT_GRAPH_EXTENSION;
             program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_ALL));
             program.saveToFile(Constants.ANALYSIS_RESULT_ALL);

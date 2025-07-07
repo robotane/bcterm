@@ -21,6 +21,7 @@ public class Constants {
 
     // File generation constants
     public static final boolean ENABLE_FILE_GENERATION = true;
+    public static final String PROLOG_FILE_EXTENSION = ".pl";
 
     // Memory graph related constants
     public static final String GENERATED_DIR = "generated";
