@@ -1,5 +1,6 @@
 package fr.univreunion.bcterm.analysis.aliasing;
 
+import java.util.HashSet;
 import java.util.Set;
 
 import fr.univreunion.bcterm.jvm.instruction.AddInstruction;
@@ -79,9 +80,12 @@ public class AliasingAbstractInterpreter {
         int localIndex = instruction.getIndex();
         String localVar = "l" + localIndex;
         String stackVar = state.popFromStack();
+        Set<String> stackAliases = state.getAliasesOf(stackVar);
 
         state.removeAliasesFor(localVar);
-        state.addAliasPair(stackVar, localVar);
+        for (String alias : stackAliases) {
+            state.addAliasPair(localVar, alias);
+        }
         state.removeAliasesFor(stackVar);
     }
 
@@ -103,17 +107,36 @@ public class AliasingAbstractInterpreter {
 
     private static void handleGetFieldInstruction(GetFieldInstruction instruction, AliasingState state) {
         String objectVar = state.popFromStack();
+        // objectVar == "s" + state.getStackSize() (same stack slot, always)
         String resultVar = "s" + state.getStackSize();
+
+        // Collect receiver aliases BEFORE clearing the slot
+        Set<String> receiverAliases = new HashSet<>(state.getAliasesOf(objectVar));
+        receiverAliases.add(objectVar);
 
         state.pushToStack(resultVar);
 
+        // Clear stale aliases for this stack slot (objectVar == resultVar)
         state.removeAliasesFor(resultVar);
+
+        // Paper Figure 4: A_res = { v.f | v ∈ A_receiver ∩ Var } (Nikolić & Spoto ICTAC 2012)
+        String fieldName = instruction.getFieldName();
+        for (String v : receiverAliases) {
+            if (!v.contains(".")) { // only simple variable names, not field expressions
+                state.addAliasPair(resultVar, v + "." + fieldName);
+            }
+        }
     }
 
     private static void handlePutFieldInstruction(PutFieldInstruction instruction, AliasingState state) {
         String valueVar = state.popFromStack();
         String objectVar = state.popFromStack();
 
+        // Invalidate expression aliases of the form "*.fieldName" — they're stale after this write
+        // (paper: expressions canBeAffected by the putfield; simple variable aliases are unaffected)
+        state.removeExpressionAliasesForField(instruction.getFieldName());
+
+        // Remove consumed stack slot aliases
         state.removeAliasesFor(objectVar);
         state.removeAliasesFor(valueVar);
     }
@@ -132,8 +155,23 @@ public class AliasingAbstractInterpreter {
 
     private static void handleCallInstruction(CallInstruction instruction, AliasingState state) {
         int paramCount = instruction.getParameterCount();
+        java.util.List<String> poppedVars = new java.util.ArrayList<>();
         for (int i = 0; i < paramCount + 1; i++) {
-            String paramVar = state.popFromStack();
+            poppedVars.add(state.popFromStack());
+        }
+        // Figure 5 rule #18 (Nikolić & Spoto ICTAC 2012): only remove expression aliases x.f
+        // where x canBeAffected — i.e., x aliases with one of the actual parameters.
+        // Expression aliases of locals not reachable through any actual are preserved.
+        java.util.Set<String> affectedRoots = new java.util.HashSet<>();
+        for (String actual : poppedVars) {
+            if (!actual.contains(".")) affectedRoots.add(actual);
+            for (String alias : state.getAliasesOf(actual)) {
+                if (!alias.contains(".")) affectedRoots.add(alias);
+            }
+        }
+        state.removeExpressionAliasesWithRootIn(affectedRoots);
+        // Remove aliases for consumed stack slots
+        for (String paramVar : poppedVars) {
             state.removeAliasesFor(paramVar);
         }
         if (!instruction.getReturnType().equals("void")) {

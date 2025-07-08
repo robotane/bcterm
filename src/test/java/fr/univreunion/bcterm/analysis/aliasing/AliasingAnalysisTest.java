@@ -63,6 +63,50 @@ public class AliasingAnalysisTest extends TestCase {
     }
 
     /**
+     * canBeAffected precision: a call passing l0 must NOT erase the expression
+     * alias l2~"l1.next" because l1 does not alias any actual parameter.
+     */
+    public void testCallPreservesExpressionAliasOfUnrelatedLocal() {
+        AliasingState state = new AliasingState();
+
+        // l2 points to l1's next field (from a prior getfield chain)
+        state.addAliasPair("l2", "l1.next");
+
+        // Push l0 as the actual — l0 does NOT alias l1
+        state.pushToStack("s0");
+        state.addAliasPair("l0", "s0");
+
+        CallInstruction call = new CallInstruction("Foo.bar():void");
+        AliasingAbstractInterpreter.execute(call, state, "test");
+
+        // l1 was not involved in the call — l2~l1.next must survive
+        assertTrue("l2 must still alias l1.next when l1 is not an actual",
+                state.areAliases("l2", "l1.next"));
+    }
+
+    /**
+     * canBeAffected precision: a call passing l1 (which aliases s0) MUST erase
+     * "l1.next" expression aliases because l1 is the root of a canBeAffected expression.
+     */
+    public void testCallRemovesExpressionAliasOfAffectedLocal() {
+        AliasingState state = new AliasingState();
+
+        // l2 points to l1's next field
+        state.addAliasPair("l2", "l1.next");
+
+        // Push l1 as the actual
+        state.pushToStack("s0");
+        state.addAliasPair("l1", "s0");
+
+        CallInstruction call = new CallInstruction("Foo.bar():void");
+        AliasingAbstractInterpreter.execute(call, state, "test");
+
+        // l1 IS an actual — l1.next is canBeAffected and must be removed
+        assertFalse("l2 must NOT alias l1.next when l1 is an actual",
+                state.areAliases("l2", "l1.next"));
+    }
+
+    /**
      * GAP 3: a call that doesn't involve a specific local's aliases should not
      * erase simple variable aliases (only expression aliases are cleared).
      */

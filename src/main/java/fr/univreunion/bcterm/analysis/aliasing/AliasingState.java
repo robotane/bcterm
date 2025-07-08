@@ -1,8 +1,15 @@
 package fr.univreunion.bcterm.analysis.aliasing;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Stack;
+
+import fr.univreunion.bcterm.analysis.fixpoint.StackFrameState;
+import fr.univreunion.bcterm.analysis.fixpoint.StackFrameMerge;
 
 /**
  * Represents the state of aliasing information during program analysis.
@@ -19,7 +26,7 @@ import java.util.Stack;
  * - Manipulate an abstract stack (push, pop, peek)
  * - Create copies and reset the aliasing state
  */
-public class AliasingState {
+public class AliasingState implements StackFrameState {
 
     private final Set<AliasPair> aliasPairs;
 
@@ -73,6 +80,31 @@ public class AliasingState {
 
     public void removeAliasesFor(String var) {
         aliasPairs.removeIf(pair -> pair.getVar1().equals(var) || pair.getVar2().equals(var));
+    }
+
+    /** Removes all expression aliases of the form "*.fieldName" (stale after putfield). */
+    public void removeExpressionAliasesForField(String fieldName) {
+        String suffix = "." + fieldName;
+        aliasPairs.removeIf(pair -> pair.getVar1().endsWith(suffix) || pair.getVar2().endsWith(suffix));
+    }
+
+    /** Removes all expression aliases (pairs where one element contains "."). */
+    public void removeAllExpressionAliases() {
+        aliasPairs.removeIf(pair -> pair.getVar1().contains(".") || pair.getVar2().contains("."));
+    }
+
+    /**
+     * Removes expression aliases x.f where the root variable x is in {@code roots}
+     * (canBeAffected predicate, Figure 5 rule #18 of Nikolić & Spoto ICTAC 2012).
+     */
+    public void removeExpressionAliasesWithRootIn(Set<String> roots) {
+        aliasPairs.removeIf(pair ->
+                rootAffected(pair.getVar1(), roots) || rootAffected(pair.getVar2(), roots));
+    }
+
+    private static boolean rootAffected(String expr, Set<String> roots) {
+        int dot = expr.indexOf('.');
+        return dot > 0 && roots.contains(expr.substring(0, dot));
     }
 
     public void removeAliasPair(String var1, String var2) {
@@ -158,6 +190,10 @@ public class AliasingState {
         return abstractStack.size();
     }
 
+    public List<String> getStackVariables() {
+        return Collections.unmodifiableList(new ArrayList<>(abstractStack));
+    }
+
     public boolean isStackEmpty() {
         return abstractStack.isEmpty();
     }
@@ -167,7 +203,7 @@ public class AliasingState {
             throw new IndexOutOfBoundsException("Invalid stack index: " + index);
         }
 
-        return abstractStack.get(0);
+        return abstractStack.get(index);
     }
 
     public String formatForLabel() {
@@ -245,36 +281,31 @@ public class AliasingState {
     }
 
     public AliasingState union(AliasingState other) {
+        AliasingState alignedOther = other.renameVariables(
+                StackFrameMerge.rightToLeftStackRenaming(this.abstractStack, other.abstractStack));
         AliasingState result = new AliasingState();
 
         result.aliasPairs.addAll(this.aliasPairs);
-        result.aliasPairs.addAll(other.aliasPairs);
+        result.aliasPairs.addAll(alignedOther.aliasPairs);
 
         result.abstractStack.addAll(this.abstractStack);
-        for (String var : other.abstractStack) {
-            if (!result.abstractStack.contains(var)) {
-                result.abstractStack.add(var);
-            }
-        }
 
         result.computeTransitiveClosure();
         return result;
     }
 
     public AliasingState intersection(AliasingState other) {
+        AliasingState alignedOther = other.renameVariables(
+                StackFrameMerge.rightToLeftStackRenaming(this.abstractStack, other.abstractStack));
         AliasingState result = new AliasingState();
 
         for (AliasPair pair : this.aliasPairs) {
-            if (other.aliasPairs.contains(pair)) {
+            if (alignedOther.aliasPairs.contains(pair)) {
                 result.aliasPairs.add(pair);
             }
         }
 
-        for (String var : this.abstractStack) {
-            if (other.abstractStack.contains(var)) {
-                result.abstractStack.add(var);
-            }
-        }
+        result.abstractStack.addAll(this.abstractStack);
 
         return result;
     }
@@ -292,5 +323,23 @@ public class AliasingState {
         }
 
         return aliases;
+    }
+
+    private AliasingState renameVariables(Map<String, String> renaming) {
+        if (renaming.isEmpty()) {
+            return copy();
+        }
+        AliasingState renamed = new AliasingState();
+        for (AliasPair pair : aliasPairs) {
+            String left = renaming.getOrDefault(pair.getVar1(), pair.getVar1());
+            String right = renaming.getOrDefault(pair.getVar2(), pair.getVar2());
+            if (!left.equals(right)) {
+                renamed.aliasPairs.add(new AliasPair(left, right));
+            }
+        }
+        for (String stackVar : abstractStack) {
+            renamed.abstractStack.add(renaming.getOrDefault(stackVar, stackVar));
+        }
+        return renamed;
     }
 }
