@@ -4,6 +4,7 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.sharing.SharingAnalysisEngine;
 import fr.univreunion.bcterm.analysis.sharing.SharingState;
+import fr.univreunion.bcterm.analysis.typing.TypeAnalysis;
 
 import fr.univreunion.bcterm.jvm.instruction.AddInstruction;
 import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
@@ -17,6 +18,7 @@ import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
 import fr.univreunion.bcterm.jvm.instruction.NewInstruction;
 import fr.univreunion.bcterm.jvm.instruction.PutFieldInstruction;
 import fr.univreunion.bcterm.jvm.instruction.StoreInstruction;
+import fr.univreunion.bcterm.util.Constants;
 
 /**
  * Analyzer for tracking and managing cyclicity relationships between variables
@@ -125,7 +127,7 @@ public class CyclicityAbstractInterpreter {
         String objectVar = state.popFromStack();
 
 
-        SharingState sharingState = SharingAnalysisEngine.getMethodInstructionStates(currentMethodCall).get(instruction);
+        SharingState sharingState = sharingStateAt(instruction, currentMethodCall);
 
         boolean valueIsCyclic = state.isPossiblyCyclic(valueVar);
         boolean objectAndValueShare = sharingState != null && sharingState.mayShare(objectVar, valueVar);
@@ -154,20 +156,22 @@ public class CyclicityAbstractInterpreter {
             params.add(state.popFromStack());
         }
 
-        SharingState sharingState = SharingAnalysisEngine.getMethodInstructionStates(currentMethodCall)
-                .get(instruction);
+        SharingState sharingState = sharingStateAt(instruction, currentMethodCall);
 
-        // Only propagate cyclicity through a call when at least one argument is
-        // already possibly cyclic — otherwise a call on fresh/acyclic objects cannot
-        // introduce cycles (e.g. new Node(null)).
-        boolean anyParamCyclic = params.stream().anyMatch(state::isPossiblyCyclic);
-        if (anyParamCyclic && sharingState != null) {
+        // Paper Figure 4 NCE[v.m(v_1,...,v_n)](nc): SE = vars sharing with any actual, minus NC_τ.
+        // SE must be removed from nc (added to possibly-cyclic) UNCONDITIONALLY — a call can
+        // introduce cycles even when all params are currently non-cyclic (e.g. closing a list).
+        if (sharingState != null) {
             Set<String> allSharingVariables = new java.util.HashSet<>();
             for (String paramVar : params) {
                 allSharingVariables.addAll(sharingState.getSharingVarsWith(paramVar));
             }
+            // NC_τ filter (Definition 9, Rossignoli & Spoto VMCAI 2006): skip variables whose
+            // declared type is provably non-cyclic (primitives, String).
             for (String var : allSharingVariables) {
-                state.addPossiblyCyclic(var);
+                if (!TypeAnalysis.isNonCyclic(state.getLocalType(var))) {
+                    state.addPossiblyCyclic(var);
+                }
             }
         }
 
@@ -191,6 +195,9 @@ public class CyclicityAbstractInterpreter {
 
         // Primitive fields (int, boolean, etc.) cannot form cyclic structures
         if (!instruction.isPrimitiveField() && state.isPossiblyCyclic(objectVar)) {
+            // TODO GAP 2: also check if field's declared class type is in NC_τ (non-cyclic types,
+            // Definition 9 of Rossignoli & Spoto VMCAI 2006) — if so, do not mark result cyclic.
+            // Requires field-type-to-NC_τ mapping not yet exposed in the instruction model.
             state.addPossiblyCyclic(resultVar);
         }
         state.removePossiblyCyclic(objectVar);
@@ -214,11 +221,35 @@ public class CyclicityAbstractInterpreter {
 
     private static void handleIfEqOfTypeInstruction(IfEqOfTypeInstruction instruction, CyclicityState state) {
         String topVar = state.popFromStack();
+        // null-branch: popped var is null → definitely non-cyclic (removePossiblyCyclic is correct)
+        // TODO GAP 5: for v==w (non-null equality), both v and w are mutual aliases — if one is
+        // non-cyclic the other is too. Requires edge-sensitive branch context plumbing.
         state.removePossiblyCyclic(topVar);
     }
 
     private static void handleIfNeOfTypeInstruction(IfNeOfTypeInstruction instruction, CyclicityState state) {
         String topVar = state.popFromStack();
         state.removePossiblyCyclic(topVar);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SharingState sharingStateAt(BytecodeInstruction instruction, String currentMethodCall) {
+        Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS);
+        if (attached instanceof Set<?>) {
+            SharingState state = new SharingState();
+            for (Object item : (Set<Object>) attached) {
+                if (item instanceof fr.univreunion.bcterm.analysis.sharing.SharingPair) {
+                    fr.univreunion.bcterm.analysis.sharing.SharingPair pair =
+                            (fr.univreunion.bcterm.analysis.sharing.SharingPair) item;
+                    state.addSharingPair(pair.getVar1(), pair.getVar2());
+                }
+            }
+            state.computeTransitiveClosure();
+            return state;
+        }
+
+        java.util.Map<BytecodeInstruction, SharingState> sharingStates =
+                SharingAnalysisEngine.getMethodInstructionStates(currentMethodCall);
+        return sharingStates == null ? null : sharingStates.get(instruction);
     }
 }

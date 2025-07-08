@@ -9,6 +9,8 @@ import junit.framework.TestCase;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.Arrays;
+import java.util.List;
 
 public class CyclicityAnalysisTest extends TestCase {
 
@@ -71,5 +73,79 @@ public class CyclicityAnalysisTest extends TestCase {
         String newVar = state.getStackVariables().get(0);
         assertFalse("Freshly allocated object must NOT be possibly cyclic",
                 state.isPossiblyCyclic(newVar));
+    }
+
+    /**
+     * NC_τ filter: a local variable declared as int (in NC_τ) must NOT be marked
+     * possibly cyclic by the SE step of a method call, even when it shares with an actual.
+     */
+    public void testCallDoesNotMarkNonCyclicTypeVarCyclic() {
+        CyclicityState state = new CyclicityState();
+        state.setLocalType("l1", "int");
+        state.pushToStack("s0");
+
+        Set<SharingPair> sharingPairs = new HashSet<>();
+        sharingPairs.add(new SharingPair("l1", "s0"));
+
+        CallInstruction call = new CallInstruction("Foo.bar():void");
+        call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
+
+        CyclicityAbstractInterpreter.execute(call, state, "test");
+
+        assertFalse("l1 (type int, in NC_τ) must NOT become possibly cyclic after call",
+                state.isPossiblyCyclic("l1"));
+    }
+
+    /**
+     * NC_τ filter negative: a local variable declared as a reference type (not in NC_τ) MUST
+     * be marked possibly cyclic by the SE step when it shares with an actual.
+     */
+    public void testCallMarksCyclicForReferenceTypeVar() {
+        CyclicityState state = new CyclicityState();
+        state.setLocalType("l1", "Sharing");
+        state.pushToStack("s0");
+
+        Set<SharingPair> sharingPairs = new HashSet<>();
+        sharingPairs.add(new SharingPair("l1", "s0"));
+
+        CallInstruction call = new CallInstruction("Foo.bar():void");
+        call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
+
+        CyclicityAbstractInterpreter.execute(call, state, "test");
+
+        assertTrue("l1 (type Sharing, not in NC_τ) must become possibly cyclic after call",
+                state.isPossiblyCyclic("l1"));
+    }
+
+    /**
+     * CyclicityState.forMethodEntry parses the method signature correctly:
+     * l0 (this) has no type set; l1 gets the declared parameter type.
+     */
+    public void testForMethodEntryPopulatesLocalTypes() {
+        CyclicityState state = CyclicityState.forMethodEntry("(Sharing):void");
+
+        assertNull("l0 (this) must have no declared type set", state.getLocalType("l0"));
+        assertEquals("l1 must have declared type Sharing", "Sharing", state.getLocalType("l1"));
+        assertNull("l2 must have no declared type (only one param)", state.getLocalType("l2"));
+    }
+
+    /**
+     * CyclicityState.forMethodEntry for a method with a primitive parameter sets NC_τ membership
+     * correctly: int is in NC_τ, so a call can no longer spuriously mark that local cyclic.
+     */
+    public void testForMethodEntryWithPrimitiveParam() {
+        CyclicityState state = CyclicityState.forMethodEntry("(int):void");
+        assertEquals("l1 must have declared type int", "int", state.getLocalType("l1"));
+
+        // Simulate a call: l1 shares with the actual s0
+        state.pushToStack("s0");
+        Set<SharingPair> sharingPairs = new HashSet<>();
+        sharingPairs.add(new SharingPair("l1", "s0"));
+        CallInstruction call = new CallInstruction("Foo.bar():void");
+        call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
+
+        CyclicityAbstractInterpreter.execute(call, state, "test");
+
+        assertFalse("l1 (int, NC_τ) must NOT be marked possibly cyclic", state.isPossiblyCyclic("l1"));
     }
 }
