@@ -20,6 +20,13 @@ public final class TypeAnalysis {
             "String", "java.lang.String"
     );
 
+    /** JVM primitive types — variables of these types are not heap references and cannot alias. */
+    private static final Set<String> PRIMITIVE_TYPES = Set.of(
+            "int", "boolean", "byte", "char", "short", "long", "float", "double",
+            "void",
+            "prim"
+    );
+
     private TypeAnalysis() {
     }
 
@@ -29,5 +36,21 @@ public final class TypeAnalysis {
             return false;
         }
         return NON_CYCLIC_TYPES.contains(typeName);
+    }
+
+    /**
+     * Returns true iff variables of types t1 and t2 may point to the same heap object
+     * (conservative SV_τ check, Definition 16 of Secci & Spoto SAS 2005).
+     *
+     * Two variables can never share when either is of a JVM primitive type (primitives
+     * are value types, not heap references). Unknown types (null) are conservative: we
+     * assume they might share.
+     */
+    public static boolean canShare(String t1, String t2) {
+        return !isPrimitive(t1) && !isPrimitive(t2);
+    }
+
+    private static boolean isPrimitive(String typeName) {
+        return typeName != null && PRIMITIVE_TYPES.contains(typeName);
     }
 }

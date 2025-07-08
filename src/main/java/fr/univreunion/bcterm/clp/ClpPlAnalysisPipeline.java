@@ -35,7 +35,8 @@ public final class ClpPlAnalysisPipeline {
             clearAnalysisResults(program);
             runAndAttach(program, new AliasingDomain(), m -> new AliasingState(),
                     Constants.ANALYSIS_RESULT_ALIAS_PAIRS);
-            runAndAttach(program, new SharingDomain(), m -> new SharingState(),
+            runAndAttach(program, new SharingDomain(),
+                    m -> SharingState.forMethodEntry(m.getSignature()),
                     Constants.ANALYSIS_RESULT_SHARING_PAIRS);
             runAndAttach(program, new CyclicityDomain(),
                     m -> CyclicityState.forMethodEntry(m.getSignature()),

@@ -35,4 +35,26 @@ public class TypeAnalysisTest extends TestCase {
     public void testNullIsConservativelyPossiblyCyclic() {
         assertFalse(TypeAnalysis.isNonCyclic(null));
     }
+
+    // --- canShare (SV_τ) ---
+
+    public void testTwoReferenceTypesCanShare() {
+        assertTrue(TypeAnalysis.canShare("Sharing", "Sharing"));
+        assertTrue(TypeAnalysis.canShare("Sharing", "Node"));
+        assertTrue(TypeAnalysis.canShare("String", "Object"));
+    }
+
+    public void testPrimitiveCannotShareWithAnything() {
+        assertFalse(TypeAnalysis.canShare("int", "int"));
+        assertFalse(TypeAnalysis.canShare("int", "Sharing"));
+        assertFalse(TypeAnalysis.canShare("Sharing", "boolean"));
+        assertFalse(TypeAnalysis.canShare("prim", "prim"));
+    }
+
+    public void testNullTypeIsConservativelyCanShare() {
+        // Unknown type → assume it might share (conservative over-approximation)
+        assertTrue(TypeAnalysis.canShare(null, "Sharing"));
+        assertTrue(TypeAnalysis.canShare("Sharing", null));
+        assertTrue(TypeAnalysis.canShare(null, null));
+    }
 }
