@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.clp;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -10,6 +11,7 @@ import fr.univreunion.bcterm.AliasingCallExample;
 import fr.univreunion.bcterm.AliasingSharingCallExample;
 import fr.univreunion.bcterm.LinkedListProgramExample;
 import fr.univreunion.bcterm.SharingProgramExample;
+import fr.univreunion.bcterm.jvm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.util.GenerationOptions;
 
@@ -25,12 +27,32 @@ public final class ClpPlExportCommand {
     private ClpPlExportCommand() {
     }
 
+    /**
+     * Usage:
+     * <pre>
+     *   ClpPlExportCommand sharing          # built-in example
+     *   ClpPlExportCommand --class Foo.class  # import from .class file
+     * </pre>
+     */
     public static void main(String[] args) {
+        if (args.length >= 2 && "--class".equals(args[0])) {
+            File classFile = new File(args[1]);
+            try {
+                Program program = ClassFileImporter.fromFile(classFile);
+                File output = export(program);
+                System.out.println(output.getPath());
+            } catch (IOException e) {
+                throw new RuntimeException("Cannot import " + args[1] + ": " + e.getMessage(), e);
+            }
+            return;
+        }
+
         String programName = args.length == 0 ? "sharing" : args[0].toLowerCase(Locale.ROOT);
         Supplier<Program> factory = PROGRAMS.get(programName);
         if (factory == null) {
             throw new IllegalArgumentException("Unknown program '" + programName
-                    + "'. Available programs: " + PROGRAMS.keySet());
+                    + "'. Available programs: " + PROGRAMS.keySet()
+                    + "\nOr use: --class <path/to/File.class>");
         }
 
         File output = export(factory.get());
