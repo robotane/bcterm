@@ -23,6 +23,7 @@ import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
 import fr.univreunion.bcterm.jvm.instruction.NewInstruction;
 import fr.univreunion.bcterm.jvm.instruction.PutFieldInstruction;
 import fr.univreunion.bcterm.jvm.instruction.StoreInstruction;
+import fr.univreunion.bcterm.util.Constants;
 
 /**
  * Abstract interpreter for the path-length domain (DBM representation).
@@ -109,8 +110,8 @@ public class PathLengthAbstractInterpreter {
         String resultVar = "s" + state.getStackSize();
         state.pushToStack(resultVar);
 
-        if (instruction.isPrimitiveField()) {
-            // int/boolean fields have no pointer depth
+        if (fr.univreunion.bcterm.analysis.typing.TypeAnalysis.isNonCyclic(instruction.getFieldType())) {
+            // NC_τ fields (primitives, String, ...) have no pointer depth
             state.projectOut(objVar);
             state.assignConst(resultVar, 0);
         } else if (isPossiblyCyclic(objVar, currentMethodCall, instruction)) {
@@ -123,10 +124,11 @@ public class PathLengthAbstractInterpreter {
             if (objVar.equals(resultVar)) {
                 String objTmp = "__gf_obj__";
                 state.rename(objVar, objTmp);
-                state.assign(resultVar, objTmp, -1);
+                // One-sided upper bound only: PL(result) ≤ PL(obj)-1 (Definition 37)
+                state.addUpperBoundRelative(resultVar, objTmp, -1);
                 state.projectOut(objTmp);
             } else {
-                state.assign(resultVar, objVar, -1);
+                state.addUpperBoundRelative(resultVar, objVar, -1);
                 state.projectOut(objVar);
             }
         }
@@ -212,6 +214,18 @@ public class PathLengthAbstractInterpreter {
 
     private static boolean isPossiblyCyclic(String varName, String methodCallId,
             BytecodeInstruction instruction) {
+        Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_CYCLIC_VARS);
+        if (attached instanceof Set<?>) {
+            for (Object item : (Set<?>) attached) {
+                if (item instanceof fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable
+                        && ((fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable) item)
+                                .getVariableName().equals(varName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         Map<BytecodeInstruction, CyclicityState> map =
                 CyclicityAnalysisEngine.getMethodInstructionStates(methodCallId);
         if (map == null) return false;
@@ -221,6 +235,23 @@ public class PathLengthAbstractInterpreter {
 
     private static Set<String> getAliasesOf(String varName, String methodCallId,
             BytecodeInstruction instruction) {
+        Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_ALIAS_PAIRS);
+        if (attached instanceof Set<?>) {
+            Set<String> aliases = new HashSet<>();
+            for (Object item : (Set<?>) attached) {
+                if (item instanceof fr.univreunion.bcterm.analysis.aliasing.AliasPair) {
+                    fr.univreunion.bcterm.analysis.aliasing.AliasPair pair =
+                            (fr.univreunion.bcterm.analysis.aliasing.AliasPair) item;
+                    if (pair.getVar1().equals(varName)) {
+                        aliases.add(pair.getVar2());
+                    } else if (pair.getVar2().equals(varName)) {
+                        aliases.add(pair.getVar1());
+                    }
+                }
+            }
+            return aliases;
+        }
+
         Map<BytecodeInstruction, AliasingState> map =
                 AliasingAnalysisEngine.getMethodInstructionStates(methodCallId);
         if (map == null) return new HashSet<>();

@@ -189,18 +189,18 @@ public class CyclicityAbstractInterpreter {
 
     private static void handleGetFieldInstruction(GetFieldInstruction instruction, CyclicityState state) {
         String objectVar = state.popFromStack();
+        // Capture before state modification: objectVar and resultVar reuse the same slot name.
+        boolean objectIsCyclic = state.isPossiblyCyclic(objectVar);
+
         String resultVar = "s" + state.getStackSize();
-
         state.pushToStack(resultVar);
+        state.removePossiblyCyclic(resultVar);
 
-        // Primitive fields (int, boolean, etc.) cannot form cyclic structures
-        if (!instruction.isPrimitiveField() && state.isPossiblyCyclic(objectVar)) {
-            // TODO GAP 2: also check if field's declared class type is in NC_τ (non-cyclic types,
-            // Definition 9 of Rossignoli & Spoto VMCAI 2006) — if so, do not mark result cyclic.
-            // Requires field-type-to-NC_τ mapping not yet exposed in the instruction model.
+        // NC_τ (Definition 9, Rossignoli & Spoto VMCAI 2006): if the field's declared type is
+        // provably non-cyclic (primitives, String, ...), the result cannot form a cyclic structure.
+        if (!TypeAnalysis.isNonCyclic(instruction.getFieldType()) && objectIsCyclic) {
             state.addPossiblyCyclic(resultVar);
         }
-        state.removePossiblyCyclic(objectVar);
     }
 
     private static void handleConstInstruction(ConstInstruction instruction, CyclicityState state) {

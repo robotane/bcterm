@@ -63,6 +63,43 @@ public class CyclicityAnalysisTest extends TestCase {
     }
 
     /**
+     * GAP 2 (NC_τ reference type): getfield of a String-typed field on a cyclic object
+     * must yield a non-cyclic result. String is in NC_τ (Definition 9, Rossignoli & Spoto
+     * VMCAI 2006) — it cannot appear in cyclic heap structures.
+     */
+    public void testGetFieldStringTypeNotMarkedCyclic() {
+        CyclicityState state = new CyclicityState();
+        state.addPossiblyCyclic("l0");
+        state.pushToStack("s0");
+        state.addPossiblyCyclic("s0");
+
+        GetFieldInstruction getField = new GetFieldInstruction("label", "String");
+        CyclicityAbstractInterpreter.execute(getField, state, "test");
+
+        String resultVar = state.getStackVariables().get(0);
+        assertFalse("Result of getfield on String field must NOT be possibly cyclic (String is NC_τ)",
+                state.isPossiblyCyclic(resultVar));
+    }
+
+    /**
+     * GAP 2 negative: getfield of a reference-typed field on a cyclic object MUST yield
+     * a possibly-cyclic result when the field type is not in NC_τ.
+     */
+    public void testGetFieldReferenceTypeMarkedCyclic() {
+        CyclicityState state = new CyclicityState();
+        state.addPossiblyCyclic("l0");
+        state.pushToStack("s0");
+        state.addPossiblyCyclic("s0");
+
+        GetFieldInstruction getField = new GetFieldInstruction("next", "ref");
+        CyclicityAbstractInterpreter.execute(getField, state, "test");
+
+        String resultVar = state.getStackVariables().get(0);
+        assertTrue("Result of getfield on reference field of a cyclic object MUST be possibly cyclic",
+                state.isPossiblyCyclic(resultVar));
+    }
+
+    /**
      * GAP 1 baseline: after a NEW instruction, the result must not be in the
      * possibly-cyclic set (a freshly allocated object has no cycles).
      */

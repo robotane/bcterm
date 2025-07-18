@@ -6,6 +6,25 @@ import junit.framework.TestCase;
 public class PathLengthAbstractInterpreterTest extends TestCase {
 
     /**
+     * NC_τ: getfield of a String-typed field must assign PL=0 (same as a primitive field),
+     * since String cannot appear in cyclic list structures.
+     */
+    public void testStringFieldGetFieldAssignsZero() {
+        PathLengthState state = new PathLengthState();
+        state.pushToStack("s0");
+        state.put("s0", PathLengthState.ZERO, 5);  // PL(s0) <= 5
+
+        GetFieldInstruction getField = new GetFieldInstruction("label", "String");
+        PathLengthAbstractInterpreter.execute(getField, state, "test");
+
+        assertEquals(1, state.getStackSize());
+        String result = state.getStackVariables().get(0);
+        // PL(result) = 0 (String field, NC_τ)
+        assertEquals(0, state.get(result, PathLengthState.ZERO));
+        assertEquals(0, state.get(PathLengthState.ZERO, result));
+    }
+
+    /**
      * GAP 2: non-cyclic getfield must add only the upper bound PL(result) ≤ PL(obj) - 1.
      * The old assign() call set a symmetric equality, which propagated a spurious lower
      * bound PL(result) ≥ PL(obj) - 1 when PL(obj) had a concrete lower bound.
