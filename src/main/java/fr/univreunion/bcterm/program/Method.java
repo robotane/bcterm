@@ -15,6 +15,7 @@ import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.util.Constants;
+import fr.univreunion.bcterm.util.GenerationOptions;
 import fr.univreunion.bcterm.util.Logger;
 import fr.univreunion.bcterm.util.MemoryGraphGenerator;
 
@@ -280,7 +281,7 @@ public class Method {
                 instruction.addAnalysisResult(Constants.ANALYSIS_RESULT_STACK_SIZE, stackSize);
                 analysisEngine.addAnalysisResultToInstruction(instruction, analyzeResult);
 
-                if (Constants.ENABLE_FILE_GENERATION) {
+                if (Constants.ENABLE_FILE_GENERATION && GenerationOptions.isMemoryGraphGenerationEnabled()) {
                     String analysisName = analysisEngine.getName().replaceAll("\\s+", "_").toLowerCase();
                     String programName = program.getName();
                     String memoryGraphPath = programName + File.separator + analysisName + File.separator

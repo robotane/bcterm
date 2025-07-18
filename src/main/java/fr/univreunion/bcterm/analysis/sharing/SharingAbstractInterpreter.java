@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.analysis.sharing;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -102,7 +103,8 @@ public class SharingAbstractInterpreter {
         if (state.hasSelfPair(localVar)) {
             state.addSharingPair(stackVar, stackVar);
         }
-        state.computeTransitiveClosure();
+        // Paper Section 5.2: use sh*_{l_i, s} (one-step star closure), not full TC
+        state.starClosureWrtV(new HashSet<>(Arrays.asList(localVar, stackVar)));
     }
 
     private static void handleStoreInstruction(StoreInstruction instruction, SharingState state,
@@ -110,10 +112,17 @@ public class SharingAbstractInterpreter {
         int localIndex = instruction.getIndex();
         String localVar = "l" + localIndex;
         String stackVar = state.popFromStack();
+        Set<String> stackSharing = state.getSharingVarsWith(stackVar);
+        boolean stackHasSelfPair = state.hasSelfPair(stackVar);
 
         state.removeSharingPairsFor(localVar);
 
-        state.addSharingPair(localVar, stackVar);
+        for (String shared : stackSharing) {
+            state.addSharingPair(localVar, shared);
+        }
+        if (stackHasSelfPair) {
+            state.addSharingPair(localVar, localVar);
+        }
         state.computeTransitiveClosure();
 
         state.removeSharingPairsFor(stackVar);
@@ -126,15 +135,25 @@ public class SharingAbstractInterpreter {
         state.pushToStack(resultVar);
 
         state.addSharingPair(objectVar, resultVar);
-        state.computeTransitiveClosure();
+        // Paper Section 5.2 SE^I[v.f]: use sh*_{obj, s} (one-step star closure), not full TC
+        state.starClosureWrtV(new HashSet<>(Arrays.asList(objectVar, resultVar)));
     }
 
     private static void handlePutFieldInstruction(PutFieldInstruction instruction, SharingState state,
             String currentMethodCall) {
         String valueVar = state.popFromStack();
         String objectVar = state.popFromStack();
+        Set<String> objectRelated = new HashSet<>(state.getSharingVarsWith(objectVar));
+        Set<String> valueRelated = new HashSet<>(state.getSharingVarsWith(valueVar));
 
-        state.addSharingPair(objectVar, valueVar);
+        objectRelated.add(objectVar);
+        valueRelated.add(valueVar);
+
+        for (String objectAliasOrSharer : objectRelated) {
+            for (String valueAliasOrSharer : valueRelated) {
+                state.addSharingPair(objectAliasOrSharer, valueAliasOrSharer);
+            }
+        }
         state.computeTransitiveClosure();
 
         state.removeSharingPairsFor(valueVar);
@@ -155,14 +174,41 @@ public class SharingAbstractInterpreter {
 
     private static void handleCallInstruction(CallInstruction instruction, SharingState state) {
         int paramCount = instruction.getParameterCount();
+        List<String> actuals = new ArrayList<>();
         for (int i = 0; i < paramCount + 1; i++) {
-            String paramVar = state.popFromStack();
-            state.removeSharingPairsFor(paramVar);
+            actuals.add(state.popFromStack());
         }
 
+        // Collect caller locals (non-stack vars) sharing with any actual
+        Set<String> localSet = new HashSet<>();
+        for (String actual : actuals) {
+            for (String sharedVar : state.getSharingVarsWith(actual)) {
+                if (!sharedVar.startsWith("s")) {
+                    localSet.add(sharedVar);
+                }
+            }
+        }
+
+        // Remove actual stack-slot pairs
+        for (String actual : actuals) {
+            state.removeSharingPairsFor(actual);
+        }
+
+        String resultVar = null;
         if (!instruction.getReturnType().equals("void")) {
-            String resultVar = "s" + state.getStackSize();
+            resultVar = "s" + state.getStackSize();
             state.pushToStack(resultVar);
+            // Conservatively: result may share with all locals that shared with params
+            for (String local : localSet) {
+                state.addSharingPair(resultVar, local);
+            }
+        }
+
+        // Star-close w.r.t. localSet ∪ {resultVar} (paper Section 5.3 no-summary approximation)
+        Set<String> closureVars = new HashSet<>(localSet);
+        if (resultVar != null) closureVars.add(resultVar);
+        if (!closureVars.isEmpty()) {
+            state.starClosureWrtV(closureVars);
         }
     }
 

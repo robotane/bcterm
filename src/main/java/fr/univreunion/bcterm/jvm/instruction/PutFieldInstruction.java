@@ -53,6 +53,10 @@ public class PutFieldInstruction extends BytecodeInstruction {
         return false;
     }
 
+    public String getFieldName() {
+        return fieldName;
+    }
+
     @Override
     public String toString() {
         return "putfield " + fieldName;

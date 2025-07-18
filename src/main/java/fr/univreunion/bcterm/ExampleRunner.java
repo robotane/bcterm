@@ -4,6 +4,7 @@ import fr.univreunion.bcterm.analysis.aliasing.AliasingAnalysisEngine;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAnalysisEngine;
 import fr.univreunion.bcterm.analysis.pathlength.PathLengthAnalysisEngine;
 import fr.univreunion.bcterm.analysis.sharing.SharingAnalysisEngine;
+import fr.univreunion.bcterm.clp.ClpPlAnalysisPipeline;
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.jvm.state.Value;
@@ -47,6 +48,10 @@ public class ExampleRunner {
         runAliasingAnalysis(program);
         runSharingAnalysis(program);
         runCyclicityAnalysis(program);
+        // Replace instruction-attached alias/sharing/cyclic results with the precision-aware
+        // pipeline (ProgramSummaryAnalyzer + fixpoint), so the CLP export and path-length
+        // analysis use the correct results rather than the legacy JVM-simulator outputs.
+        ClpPlAnalysisPipeline.runPreliminaryAnalyses(program);
         runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {

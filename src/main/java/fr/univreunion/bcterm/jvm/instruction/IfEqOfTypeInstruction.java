@@ -1,7 +1,9 @@
 package fr.univreunion.bcterm.jvm.instruction;
 
 import fr.univreunion.bcterm.jvm.state.JVMState;
+import fr.univreunion.bcterm.jvm.state.IntegerValue;
 import fr.univreunion.bcterm.jvm.state.LocationValue;
+import fr.univreunion.bcterm.jvm.state.NullValue;
 import fr.univreunion.bcterm.jvm.state.Value;
 
 /**
@@ -25,11 +27,18 @@ public class IfEqOfTypeInstruction extends BytecodeInstruction {
 
     @Override
     public boolean execute(JVMState state) {
-        if (state.getStackSize() > 0) {
-            state.popStack();
-            return true;
+        if (state.getStackSize() == 0) {
+            return false;
         }
-        return false;
+
+        Value top = state.peekStack();
+        boolean conditionHolds = expectedValue instanceof IntegerValue
+                ? top instanceof IntegerValue && ((IntegerValue) top).getValue().intValue() == 0
+                : top == Value.NULL || top instanceof NullValue;
+        if (conditionHolds) {
+            state.popStack();
+        }
+        return conditionHolds;
     }
 
     @Override

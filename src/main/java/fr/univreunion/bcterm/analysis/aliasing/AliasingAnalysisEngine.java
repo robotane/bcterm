@@ -88,7 +88,7 @@ public class AliasingAnalysisEngine implements AbstractAnalysisEngine {
     }
 
     private static AliasingState computeLUB(AliasingState state1, AliasingState state2) {
-        return state1.union(state2);
+        return state1.intersection(state2);
     }
 
     @Override

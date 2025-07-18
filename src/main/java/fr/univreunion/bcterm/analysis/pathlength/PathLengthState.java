@@ -1,10 +1,16 @@
 package fr.univreunion.bcterm.analysis.pathlength;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Stack;
+
+import fr.univreunion.bcterm.analysis.fixpoint.StackFrameState;
+import fr.univreunion.bcterm.analysis.fixpoint.StackFrameMerge;
 
 /**
  * Abstract state for the path-length analysis using a Difference-Bound Matrix (DBM).
@@ -15,7 +21,7 @@ import java.util.Stack;
  * Variables absent from the map have no upper bound (treated as ω).
  * The domain is closed under Floyd-Warshall after every mutation.
  */
-public class PathLengthState {
+public class PathLengthState implements StackFrameState {
 
     static final String ZERO = "ZERO";
     // INF = no constraint (ω). Use MAX_VALUE/4 to avoid overflow in additions.
@@ -176,6 +182,10 @@ public class PathLengthState {
         return abstractStack.size();
     }
 
+    public List<String> getStackVariables() {
+        return Collections.unmodifiableList(new ArrayList<>(abstractStack));
+    }
+
     public boolean isStackEmpty() {
         return abstractStack.isEmpty();
     }
@@ -222,30 +232,33 @@ public class PathLengthState {
 
     /**
      * LUB = component-wise max over all DBM entries (weaker = larger value).
-     * Stack entries are merged by union of names.
+     * Stack entries are merged positionally, with the right state renamed to the
+     * left state's stack slots before joining constraints.
      */
     public PathLengthState union(PathLengthState other) {
+        PathLengthState alignedOther = other.copy();
+        Map<String, String> stackRenaming =
+                StackFrameMerge.rightToLeftStackRenaming(this.abstractStack, other.abstractStack);
+        for (Map.Entry<String, String> entry : stackRenaming.entrySet()) {
+            alignedOther.rename(entry.getKey(), entry.getValue());
+        }
+
         PathLengthState result = new PathLengthState();
 
         Set<String> allVars = new HashSet<>(this.getAllVariables());
-        allVars.addAll(other.getAllVariables());
+        allVars.addAll(alignedOther.getAllVariables());
 
         for (String x : allVars) {
             for (String y : allVars) {
                 if (x.equals(y)) continue;
                 int a = this.get(x, y);
-                int b = other.get(x, y);
+                int b = alignedOther.get(x, y);
                 int lub = Math.max(a, b); // max = weaker upper bound = LUB
                 result.put(x, y, lub);
             }
         }
 
         result.abstractStack.addAll(this.abstractStack);
-        for (String var : other.abstractStack) {
-            if (!result.abstractStack.contains(var)) {
-                result.abstractStack.add(var);
-            }
-        }
 
         return result;
     }

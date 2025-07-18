@@ -152,6 +152,24 @@ public class ClpPlExporterTest extends TestCase {
                 + "    b_b_1_k3_term\\([^)]*\\).*"));
     }
 
+    /**
+     * With main_cycle included, the acyclic constraint L2 >= T+1 must still hold
+     * for the expand fallthrough clause. main_cycle creates a cyclic structure and
+     * calls expand with it — a context-insensitive analysis may incorrectly mark
+     * expand's cursor l2 as cyclic, producing the wrong T >= L2 constraint.
+     * The new fixpoint pipeline avoids this by starting expand with a non-cyclic
+     * entry state regardless of call site.
+     */
+    public void testExpandConstraintIsNonCyclicEvenWithMainCyclePresent() {
+        Program program = SharingProgramExample.createSharingProgram(true);
+        runPreliminaryAnalyses(program);
+
+        String prolog = ClpPlExporter.toProlog(program);
+
+        assertTrue("b_expand_5_k1_2_fallthrough must contain L2 >= T[n] + 1 even when main_cycle is present; prolog:\n" + prolog,
+                prolog.matches("(?s).*L2 >= T[0-9]+ \\+ 1.*"));
+    }
+
     private static void runPreliminaryAnalyses(Program program) {
         ClpPlAnalysisPipeline.runPreliminaryAnalyses(program);
     }
