@@ -14,6 +14,8 @@ import fr.univreunion.bcterm.analysis.fixpoint.MethodSummary;
 import fr.univreunion.bcterm.analysis.fixpoint.ProgramSummaryAnalyzer;
 import fr.univreunion.bcterm.analysis.fixpoint.StackFrameState;
 import fr.univreunion.bcterm.analysis.fixpoint.SummaryRepository;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthDomain;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthState;
 import fr.univreunion.bcterm.analysis.sharing.SharingDomain;
 import fr.univreunion.bcterm.analysis.sharing.SharingState;
 import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
@@ -41,6 +43,9 @@ public final class ClpPlAnalysisPipeline {
             runAndAttach(program, new CyclicityDomain(),
                     m -> CyclicityState.forMethodEntry(m.getSignature()),
                     Constants.ANALYSIS_RESULT_CYCLIC_VARS);
+            runAndAttach(program, new PathLengthDomain(),
+                    m -> new PathLengthState(),
+                    Constants.ANALYSIS_RESULT_PATH_LENGTH);
             return null;
         });
     }
@@ -76,6 +81,9 @@ public final class ClpPlAnalysisPipeline {
         }
         if (Constants.ANALYSIS_RESULT_CYCLIC_VARS.equals(resultKey)) {
             return ((CyclicityState) state).getCyclicVariables();
+        }
+        if (Constants.ANALYSIS_RESULT_PATH_LENGTH.equals(resultKey)) {
+            return state;
         }
         return state;
     }

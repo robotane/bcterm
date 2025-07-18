@@ -52,7 +52,6 @@ public class ExampleRunner {
         // pipeline (ProgramSummaryAnalyzer + fixpoint), so the CLP export and path-length
         // analysis use the correct results rather than the legacy JVM-simulator outputs.
         ClpPlAnalysisPipeline.runPreliminaryAnalyses(program);
-        runPathLengthAnalysis(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
             ClpPlExporter.saveToFile(program);

@@ -1,5 +1,6 @@
 package fr.univreunion.bcterm.analysis.cyclicity;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -10,6 +11,9 @@ import fr.univreunion.bcterm.analysis.sharing.SharingState;
 import fr.univreunion.bcterm.analysis.typing.TypeAnalysis;
 import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.util.Constants;
 
 /**
@@ -29,6 +33,20 @@ public final class CyclicityDomain extends StackCallSummaryDomain<CyclicityState
     @Override
     public boolean same(CyclicityState left, CyclicityState right) {
         return left.equals(right);
+    }
+
+    @Override
+    public CyclicityState transferEdge(BasicBlock from, BasicBlock to, CyclicityState input, AnalysisContext context) {
+        List<BytecodeInstruction> toInstrs = to.getInstructions();
+        if (toInstrs.isEmpty() || input.getStackSize() == 0) return copy(input);
+        BytecodeInstruction first = toInstrs.get(0);
+        boolean isNullBranch = first instanceof IfEqOfTypeInstruction;
+        if (!isNullBranch && !(first instanceof IfNeOfTypeInstruction)) return copy(input);
+        CyclicityState result = copy(input);
+        if (isNullBranch) {
+            result.removePossiblyCyclic(result.peekStack());
+        }
+        return result;
     }
 
     @Override
