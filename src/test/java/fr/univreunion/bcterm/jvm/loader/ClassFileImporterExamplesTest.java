@@ -99,7 +99,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
         assertNotNull("expand must be imported", expand);
         assertEquals("(Sharing):void", expand.getSignature());
-        assertEquals("expand CFG must have 4 blocks", 4, expand.getCfg().getBlocks().size());
+        assertEquals("expand CFG must have 5 blocks", 5, expand.getCfg().getBlocks().size());
 
         assertTrue("non-null branch must start with IfNeOfTypeInstruction",
                 hasInstructionOfType(expand, IfNeOfTypeInstruction.class));
@@ -275,10 +275,11 @@ public class ClassFileImporterExamplesTest extends TestCase {
      *   if (this.next == null) return 1;
      *   else return 1 + this.next.size();
      *
-     * Expected CFG (3 blocks):
-     *   B0 [load 0, getfield next]       → B1 (ifne, non-null), B2 (ifeq, null)
-     *   B1 [ifne null, const 1, load 0, getfield next, call size, add]
-     *   B2 [ifeq null, const 1]
+     * Expected CFG (4 blocks):
+     *   B0 [load 0, getfield next]              → B1 (ifne, non-null), B3 (ifeq, null)
+     *   B1 [ifne null, const 1, load 0, getfield next]  → B2 (call split)
+     *   B2 [call size, add]
+     *   B3 [ifeq null, const 1]
      */
     public void testLinkedListSize() throws IOException {
         Label nullExit = new Label();
@@ -307,7 +308,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
         assertNotNull(size);
         assertEquals("():int", size.getSignature());
-        assertEquals(3, size.getCfg().getBlocks().size());
+        assertEquals(4, size.getCfg().getBlocks().size());
 
         assertTrue("non-null branch must start with IfNeOfTypeInstruction",
                 hasInstructionOfType(size, IfNeOfTypeInstruction.class));
@@ -329,11 +330,12 @@ public class ClassFileImporterExamplesTest extends TestCase {
      *   while (l2.next != null) l2 = l2.next
      *   l2.next = new LinkedList(value, null)
      *
-     * Expected CFG (4 blocks):
-     *   B0 [load 0, store 2]                      → B1
-     *   B1 [load 2, getfield next]                → B2 (ifne, non-null), B3 (ifeq, null)
-     *   B2 [ifne null, load 2, getfield next, store 2]  → B1  ← back edge
-     *   B3 [ifeq null, load 2, new, dup, load 1, const null, call <init>, putfield next]
+     * Expected CFG (5 blocks):
+     *   B0 [load 0, store 2]                             → B1
+     *   B1 [load 2, getfield next]                       → B2 (ifne, non-null), B3 (ifeq, null)
+     *   B2 [ifne null, load 2, getfield next, store 2]   → B1  ← back edge
+     *   B3 [ifeq null, load 2, new, dup, load 1, const null]  → B4 (call split)
+     *   B4 [call <init>, putfield next]
      */
     public void testLinkedListAppend() throws IOException {
         Label loop = new Label();
@@ -370,7 +372,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
         assertNotNull(append);
         assertEquals("(int):void", append.getSignature());
-        assertEquals(4, append.getCfg().getBlocks().size());
+        assertEquals(5, append.getCfg().getBlocks().size());
 
         assertTrue("non-null branch must start with IfNeOfTypeInstruction",
                 hasInstructionOfType(append, IfNeOfTypeInstruction.class));
@@ -421,7 +423,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
     /**
      * main(String[] args) — creates [1, 2, 3] list and gets its size.
-     * No branches → 1 imported block (hand-built had 5 sequential blocks).
+     * 3 method calls (init, append×2, size) split this into 5 blocks.
      */
     public void testLinkedListMain() throws IOException {
         byte[] bytes = buildClass("LinkedList",
@@ -455,8 +457,8 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
         assertNotNull(main);
         assertEquals("(String[]):void", main.getSignature());
-        // No branches → single block (hand-built had 5 sequential blocks for readability)
-        assertEquals(1, main.getCfg().getBlocks().size());
+        // 3 method calls (init, append×2, size) → 5 blocks (each call starts a new block)
+        assertEquals(5, main.getCfg().getBlocks().size());
         assertTrue("must have CallInstruction (append + size)",
                 hasInstructionOfType(main, CallInstruction.class));
         assertTrue("must have NewInstruction", hasInstructionOfType(main, NewInstruction.class));
@@ -503,7 +505,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
 
     /**
      * main: creates aliased l1 = l2 = new Object(), then calls process(l1, l2).
-     * No branches → 1 imported block (hand-built had 2 sequential blocks).
+     * 1 method call (process) → 2 blocks (call starts a new block).
      *
      * Key: dup + two stores make l1 and l2 alias the same object.
      */
@@ -530,8 +532,8 @@ public class ClassFileImporterExamplesTest extends TestCase {
         Method main = program.getMethods().get("main");
 
         assertNotNull(main);
-        // No branch between the two hand-built blocks → 1 imported block
-        assertEquals(1, main.getCfg().getBlocks().size());
+        // 1 method call (process) → 2 blocks (call starts a new block)
+        assertEquals(2, main.getCfg().getBlocks().size());
         assertTrue("must have DupInstruction (alias creation)",
                 hasInstructionOfType(main, DupInstruction.class));
         assertTrue("must have CallInstruction (process)",
@@ -584,7 +586,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
      * main:
      *   l1 = new Object; l2 = new Object; l2.next = l1
      *   new Object.process(l1, l2.next)
-     * No branches → 1 imported block (hand-built had 2 sequential blocks).
+     * 1 method call (process) → 2 blocks (call starts a new block).
      */
     public void testAliasingSharingCallMain() throws IOException {
         byte[] bytes = buildClass("Object",
@@ -613,7 +615,7 @@ public class ClassFileImporterExamplesTest extends TestCase {
         Method main = program.getMethods().get("main");
 
         assertNotNull(main);
-        assertEquals(1, main.getCfg().getBlocks().size());
+        assertEquals(2, main.getCfg().getBlocks().size());
         assertTrue("must have PutFieldInstruction (l2.next = l1)",
                 hasInstructionOfType(main, PutFieldInstruction.class));
         assertTrue("must have GetFieldInstruction (l2.next as arg)",

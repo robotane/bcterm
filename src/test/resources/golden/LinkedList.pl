@@ -27,12 +27,16 @@ b_size_2(L0, S0, O0, O1) :-
 
 
 b_size_3(L0, S0, O0, O1) :-
-    { L0 >= 0, S0 >= 0, S0 >= 1, L0 >= 0, T0 = 1, L0 >= 0, L0 = L0, L0 >= 0, L0 >= 0, L0 >= T1 + 1, T4 >= 0 },
-    m_size(T1, T2, T3),
-    b_size_3_k5_term(T4, T0, T3, O0, O1).
+    { L0 >= 0, S0 >= 0, S0 >= 1, T0 = 1, L0 >= T1 + 1 },
+    b_size_4(L0, T0, T1, O0, O1).
 
-b_size_3_k5_term(T4, T0, T3, O0, O1) :-
-    { L0 >= 0, S0 >= 0, S0 >= 1, T0 = 1, L0 >= T1 + 1, T4 >= 0, T0 + T3 = T5, O0 = T4, O1 = T5 }.
+b_size_4(L0, S0, S1, O0, O1) :-
+    { T2 >= 0 },
+    m_size(S1, T0, T1),
+    b_size_4_k1_term(T2, S0, T1, O0, O1).
+
+b_size_4_k1_term(T2, S0, T1, O0, O1) :-
+    { T2 >= 0, S0 + T1 = T3, O0 = T2, O1 = T3 }.
 
 
 
@@ -41,27 +45,43 @@ m_main(L0, L1, O0, O1) :-
     b_main_1(L0, L1, O0, O1).
 
 b_main_1(L0, L1, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T1 = 1, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T2 = 0 },
-    m_init(T0, T1, T2, T3, T4, T5),
-    b_main_1_k5_term(L0, L1, T3, O0, O1).
+    { L0 >= 0, L1 >= 0, T0 = 1, T0 >= 0, T1 = 1, T2 = 0 },
+    b_main_2(L0, L1, T0, T0, T1, T2, O0, O1).
 
-b_main_1_k5_term(L0, L1, T3, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T1 = 1, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T2 = 0, L0 >= 0, L1 >= 0, T3 >= 0, L0 >= 0, T3 >= 0, T3 = T3, L0 >= 0, T3 >= 0, T3 >= 0, T6 = 2 },
-    m_append(T3, T6, T7, T8),
-    b_main_1_k5_term_k4_term(L0, T7, O0, O1).
+b_main_2(L0, L1, S0, S1, S2, S3, O0, O1) :-
+    { T3 >= 0 },
+    m_init(S1, S2, S3, T0, T1, T2),
+    b_main_2_k1_3_fallthrough(L0, L1, T3, O0, O1).
 
-b_main_1_k5_term_k4_term(L0, T7, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T1 = 1, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T2 = 0, L0 >= 0, L1 >= 0, T3 >= 0, L0 >= 0, T3 >= 0, T3 = T3, L0 >= 0, T3 >= 0, T3 >= 0, T6 = 2, L0 >= 0, T7 >= 0, T7 = T7, L0 >= 0, T7 >= 0, T7 >= 0, T9 = 3 },
-    m_append(T7, T9, T10, T11),
-    b_main_1_k5_term_k4_term_k3_term(L0, T10, O0, O1).
+b_main_2_k1_3_fallthrough(L0, L1, T3, O0, O1) :-
+    { T3 >= 0, L0 >= 0, L1 >= 0, T4 = 2 },
+    b_main_3(L0, T3, T3, T4, O0, O1).
 
-b_main_1_k5_term_k4_term_k3_term(L0, T10, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T1 = 1, T0 = T0, L0 >= 0, L1 >= 0, T0 >= 0, T0 >= 0, T2 = 0, L0 >= 0, L1 >= 0, T3 >= 0, L0 >= 0, T3 >= 0, T3 = T3, L0 >= 0, T3 >= 0, T3 >= 0, T6 = 2, L0 >= 0, T7 >= 0, T7 = T7, L0 >= 0, T7 >= 0, T7 >= 0, T9 = 3, L0 >= 0, T10 >= 0 },
-    m_size(T10, T12, T13),
-    b_main_1_k5_term_k4_term_k3_term_k2_term(L0, T12, T13, O0, O1).
+b_main_3(L0, L1, S0, S1, O0, O1) :-
+    { T2 >= 0 },
+    m_append(S0, S1, T0, T1),
+    b_main_3_k1_4_fallthrough(L0, T2, O0, O1).
 
-b_main_1_k5_term_k4_term_k3_term_k2_term(L0, T12, T13, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, T0 >= 0, T1 = 1, T2 = 0, T3 >= 0, T6 = 2, T7 >= 0, T9 = 3, T10 >= 0, T12 >= 0, O0 = L0, O1 = T12 }.
+b_main_3_k1_4_fallthrough(L0, T2, O0, O1) :-
+    { T2 >= 0, L0 >= 0, T3 = 3 },
+    b_main_4(L0, T2, T2, T3, O0, O1).
+
+b_main_4(L0, L1, S0, S1, O0, O1) :-
+    { T2 >= 0 },
+    m_append(S0, S1, T0, T1),
+    b_main_4_k1_5_fallthrough(L0, T2, O0, O1).
+
+b_main_4_k1_5_fallthrough(L0, T2, O0, O1) :-
+    { T2 >= 0, L0 >= 0 },
+    b_main_5(L0, T2, T2, O0, O1).
+
+b_main_5(L0, L1, S0, O0, O1) :-
+    { T2 >= 0 },
+    m_size(S0, T0, T1),
+    b_main_5_k1_term(L0, T2, T1, O0, O1).
+
+b_main_5_k1_term(L0, T2, T1, O0, O1) :-
+    { T2 >= 0, L0 >= 0, O0 = L0, O1 = T2 }.
 
 
 
@@ -80,11 +100,15 @@ m_init(L0, L1, L2, O0, O1, O2) :-
 
 b_init_1(L0, L1, L2, O0, O1, O2) :-
     { L0 >= 0, L2 >= 0 },
-    m_init(L0, T0, T1, T2),
-    b_init_1_k2_term(T0, L1, L2, O0, O1, O2).
+    b_init_2(L0, L1, L2, L0, O0, O1, O2).
 
-b_init_1_k2_term(T0, L1, L2, O0, O1, O2) :-
-    { L0 >= 0, L2 >= 0, T0 >= 0, T3 >= 0, T0 + L1 >= T3, T4 >= 0, T3 + L2 >= T4, L1 + L2 >= T5, O0 = T4, O1 = T5, O2 = L2 }.
+b_init_2(L0, L1, L2, S0, O0, O1, O2) :-
+    { T3 >= 0 },
+    m_init(S0, T0, T1, T2),
+    b_init_2_k1_term(T3, L1, L2, O0, O1, O2).
+
+b_init_2_k1_term(T3, L1, L2, O0, O1, O2) :-
+    { T3 >= 0, L2 >= 0, T4 >= 0, T3 + L1 >= T4, T5 >= 0, T4 + L2 >= T5, L1 + L2 >= T6, O0 = T5, O1 = T6, O2 = L2 }.
 
 
 
@@ -109,12 +133,16 @@ b_append_3(L0, L1, L2, S0, O0, O1) :-
     b_append_2(L0, L1, T0, O0, O1).
 
 b_append_4(L0, L1, L2, S0, O0, O1) :-
-    { L0 >= 0, L2 >= 0, S0 >= 0, S0 = 0, L0 >= 0, L2 >= 0, L2 = L2, L0 >= 0, L2 >= 0, L2 >= 0, T0 = 1, L2 = L2, L0 >= 0, L2 >= 0, L2 >= 0, T0 >= 0, T0 = T0, L2 = L2, L0 >= 0, L2 >= 0, L2 >= 0, T0 >= 0, T0 >= 0, T0 = T0, L2 = L2, L1 = L1, L0 >= 0, L2 >= 0, L2 >= 0, T0 >= 0, T0 >= 0, T1 = 0 },
-    m_init(T0, L1, T1, T2, T3, T4),
-    b_append_4_k7_term(L0, T3, L2, L2, T2, O0, O1).
+    { L0 >= 0, L2 >= 0, S0 >= 0, S0 = 0, T0 = 1, T0 >= 0, T1 = 0 },
+    b_append_5(L0, L1, L2, L2, T0, T0, L1, T1, O0, O1).
 
-b_append_4_k7_term(L0, T3, L2, L2, T2, O0, O1) :-
-    { L0 >= 0, L2 >= 0, S0 >= 0, S0 = 0, T0 = 1, T0 >= 0, T1 = 0, T2 >= 0, T5 >= 0, L0 + T2 >= T5, T6 >= 0, L2 + T2 >= T6, O0 = T5, O1 = T3 }.
+b_append_5(L0, L1, L2, S0, S1, S2, S3, S4, O0, O1) :-
+    { T4 >= 0 },
+    m_init(S2, S3, S4, T0, T1, T2),
+    b_append_5_k1_term(L0, T3, L2, S0, T4, O0, O1).
+
+b_append_5_k1_term(L0, T3, L2, S0, T4, O0, O1) :-
+    { T4 >= 0, L2 = S0, L0 >= 0, L2 >= 0, S0 >= 0, T5 >= 0, L0 + T4 >= T5, T6 >= 0, L2 + T4 >= T6, O0 = T5, O1 = T3 }.
 
 
 

@@ -185,6 +185,13 @@ public final class ClassFileImporter {
                 continue;
             }
 
+            // A method call starts a new block (matching the hand-built CFG convention
+            // where each call is the first instruction of its block).
+            if (insn instanceof MethodInsnNode && !current.isEmpty()) {
+                current = new ArrayList<>();
+                rawBlocks.add(current);
+            }
+
             current.add(insn);
 
             if (insn instanceof JumpInsnNode || isReturnOrThrow(insn)) {

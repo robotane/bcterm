@@ -15,22 +15,34 @@ m_main(L0, L1, O0, O1) :-
     b_main_1(L0, L1, O0, O1).
 
 b_main_1(L0, L1, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0 },
-    m_init(T0, T1),
-    b_main_1_k3_term(L0, L1, T1, O0, O1).
+    { L0 >= 0, L1 >= 0, T0 = 1, T0 >= 0 },
+    b_main_2(L0, L1, T0, T0, O0, O1).
 
-b_main_1_k3_term(L0, L1, T1, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, L0 >= 0, L1 >= 0, T1 >= 0, L0 >= 0, T1 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T3 = 1, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T3 >= 0 },
-    m_init(T3, T4),
-    b_main_1_k3_term_k6_term(L0, T1, T1, T4, O0, O1).
+b_main_2(L0, L1, S0, S1, O0, O1) :-
+    { T1 >= 0 },
+    m_init(S1, T0),
+    b_main_2_k1_3_fallthrough(L0, L1, T1, O0, O1).
 
-b_main_1_k3_term_k6_term(L0, T1, T1, T4, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, L0 >= 0, L1 >= 0, T0 >= 0, L0 >= 0, L1 >= 0, T1 >= 0, L0 >= 0, T1 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T3 = 1, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T3 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T4 >= 0, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T4 >= 0, T1 = T1, T4 = T4, L0 >= 0, T1 >= 0, T1 >= 0, T4 >= 0, T4 >= 0, T1 = T1, T4 = T4, T1 = T1, T1 = T1, L0 >= 0, T1 >= 0, T1 >= 0, T4 >= 0, T4 >= 0, T1 >= 0 },
-    m_process(T4, T1, T1, T6, T7, T8),
-    b_main_1_k3_term_k6_term_k5_term(L0, T7, T7, T6, O0, O1).
+b_main_2_k1_3_fallthrough(L0, L1, T1, O0, O1) :-
+    { T1 >= 0, L0 >= 0, L1 >= 0, T3 = 1, T3 >= 0 },
+    b_main_3(L0, T1, T1, T3, T3, O0, O1).
 
-b_main_1_k3_term_k6_term_k5_term(L0, T7, T7, T6, O0, O1) :-
-    { L0 >= 0, L1 >= 0, T0 = 1, T0 >= 0, T1 >= 0, T3 = 1, T3 >= 0, T4 >= 0, O0 = L0, O1 = T7 }.
+b_main_3(L0, L1, L2, S0, S1, O0, O1) :-
+    { T1 >= 0 },
+    m_init(S1, T0),
+    b_main_3_k1_4_fallthrough(L0, L1, L2, T1, O0, O1).
+
+b_main_3_k1_4_fallthrough(L0, L1, L2, T1, O0, O1) :-
+    { T1 >= 0, L1 = L2, L0 >= 0, L1 >= 0, L2 >= 0, L2 = L1 },
+    b_main_4(L0, L1, L2, T1, T1, L1, L2, O0, O1).
+
+b_main_4(L0, L1, L2, L3, S0, S1, S2, O0, O1) :-
+    { T3 >= 0, T4 >= 0, T5 >= 0 },
+    m_process(S0, S1, S2, T0, T1, T2),
+    b_main_4_k1_term(L0, T3, T4, T5, O0, O1).
+
+b_main_4_k1_term(L0, T3, T4, T5, O0, O1) :-
+    { T3 >= 0, T4 >= 0, T5 >= 0, O0 = L0, O1 = T3 }.
 
 
 
@@ -40,11 +52,15 @@ m_init(L0, O0) :-
 
 b_init_1(L0, O0) :-
     { L0 >= 0 },
-    m_init(L0, T0),
-    b_init_1_k2_term(T0, O0).
+    b_init_2(L0, L0, O0).
 
-b_init_1_k2_term(T0, O0) :-
-    { L0 >= 0, O0 = T0 }.
+b_init_2(L0, S0, O0) :-
+    { T1 >= 0 },
+    m_init(S0, T0),
+    b_init_2_k1_term(T1, O0).
+
+b_init_2_k1_term(T1, O0) :-
+    { T1 >= 0, O0 = T1 }.
 
 
 
