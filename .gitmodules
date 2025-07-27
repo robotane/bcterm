@@ -1,0 +1,3 @@
+[submodule "solvers/cti"]
+	path = solvers/cti
+	url = https://github.com/FredMesnard/cTI

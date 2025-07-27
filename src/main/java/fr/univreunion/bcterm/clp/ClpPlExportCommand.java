@@ -13,6 +13,9 @@ import fr.univreunion.bcterm.LinkedListProgramExample;
 import fr.univreunion.bcterm.SharingProgramExample;
 import fr.univreunion.bcterm.jvm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
+import fr.univreunion.bcterm.solver.ProverRegistry;
+import fr.univreunion.bcterm.solver.TerminationProver;
+import fr.univreunion.bcterm.solver.TerminationResult;
 import fr.univreunion.bcterm.util.GenerationOptions;
 
 /**
@@ -30,33 +33,98 @@ public final class ClpPlExportCommand {
     /**
      * Usage:
      * <pre>
-     *   ClpPlExportCommand sharing          # built-in example
-     *   ClpPlExportCommand --class Foo.class  # import from .class file
+     *   bcterm sharing                             # built-in example
+     *   bcterm --class Foo.class                   # import from .class file
+     *   bcterm --class Foo.class --solver binterm  # import + prove termination
+     *   bcterm sharing --solver swipl              # validate CLP(Q) syntax
      * </pre>
+     * Available solvers: binterm, swipl.
      */
     public static void main(String[] args) {
-        if (args.length >= 2 && "--class".equals(args[0])) {
-            File classFile = new File(args[1]);
-            try {
-                Program program = ClassFileImporter.fromFile(classFile);
-                File output = export(program);
-                System.out.println(output.getPath());
-            } catch (IOException e) {
-                throw new RuntimeException("Cannot import " + args[1] + ": " + e.getMessage(), e);
+        String classPath  = null;
+        String program    = null;
+        String solverName = null;
+
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--class":
+                    if (i + 1 < args.length) classPath = args[++i];
+                    break;
+                case "--solver":
+                    if (i + 1 < args.length) solverName = args[++i];
+                    break;
+                case "--help": case "-h":
+                    printHelp();
+                    return;
+                default:
+                    program = args[i];
             }
+        }
+
+        Program p;
+        try {
+            if (classPath != null) {
+                p = ClassFileImporter.fromFile(new File(classPath));
+            } else {
+                String name = program != null ? program.toLowerCase(Locale.ROOT) : "sharing";
+                Supplier<Program> factory = PROGRAMS.get(name);
+                if (factory == null) {
+                    System.err.println("Unknown program '" + name + "'. Available: " + PROGRAMS.keySet());
+                    System.err.println("Or use: --class <path/to/File.class>");
+                    System.exit(1);
+                    return;
+                }
+                p = factory.get();
+            }
+        } catch (IOException e) {
+            System.err.println("Cannot import: " + e.getMessage());
+            System.exit(1);
             return;
         }
 
-        String programName = args.length == 0 ? "sharing" : args[0].toLowerCase(Locale.ROOT);
-        Supplier<Program> factory = PROGRAMS.get(programName);
-        if (factory == null) {
-            throw new IllegalArgumentException("Unknown program '" + programName
-                    + "'. Available programs: " + PROGRAMS.keySet()
-                    + "\nOr use: --class <path/to/File.class>");
-        }
+        File plFile = export(p);
+        System.out.println("Generated: " + plFile.getPath());
 
-        File output = export(factory.get());
-        System.out.println(output.getPath());
+        if (solverName != null) {
+            runSolver(solverName, plFile, p);
+        }
+    }
+
+    private static void runSolver(String solverName, File plFile, Program program) {
+        TerminationProver prover = ProverRegistry.get(solverName);
+        if (prover == null) {
+            System.err.println("Unknown solver '" + solverName
+                    + "'. Available: " + ProverRegistry.names());
+            System.exit(1);
+            return;
+        }
+        // Determine the main predicate name from the program's main method
+        String mainPredicate = "m_" + program.getMainMethodName()
+                .toLowerCase(Locale.ROOT).replace("<", "").replace(">", "");
+        System.out.println("Running " + prover.name() + " on " + plFile.getName()
+                + " (entry: " + mainPredicate + ") ...");
+        TerminationResult result = prover.prove(plFile, mainPredicate);
+        System.out.println("Result: " + result);
+        if (result == TerminationResult.NOT_AVAILABLE) {
+            System.err.println("Solver not found. See README for installation instructions.");
+        }
+    }
+
+    private static void printHelp() {
+        System.out.println("BCTerm — Java Bytecode Termination Analyser");
+        System.out.println();
+        System.out.println("Usage:");
+        System.out.println("  bcterm [program]                    analyse built-in example");
+        System.out.println("  bcterm --class <File.class>         import and analyse .class file");
+        System.out.println("  bcterm [program] --solver <name>    analyse + run termination prover");
+        System.out.println();
+        System.out.println("Built-in programs: " + PROGRAMS.keySet());
+        System.out.println("Solvers:           " + ProverRegistry.names());
+        System.out.println();
+        System.out.println("Solver configuration:");
+        System.out.println("  BinTerm : set BINTERM_PL=/path/to/binterm.pl  (needs swipl)");
+        System.out.println("            or  BINTERM_EXE=/path/to/binterm");
+        System.out.println("  swipl   : set SWIPL=/path/to/swipl  (or have it on PATH)");
     }
 
     public static File export(Program program) {
