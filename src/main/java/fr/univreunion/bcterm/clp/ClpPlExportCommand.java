@@ -122,8 +122,8 @@ public final class ClpPlExportCommand {
         System.out.println("Solvers:           " + ProverRegistry.names());
         System.out.println();
         System.out.println("Solver configuration:");
-        System.out.println("  BinTerm : set BINTERM_PL=/path/to/binterm.pl  (needs swipl)");
-        System.out.println("            or  BINTERM_EXE=/path/to/binterm");
+        System.out.println("  binterm : uses cTI from solvers/cti/src/ (auto-detected after submodule init)");
+        System.out.println("            or set CTI_DIR=/path/to/cti/src  (needs swipl on PATH or SWIPL=...)");
         System.out.println("  swipl   : set SWIPL=/path/to/swipl  (or have it on PATH)");
     }
 

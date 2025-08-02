@@ -9,6 +9,8 @@ import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.jvm.state.JVMState;
 import fr.univreunion.bcterm.jvm.state.Value;
 import fr.univreunion.bcterm.program.Program;
+import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.TerminationResult;
 import fr.univreunion.bcterm.util.Constants;
 import fr.univreunion.bcterm.util.Logger;
 import fr.univreunion.bcterm.util.MemoryGraphGenerator;
@@ -54,7 +56,16 @@ public class ExampleRunner {
         ClpPlAnalysisPipeline.runPreliminaryAnalyses(program);
 
         if (Constants.ENABLE_FILE_GENERATION) {
-            ClpPlExporter.saveToFile(program);
+            File plFile = ClpPlExporter.saveToFile(program);
+
+            if (BinTermProver.findCtiSrc() != null) {
+                String mainPred = "m_" + program.getMainMethodName()
+                        .toLowerCase(java.util.Locale.ROOT)
+                        .replace("<", "").replace(">", "");
+                System.out.println("[cTI] Proving termination of " + mainPred + " ...");
+                TerminationResult verdict = new BinTermProver().prove(plFile, mainPred);
+                System.out.println("[cTI] Result: " + verdict);
+            }
 
             String ext = Constants.DEFAULT_GRAPH_EXTENSION;
             program.getMethods().values().forEach(m -> m.saveToFile(Constants.ANALYSIS_RESULT_ALL));
