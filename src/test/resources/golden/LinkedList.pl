@@ -99,16 +99,7 @@ m_init(L0, L1, L2, O0, O1, O2) :-
     b_init_1(L0, L1, L2, O0, O1, O2).
 
 b_init_1(L0, L1, L2, O0, O1, O2) :-
-    { L0 >= 0, L2 >= 0 },
-    b_init_2(L0, L1, L2, L0, O0, O1, O2).
-
-b_init_2(L0, L1, L2, S0, O0, O1, O2) :-
-    { T3 >= 0 },
-    m_init(S0, T0, T1, T2),
-    b_init_2_k1_term(T3, L1, L2, O0, O1, O2).
-
-b_init_2_k1_term(T3, L1, L2, O0, O1, O2) :-
-    { T3 >= 0, L2 >= 0, T4 >= 0, T3 + L1 >= T4, T5 >= 0, T4 + L2 >= T5, L1 + L2 >= T6, O0 = T5, O1 = T6, O2 = L2 }.
+    { L0 >= 0, L2 >= 0, T0 >= 0, L0 + L1 >= T0, T1 >= 0, T0 + L2 >= T1, L1 + L2 >= T2, O0 = T1, O1 = T2, O2 = L2 }.
 
 
 

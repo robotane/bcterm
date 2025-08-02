@@ -60,16 +60,7 @@ m_init(L0, O0) :-
     b_init_1(L0, O0).
 
 b_init_1(L0, O0) :-
-    { L0 >= 0 },
-    b_init_2(L0, L0, O0).
-
-b_init_2(L0, S0, O0) :-
-    { T1 >= 0 },
-    m_init(S0, T0),
-    b_init_2_k1_term(T1, O0).
-
-b_init_2_k1_term(T1, O0) :-
-    { T1 >= 0, O0 = T1 }.
+    { O0 = L0 }.
 
 
 

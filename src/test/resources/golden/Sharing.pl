@@ -27,7 +27,7 @@ b_expand_4(L0, L1, L2, S0, S1, S2, S3, O0, O1) :-
     b_expand_4_k1_2_fallthrough(L0, L1, L2, S0, T2, O0, O1).
 
 b_expand_4_k1_2_fallthrough(L0, L1, L2, S0, T2, O0, O1) :-
-    { T2 >= 0, L1 = S0, L0 >= 0, L1 >= 0, L2 >= 0, S0 >= 0, T3 >= 0, L1 + T2 >= T3, T4 >= T3, T4 >= 0, T5 >= L2, T4 = T5, T5 >= 0 },
+    { T2 >= 0, L1 = S0, L0 >= 0, L1 >= 0, L2 >= 0, S0 >= 0, T3 >= 0, L1 + T2 >= T3, T4 >= T3, T4 >= 0, L2 >= T5 + 1, T4 = T5, T5 >= 0 },
     b_expand_2(L0, T4, T5, O0, O1).
 
 b_expand_5(L0, L1, L2, S0, O0, O1) :-
@@ -103,16 +103,7 @@ m_init(L0, L1, O0, O1) :-
     b_init_1(L0, L1, O0, O1).
 
 b_init_1(L0, L1, O0, O1) :-
-    { L0 >= 0, L1 >= 0 },
-    b_init_2(L0, L1, L0, O0, O1).
-
-b_init_2(L0, L1, S0, O0, O1) :-
-    { T2 >= 0 },
-    m_init(S0, T0, T1),
-    b_init_2_k1_term(T2, L1, O0, O1).
-
-b_init_2_k1_term(T2, L1, O0, O1) :-
-    { T2 >= 0, L1 >= 0, T3 >= 0, T2 + L1 >= T3, O0 = T3, O1 = L1 }.
+    { L0 >= 0, L1 >= 0, T0 >= 0, L0 + L1 >= T0, O0 = T0, O1 = L1 }.
 
 
 
