@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import fr.univreunion.bcterm.AliasingCallExample;
 import fr.univreunion.bcterm.AliasingSharingCallExample;
 import fr.univreunion.bcterm.LinkedListProgramExample;
+import fr.univreunion.bcterm.ListFig2ProgramExample;
 import fr.univreunion.bcterm.SharingProgramExample;
 import fr.univreunion.bcterm.jvm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
@@ -140,6 +141,10 @@ public final class ClpPlExportCommand {
         result.put("linkedlist", LinkedListProgramExample::createLinkedListProgram);
         result.put("aliasingcall", AliasingCallExample::createAliasingCallProgram);
         result.put("aliasingsharingcall", AliasingSharingCallExample::createAliasingCallProgram);
+        result.put("list", () -> {
+            try { return ListFig2ProgramExample.createListFig2Program(); }
+            catch (IOException e) { throw new RuntimeException(e); }
+        });
         return result;
     }
 }
