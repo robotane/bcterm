@@ -9,6 +9,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Logger;
 
 import org.objectweb.asm.ClassReader;
@@ -187,7 +188,13 @@ public final class ClassFileImporter {
 
             // A method call starts a new block (matching the hand-built CFG convention
             // where each call is the first instruction of its block).
-            if (insn instanceof MethodInsnNode && !current.isEmpty()) {
+            // Exception: trivial super-constructor calls are filtered out later and must
+            // not split the block (otherwise the preceding aload_0 receiver leaks onto
+            // the abstract stack and corrupts the caller's state).
+            boolean isTrivialSuperInit = (insn instanceof MethodInsnNode)
+                    && "java/lang/Object".equals(((MethodInsnNode) insn).owner)
+                    && "<init>".equals(((MethodInsnNode) insn).name);
+            if (insn instanceof MethodInsnNode && !current.isEmpty() && !isTrivialSuperInit) {
                 current = new ArrayList<>();
                 rawBlocks.add(current);
             }
@@ -306,6 +313,20 @@ public final class ClassFileImporter {
                 if (isTerminator) continue;
                 if (isReturnOrThrow(insn)) continue;
 
+                // Skip the aload_0 that immediately precedes a filtered Object.<init>() call.
+                // That load is the receiver for super() and must not be left on the stack.
+                if (insn.getOpcode() == Opcodes.ALOAD && ((VarInsnNode) insn).var == 0
+                        && j + 1 < raw.size()) {
+                    AbstractInsnNode next = raw.get(j + 1);
+                    if (next instanceof MethodInsnNode) {
+                        MethodInsnNode superInit = (MethodInsnNode) next;
+                        if ("java/lang/Object".equals(superInit.owner) && "<init>".equals(superInit.name)) {
+                            j++; // skip both the aload_0 and the invokespecial
+                            continue;
+                        }
+                    }
+                }
+
                 BytecodeInstruction translated = translate(insn, program);
                 if (translated != null) bcInstrs.add(translated);
             }
@@ -315,6 +336,14 @@ public final class ClassFileImporter {
                 cfg.addBlock(bb);
                 idxToBlock.put(i, bb);
             }
+        }
+
+        // A method whose entire body was filtered (e.g. a synthetic default
+        // constructor consisting of only super() + return) still needs to be
+        // callable from elsewhere in the program. Emit a single empty block so
+        // the method has a start block and can be looked up by name.
+        if (cfg.getBlocks().isEmpty()) {
+            cfg.addBlock(new BasicBlock(1, new ArrayList<>()));
         }
 
         // ----------------------------------------------------------
@@ -329,7 +358,71 @@ public final class ClassFileImporter {
             }
         }
 
+        // ----------------------------------------------------------
+        // Phase 6 : normalize condition-prefixed join blocks.
+        //
+        // The worklist analyzer requires that any block whose first instruction
+        // is a condition guard (IfEq/IfNeOfType) has exactly one predecessor —
+        // the conditional source provides the stack value that the guard pops.
+        // When a successor block of a conditional branch is also reached via a
+        // fall-through path, the two predecessor states have different stack
+        // heights and the join crashes.
+        //
+        // Fix: for each such join block, splice a "bridge" block between the
+        // conditional predecessor and the join. The bridge carries the prefix;
+        // the join becomes prefix-less.
+        // ----------------------------------------------------------
+        normalizePrefixedJoins(cfg);
+
         return cfg;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 6 helper — split prefix off multi-predecessor join blocks.
+    // -------------------------------------------------------------------------
+
+    private static void normalizePrefixedJoins(CFG cfg) {
+        int nextId = 0;
+        for (BasicBlock b : cfg.getBlocks()) nextId = Math.max(nextId, b.getId());
+        nextId++;
+
+        List<BasicBlock> snapshot = new ArrayList<>(cfg.getBlocks());
+        for (BasicBlock join : snapshot) {
+            List<BytecodeInstruction> instrs = join.getInstructions();
+            if (instrs.isEmpty()) continue;
+            BytecodeInstruction first = instrs.get(0);
+            if (!(first instanceof IfEqOfTypeInstruction) && !(first instanceof IfNeOfTypeInstruction)) {
+                continue;
+            }
+
+            List<BasicBlock> conditionalPreds = new ArrayList<>();
+            List<BasicBlock> allPreds = new ArrayList<>();
+            for (Map.Entry<BasicBlock, java.util.Set<BasicBlock>> e : cfg.getEdges().entrySet()) {
+                if (e.getValue().contains(join)) {
+                    allPreds.add(e.getKey());
+                    // A conditional source is a predecessor with >1 successors
+                    // (i.e. a branching block). Fall-through joins have exactly
+                    // one successor.
+                    if (e.getValue().size() > 1) conditionalPreds.add(e.getKey());
+                }
+            }
+            if (allPreds.size() <= 1) continue;
+            if (conditionalPreds.isEmpty()) continue;
+
+            instrs.remove(0);
+
+            for (BasicBlock condPred : conditionalPreds) {
+                List<BytecodeInstruction> bridgeInstrs = new ArrayList<>();
+                bridgeInstrs.add(first);
+                BasicBlock bridge = new BasicBlock(nextId++, bridgeInstrs);
+                cfg.addBlock(bridge);
+
+                Set<BasicBlock> succs = cfg.getEdges().get(condPred);
+                succs.remove(join);
+                succs.add(bridge);
+                cfg.addEdge(bridge, join);
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -437,6 +530,8 @@ public final class ClassFileImporter {
             case Opcodes.INVOKESTATIC:
             case Opcodes.INVOKEINTERFACE: {
                 MethodInsnNode m = (MethodInsnNode) insn;
+                // Skip trivial super-constructor call: always a no-op from BCTerm's perspective
+                if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
                 String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
                 CallInstruction ci = new CallInstruction(callStr);
                 ci.setProgram(program);
