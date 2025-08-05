@@ -591,9 +591,13 @@ public class MemoryGraphGenerator {
             aliasPairs = instructionAliasPairs;
         }
 
-        dotContent.append("\n    // Alias pairs\n");
+        // Note: this snapshot comes from AliasingAnalysisEngine (the simulator-driven legacy engine),
+        // whose state-join is union (MAY-alias accumulator). It is NOT the must-alias fixpoint
+        // computed by ControlFlowWorklistAnalyzer that drives the CLP output; for some instructions
+        // the two may differ, especially at loop joins.
+        dotContent.append("\n    // Alias pairs (legacy engine snapshot — MAY)\n");
         dotContent.append("    subgraph cluster_aliases_").append(timestamp).append(" {\n");
-        dotContent.append("      label=\"Definite Aliases\";\n");
+        dotContent.append("      label=\"Aliases (engine snapshot)\";\n");
         dotContent.append("      node [shape=ellipse, style=filled, fillcolor=lightcyan];\n");
 
         String aliasNodeId = null;
