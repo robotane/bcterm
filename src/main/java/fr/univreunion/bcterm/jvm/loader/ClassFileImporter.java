@@ -35,6 +35,7 @@ import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
 import fr.univreunion.bcterm.jvm.instruction.ConstInstruction;
 import fr.univreunion.bcterm.jvm.instruction.DupInstruction;
 import fr.univreunion.bcterm.jvm.instruction.GetFieldInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfCmpInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
@@ -282,6 +283,43 @@ public final class ClassFileImporter {
                             new IfEqOfTypeInstruction(new IntegerValue(0)));
                     break;
 
+                case Opcodes.IF_ICMPEQ:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ),
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE));
+                    break;
+                case Opcodes.IF_ICMPNE:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ));
+                    break;
+                case Opcodes.IF_ICMPLT:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.LT),
+                            new IfCmpInstruction(IfCmpInstruction.Op.GE));
+                    break;
+                case Opcodes.IF_ICMPGE:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.GE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.LT));
+                    break;
+                case Opcodes.IF_ICMPGT:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.GT),
+                            new IfCmpInstruction(IfCmpInstruction.Op.LE));
+                    break;
+                case Opcodes.IF_ICMPLE:
+                    connectConditional(cfgEdges, prefix, ambiguous,
+                            i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.LE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.GT));
+                    break;
+
                 default:
                     logger.fine("Conditional opcode " + opcode + " treated as GOTO");
                     if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
@@ -391,7 +429,8 @@ public final class ClassFileImporter {
             List<BytecodeInstruction> instrs = join.getInstructions();
             if (instrs.isEmpty()) continue;
             BytecodeInstruction first = instrs.get(0);
-            if (!(first instanceof IfEqOfTypeInstruction) && !(first instanceof IfNeOfTypeInstruction)) {
+            if (!(first instanceof IfEqOfTypeInstruction) && !(first instanceof IfNeOfTypeInstruction)
+                    && !(first instanceof IfCmpInstruction)) {
                 continue;
             }
 

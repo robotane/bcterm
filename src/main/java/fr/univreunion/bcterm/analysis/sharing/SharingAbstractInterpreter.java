@@ -14,6 +14,7 @@ import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
 import fr.univreunion.bcterm.jvm.instruction.ConstInstruction;
 import fr.univreunion.bcterm.jvm.instruction.DupInstruction;
 import fr.univreunion.bcterm.jvm.instruction.GetFieldInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfCmpInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
@@ -87,6 +88,8 @@ public class SharingAbstractInterpreter {
             handleIfEqOfTypeInstruction((IfEqOfTypeInstruction) instruction, state);
         } else if (instruction instanceof IfNeOfTypeInstruction) {
             handleIfNeOfTypeInstruction((IfNeOfTypeInstruction) instruction, state);
+        } else if (instruction instanceof IfCmpInstruction) {
+            handleIfCmpInstruction(state);
         }
 
         return state;
@@ -239,5 +242,12 @@ public class SharingAbstractInterpreter {
     private static void handleIfNeOfTypeInstruction(IfNeOfTypeInstruction instruction, SharingState state) {
         String topVar = state.popFromStack();
         state.removeSharingPairsFor(topVar);
+    }
+
+    private static void handleIfCmpInstruction(SharingState state) {
+        String v2 = state.popFromStack();
+        String v1 = state.popFromStack();
+        state.removeSharingPairsFor(v2);
+        state.removeSharingPairsFor(v1);
     }
 }

@@ -12,6 +12,7 @@ import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
 import fr.univreunion.bcterm.jvm.instruction.ConstInstruction;
 import fr.univreunion.bcterm.jvm.instruction.DupInstruction;
 import fr.univreunion.bcterm.jvm.instruction.GetFieldInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfCmpInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
@@ -76,6 +77,8 @@ public class CyclicityAbstractInterpreter {
             handleIfEqOfTypeInstruction((IfEqOfTypeInstruction) instruction, state);
         } else if (instruction instanceof IfNeOfTypeInstruction) {
             handleIfNeOfTypeInstruction((IfNeOfTypeInstruction) instruction, state);
+        } else if (instruction instanceof IfCmpInstruction) {
+            handleIfCmpInstruction(state);
         }
 
         return state;
@@ -230,6 +233,13 @@ public class CyclicityAbstractInterpreter {
     private static void handleIfNeOfTypeInstruction(IfNeOfTypeInstruction instruction, CyclicityState state) {
         String topVar = state.popFromStack();
         state.removePossiblyCyclic(topVar);
+    }
+
+    private static void handleIfCmpInstruction(CyclicityState state) {
+        String v2 = state.popFromStack();
+        String v1 = state.popFromStack();
+        state.removePossiblyCyclic(v2);
+        state.removePossiblyCyclic(v1);
     }
 
     @SuppressWarnings("unchecked")

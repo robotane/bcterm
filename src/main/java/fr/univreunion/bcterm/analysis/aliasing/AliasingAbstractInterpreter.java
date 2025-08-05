@@ -9,6 +9,7 @@ import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
 import fr.univreunion.bcterm.jvm.instruction.ConstInstruction;
 import fr.univreunion.bcterm.jvm.instruction.DupInstruction;
 import fr.univreunion.bcterm.jvm.instruction.GetFieldInstruction;
+import fr.univreunion.bcterm.jvm.instruction.IfCmpInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.LoadInstruction;
@@ -71,6 +72,8 @@ public class AliasingAbstractInterpreter {
             handleIfEqOfTypeInstruction((IfEqOfTypeInstruction) instruction, state);
         } else if (instruction instanceof IfNeOfTypeInstruction) {
             handleIfNeOfTypeInstruction((IfNeOfTypeInstruction) instruction, state);
+        } else if (instruction instanceof IfCmpInstruction) {
+            handleIfCmpInstruction(state);
         }
 
         return state;
@@ -80,13 +83,26 @@ public class AliasingAbstractInterpreter {
         int localIndex = instruction.getIndex();
         String localVar = "l" + localIndex;
         String stackVar = state.popFromStack();
-        Set<String> stackAliases = state.getAliasesOf(stackVar);
 
-        state.removeAliasesFor(localVar);
+        // l_i is being overwritten: every pair where it appears bare or as an
+        // expression root refers to the OLD value, so drop them before we collect
+        // s_n's aliases (otherwise we'd carry stale expressions like l_i.next).
+        state.removeAliasesInvolvingRoot(localVar);
+
+        Set<String> stackAliases = state.getAliasesOf(stackVar);
+        String stackPrefix = stackVar + ".";
         for (String alias : stackAliases) {
+            // Skip aliases rooted at the popped slot: (s_n, s_n.f) would become
+            // (l_i, l_i.f), a spurious self-cyclicity claim. The receiver/field
+            // relationship of the OLD s_n has no clean post-state representation.
+            if (alias.equals(stackVar) || alias.startsWith(stackPrefix)) {
+                continue;
+            }
             state.addAliasPair(localVar, alias);
         }
-        state.removeAliasesFor(stackVar);
+
+        // Clear the popped slot entirely (bare and as expression root).
+        state.removeAliasesInvolvingRoot(stackVar);
     }
 
     private static void handleDupInstruction(DupInstruction instruction, AliasingState state) {
@@ -110,16 +126,20 @@ public class AliasingAbstractInterpreter {
         // objectVar == "s" + state.getStackSize() (same stack slot, always)
         String resultVar = "s" + state.getStackSize();
 
-        // Collect receiver aliases BEFORE clearing the slot
+        // Collect the receiver's bare aliases BEFORE the slot is reused.
+        // We deliberately do NOT include objectVar itself: the slot string is
+        // reused for resultVar, so (resultVar, objectVar.f) would degenerate to
+        // (s_n, s_n.f) — a self-cyclicity claim that holds only when the
+        // receiver actually is cyclic at field f, which we cannot assume here.
         Set<String> receiverAliases = new HashSet<>(state.getAliasesOf(objectVar));
-        receiverAliases.add(objectVar);
 
         state.pushToStack(resultVar);
 
-        // Clear stale aliases for this stack slot (objectVar == resultVar)
-        state.removeAliasesFor(resultVar);
+        // Clear stale references to this stack slot (objectVar == resultVar) —
+        // bare and as expression root.
+        state.removeAliasesInvolvingRoot(resultVar);
 
-        // Paper Figure 4: A_res = { v.f | v ∈ A_receiver ∩ Var } (Nikolić & Spoto ICTAC 2012)
+        // Paper Figure 4 (Nikolić & Spoto ICTAC 2012): A_res = { v.f | v ∈ A_receiver ∩ Var }
         String fieldName = instruction.getFieldName();
         for (String v : receiverAliases) {
             if (!v.contains(".")) { // only simple variable names, not field expressions
@@ -136,9 +156,10 @@ public class AliasingAbstractInterpreter {
         // (paper: expressions canBeAffected by the putfield; simple variable aliases are unaffected)
         state.removeExpressionAliasesForField(instruction.getFieldName());
 
-        // Remove consumed stack slot aliases
-        state.removeAliasesFor(objectVar);
-        state.removeAliasesFor(valueVar);
+        // Remove consumed stack slots (bare and as expression root) — the values
+        // are gone from the stack and "s_n.f" can no longer be evaluated.
+        state.removeAliasesInvolvingRoot(objectVar);
+        state.removeAliasesInvolvingRoot(valueVar);
     }
 
     private static void handleNewInstruction(NewInstruction instruction, AliasingState state) {
@@ -170,9 +191,9 @@ public class AliasingAbstractInterpreter {
             }
         }
         state.removeExpressionAliasesWithRootIn(affectedRoots);
-        // Remove aliases for consumed stack slots
+        // Remove consumed stack slots (bare and as expression root).
         for (String paramVar : poppedVars) {
-            state.removeAliasesFor(paramVar);
+            state.removeAliasesInvolvingRoot(paramVar);
         }
         if (!instruction.getReturnType().equals("void")) {
             String resultVar = "s" + state.getStackSize();
@@ -187,19 +208,26 @@ public class AliasingAbstractInterpreter {
         String resultVar = "s" + state.getStackSize();
         state.pushToStack(resultVar);
 
-        state.removeAliasesFor(op1);
-        state.removeAliasesFor(op2);
+        state.removeAliasesInvolvingRoot(op1);
+        state.removeAliasesInvolvingRoot(op2);
     }
 
     private static void handleIfEqOfTypeInstruction(IfEqOfTypeInstruction instruction, AliasingState state) {
         String topVar = state.popFromStack();
 
-        state.removeAliasesFor(topVar);
+        state.removeAliasesInvolvingRoot(topVar);
     }
 
     private static void handleIfNeOfTypeInstruction(IfNeOfTypeInstruction instruction, AliasingState state) {
         String topVar = state.popFromStack();
 
-        state.removeAliasesFor(topVar);
+        state.removeAliasesInvolvingRoot(topVar);
+    }
+
+    private static void handleIfCmpInstruction(AliasingState state) {
+        String v2 = state.popFromStack();
+        String v1 = state.popFromStack();
+        state.removeAliasesInvolvingRoot(v2);
+        state.removeAliasesInvolvingRoot(v1);
     }
 }

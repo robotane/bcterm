@@ -82,6 +82,19 @@ public class AliasingState implements StackFrameState {
         aliasPairs.removeIf(pair -> pair.getVar1().equals(var) || pair.getVar2().equals(var));
     }
 
+    /**
+     * Removes every alias pair where {@code var} appears either bare or as the root
+     * of an expression (e.g. {@code var.f}, {@code var.f.g}). Use this when a slot
+     * is popped or a local is overwritten — its name no longer refers to the value
+     * that gave the expression its meaning, so the expression is orphaned.
+     */
+    public void removeAliasesInvolvingRoot(String var) {
+        String prefix = var + ".";
+        aliasPairs.removeIf(pair ->
+                pair.getVar1().equals(var) || pair.getVar2().equals(var)
+                        || pair.getVar1().startsWith(prefix) || pair.getVar2().startsWith(prefix));
+    }
+
     /** Removes all expression aliases of the form "*.fieldName" (stale after putfield). */
     public void removeExpressionAliasesForField(String fieldName) {
         String suffix = "." + fieldName;
