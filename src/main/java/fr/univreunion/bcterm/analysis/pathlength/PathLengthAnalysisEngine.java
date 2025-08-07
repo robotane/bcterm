@@ -40,7 +40,7 @@ public class PathLengthAnalysisEngine implements AbstractAnalysisEngine {
     @Override
     public boolean analyze(BytecodeInstruction instruction) {
         PathLengthState stateBefore = getCurrentState().copy();
-        PathLengthAbstractInterpreter.execute(instruction, currentState, currentMethodCall);
+        PathLengthAbstractInterpreter.execute(instruction, currentState);
 
         if (currentInstructionState.containsKey(instruction)) {
             PathLengthState oldState = currentInstructionState.get(instruction);

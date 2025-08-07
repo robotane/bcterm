@@ -35,7 +35,7 @@ public class CyclicityAnalysisTest extends TestCase {
         assertFalse("s0 should NOT be cyclic before call", state.isPossiblyCyclic("s0"));
         assertFalse("l1 should NOT be cyclic before call", state.isPossiblyCyclic("l1"));
 
-        CyclicityAbstractInterpreter.execute(call, state, "test");
+        CyclicityAbstractInterpreter.execute(call, state);
 
         // l1 shares with the actual s0 → SE step must mark l1 as possibly cyclic
         assertTrue("l1 must become possibly cyclic after call (SE step unconditional)",
@@ -55,7 +55,7 @@ public class CyclicityAnalysisTest extends TestCase {
 
         // GETFIELD of a primitive field on a cyclic object — result must be non-cyclic
         GetFieldInstruction getField = new GetFieldInstruction("size", "prim");
-        CyclicityAbstractInterpreter.execute(getField, state, "test");
+        CyclicityAbstractInterpreter.execute(getField, state);
 
         String resultVar = state.getStackVariables().get(0);
         assertFalse("Result of getfield on primitive field must NOT be possibly cyclic",
@@ -74,7 +74,7 @@ public class CyclicityAnalysisTest extends TestCase {
         state.addPossiblyCyclic("s0");
 
         GetFieldInstruction getField = new GetFieldInstruction("label", "String");
-        CyclicityAbstractInterpreter.execute(getField, state, "test");
+        CyclicityAbstractInterpreter.execute(getField, state);
 
         String resultVar = state.getStackVariables().get(0);
         assertFalse("Result of getfield on String field must NOT be possibly cyclic (String is NC_τ)",
@@ -92,7 +92,7 @@ public class CyclicityAnalysisTest extends TestCase {
         state.addPossiblyCyclic("s0");
 
         GetFieldInstruction getField = new GetFieldInstruction("next", "ref");
-        CyclicityAbstractInterpreter.execute(getField, state, "test");
+        CyclicityAbstractInterpreter.execute(getField, state);
 
         String resultVar = state.getStackVariables().get(0);
         assertTrue("Result of getfield on reference field of a cyclic object MUST be possibly cyclic",
@@ -105,7 +105,7 @@ public class CyclicityAnalysisTest extends TestCase {
      */
     public void testNewObjectIsNeverCyclic() {
         CyclicityState state = new CyclicityState();
-        CyclicityAbstractInterpreter.execute(new NewInstruction("Node"), state, "test");
+        CyclicityAbstractInterpreter.execute(new NewInstruction("Node"), state);
 
         String newVar = state.getStackVariables().get(0);
         assertFalse("Freshly allocated object must NOT be possibly cyclic",
@@ -127,7 +127,7 @@ public class CyclicityAnalysisTest extends TestCase {
         CallInstruction call = new CallInstruction("Foo.bar():void");
         call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
 
-        CyclicityAbstractInterpreter.execute(call, state, "test");
+        CyclicityAbstractInterpreter.execute(call, state);
 
         assertFalse("l1 (type int, in NC_τ) must NOT become possibly cyclic after call",
                 state.isPossiblyCyclic("l1"));
@@ -148,7 +148,7 @@ public class CyclicityAnalysisTest extends TestCase {
         CallInstruction call = new CallInstruction("Foo.bar():void");
         call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
 
-        CyclicityAbstractInterpreter.execute(call, state, "test");
+        CyclicityAbstractInterpreter.execute(call, state);
 
         assertTrue("l1 (type Sharing, not in NC_τ) must become possibly cyclic after call",
                 state.isPossiblyCyclic("l1"));
@@ -181,7 +181,7 @@ public class CyclicityAnalysisTest extends TestCase {
         CallInstruction call = new CallInstruction("Foo.bar():void");
         call.addAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS, sharingPairs);
 
-        CyclicityAbstractInterpreter.execute(call, state, "test");
+        CyclicityAbstractInterpreter.execute(call, state);
 
         assertFalse("l1 (int, NC_τ) must NOT be marked possibly cyclic", state.isPossiblyCyclic("l1"));
     }

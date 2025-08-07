@@ -51,7 +51,7 @@ public final class PathLengthDomain extends StackCallSummaryDomain<PathLengthSta
     @Override
     protected PathLengthState transferInstruction(BytecodeInstruction instruction, PathLengthState input,
             AnalysisContext context) {
-        return PathLengthAbstractInterpreter.execute(instruction, input.copy(), context.getCallContext());
+        return PathLengthAbstractInterpreter.execute(instruction, input.copy());
     }
 
     @Override

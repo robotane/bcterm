@@ -2,7 +2,6 @@ package fr.univreunion.bcterm.analysis.cyclicity;
 
 import java.util.Set;
 
-import fr.univreunion.bcterm.analysis.sharing.SharingAnalysisEngine;
 import fr.univreunion.bcterm.analysis.sharing.SharingState;
 import fr.univreunion.bcterm.analysis.typing.TypeAnalysis;
 
@@ -53,8 +52,7 @@ public class CyclicityAbstractInterpreter {
         return sb.toString();
     }
 
-    public static CyclicityState execute(BytecodeInstruction instruction, CyclicityState state,
-            String currentMethodCall) {
+    public static CyclicityState execute(BytecodeInstruction instruction, CyclicityState state) {
         if (instruction instanceof LoadInstruction) {
             handleLoadInstruction((LoadInstruction) instruction, state);
         } else if (instruction instanceof StoreInstruction) {
@@ -64,9 +62,9 @@ public class CyclicityAbstractInterpreter {
         } else if (instruction instanceof NewInstruction) {
             handleNewInstruction((NewInstruction) instruction, state);
         } else if (instruction instanceof PutFieldInstruction) {
-            handlePutFieldInstruction((PutFieldInstruction) instruction, state, currentMethodCall);
+            handlePutFieldInstruction((PutFieldInstruction) instruction, state);
         } else if (instruction instanceof CallInstruction) {
-            handleCallInstruction((CallInstruction) instruction, state, currentMethodCall);
+            handleCallInstruction((CallInstruction) instruction, state);
         } else if (instruction instanceof GetFieldInstruction) {
             handleGetFieldInstruction((GetFieldInstruction) instruction, state);
         } else if (instruction instanceof ConstInstruction) {
@@ -124,13 +122,12 @@ public class CyclicityAbstractInterpreter {
         state.pushToStack(newObjectVar);
     }
 
-    private static void handlePutFieldInstruction(PutFieldInstruction instruction, CyclicityState state,
-            String currentMethodCall) {
+    private static void handlePutFieldInstruction(PutFieldInstruction instruction, CyclicityState state) {
         String valueVar = state.popFromStack();
         String objectVar = state.popFromStack();
 
 
-        SharingState sharingState = sharingStateAt(instruction, currentMethodCall);
+        SharingState sharingState = sharingStateAt(instruction);
 
         boolean valueIsCyclic = state.isPossiblyCyclic(valueVar);
         boolean objectAndValueShare = sharingState != null && sharingState.mayShare(objectVar, valueVar);
@@ -148,8 +145,7 @@ public class CyclicityAbstractInterpreter {
         state.removePossiblyCyclic(objectVar);
     }
 
-    private static void handleCallInstruction(CallInstruction instruction, CyclicityState state,
-            String currentMethodCall) {
+    private static void handleCallInstruction(CallInstruction instruction, CyclicityState state) {
         int paramCount = instruction.getParameterCount();
         java.util.List<String> params = new java.util.ArrayList<>();
 
@@ -159,7 +155,7 @@ public class CyclicityAbstractInterpreter {
             params.add(state.popFromStack());
         }
 
-        SharingState sharingState = sharingStateAt(instruction, currentMethodCall);
+        SharingState sharingState = sharingStateAt(instruction);
 
         // Paper Figure 4 NCE[v.m(v_1,...,v_n)](nc): SE = vars sharing with any actual, minus NC_τ.
         // SE must be removed from nc (added to possibly-cyclic) UNCONDITIONALLY — a call can
@@ -243,23 +239,18 @@ public class CyclicityAbstractInterpreter {
     }
 
     @SuppressWarnings("unchecked")
-    private static SharingState sharingStateAt(BytecodeInstruction instruction, String currentMethodCall) {
+    private static SharingState sharingStateAt(BytecodeInstruction instruction) {
         Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_SHARING_PAIRS);
-        if (attached instanceof Set<?>) {
-            SharingState state = new SharingState();
-            for (Object item : (Set<Object>) attached) {
-                if (item instanceof fr.univreunion.bcterm.analysis.sharing.SharingPair) {
-                    fr.univreunion.bcterm.analysis.sharing.SharingPair pair =
-                            (fr.univreunion.bcterm.analysis.sharing.SharingPair) item;
-                    state.addSharingPair(pair.getVar1(), pair.getVar2());
-                }
+        if (!(attached instanceof Set<?>)) return null;
+        SharingState state = new SharingState();
+        for (Object item : (Set<Object>) attached) {
+            if (item instanceof fr.univreunion.bcterm.analysis.sharing.SharingPair) {
+                fr.univreunion.bcterm.analysis.sharing.SharingPair pair =
+                        (fr.univreunion.bcterm.analysis.sharing.SharingPair) item;
+                state.addSharingPair(pair.getVar1(), pair.getVar2());
             }
-            state.computeTransitiveClosure();
-            return state;
         }
-
-        java.util.Map<BytecodeInstruction, SharingState> sharingStates =
-                SharingAnalysisEngine.getMethodInstructionStates(currentMethodCall);
-        return sharingStates == null ? null : sharingStates.get(instruction);
+        state.computeTransitiveClosure();
+        return state;
     }
 }

@@ -7,10 +7,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import fr.univreunion.bcterm.analysis.aliasing.AliasingAnalysisEngine;
-import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
-import fr.univreunion.bcterm.analysis.cyclicity.CyclicityAnalysisEngine;
-import fr.univreunion.bcterm.analysis.cyclicity.CyclicityState;
 import fr.univreunion.bcterm.jvm.instruction.AddInstruction;
 import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
 import fr.univreunion.bcterm.jvm.instruction.CallInstruction;
@@ -46,8 +42,7 @@ import fr.univreunion.bcterm.util.Constants;
  */
 public class PathLengthAbstractInterpreter {
 
-    public static PathLengthState execute(BytecodeInstruction instruction,
-            PathLengthState state, String currentMethodCall) {
+    public static PathLengthState execute(BytecodeInstruction instruction, PathLengthState state) {
 
         if (instruction instanceof LoadInstruction)
             handleLoad((LoadInstruction) instruction, state);
@@ -58,9 +53,9 @@ public class PathLengthAbstractInterpreter {
         else if (instruction instanceof NewInstruction)
             handleNew(state);
         else if (instruction instanceof GetFieldInstruction)
-            handleGetField((GetFieldInstruction) instruction, state, currentMethodCall);
+            handleGetField((GetFieldInstruction) instruction, state);
         else if (instruction instanceof PutFieldInstruction)
-            handlePutField(state, currentMethodCall, instruction);
+            handlePutField(state, instruction);
         else if (instruction instanceof ConstInstruction)
             handleConst(state);
         else if (instruction instanceof AddInstruction)
@@ -104,8 +99,7 @@ public class PathLengthAbstractInterpreter {
         state.assignConst(newVar, 1);
     }
 
-    private static void handleGetField(GetFieldInstruction instruction,
-            PathLengthState state, String currentMethodCall) {
+    private static void handleGetField(GetFieldInstruction instruction, PathLengthState state) {
         String objVar = state.popFromStack();
         String resultVar = "s" + state.getStackSize();
         state.pushToStack(resultVar);
@@ -114,7 +108,7 @@ public class PathLengthAbstractInterpreter {
             // NC_τ fields (primitives, String, ...) have no pointer depth
             state.projectOut(objVar);
             state.assignConst(resultVar, 0);
-        } else if (isPossiblyCyclic(objVar, currentMethodCall, instruction)) {
+        } else if (isPossiblyCyclic(objVar, instruction)) {
             // Cyclic receiver: result is unconstrained (ω)
             state.projectOut(objVar);
         } else {
@@ -134,8 +128,7 @@ public class PathLengthAbstractInterpreter {
         }
     }
 
-    private static void handlePutField(PathLengthState state,
-            String currentMethodCall, BytecodeInstruction instruction) {
+    private static void handlePutField(PathLengthState state, BytecodeInstruction instruction) {
         String valueVar = state.popFromStack();
         String objVar = state.popFromStack();
 
@@ -143,7 +136,7 @@ public class PathLengthAbstractInterpreter {
         state.addUpperBoundRelative(valueVar, objVar, -1);
 
         // Propagate to definite aliases
-        for (String alias : getAliasesOf(objVar, currentMethodCall, instruction)) {
+        for (String alias : getAliasesOf(objVar, instruction)) {
             state.addUpperBoundRelative(valueVar, alias, -1);
         }
 
@@ -212,50 +205,34 @@ public class PathLengthAbstractInterpreter {
 
     // ---- Helpers: consult prior analyses ------------------------------
 
-    private static boolean isPossiblyCyclic(String varName, String methodCallId,
-            BytecodeInstruction instruction) {
+    private static boolean isPossiblyCyclic(String varName, BytecodeInstruction instruction) {
         Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_CYCLIC_VARS);
-        if (attached instanceof Set<?>) {
-            for (Object item : (Set<?>) attached) {
-                if (item instanceof fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable
-                        && ((fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable) item)
-                                .getVariableName().equals(varName)) {
-                    return true;
-                }
+        if (!(attached instanceof Set<?>)) return false;
+        for (Object item : (Set<?>) attached) {
+            if (item instanceof fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable
+                    && ((fr.univreunion.bcterm.analysis.cyclicity.CyclicVariable) item)
+                            .getVariableName().equals(varName)) {
+                return true;
             }
-            return false;
         }
-
-        Map<BytecodeInstruction, CyclicityState> map =
-                CyclicityAnalysisEngine.getMethodInstructionStates(methodCallId);
-        if (map == null) return false;
-        CyclicityState cs = map.get(instruction);
-        return cs != null && cs.isPossiblyCyclic(varName);
+        return false;
     }
 
-    private static Set<String> getAliasesOf(String varName, String methodCallId,
-            BytecodeInstruction instruction) {
+    private static Set<String> getAliasesOf(String varName, BytecodeInstruction instruction) {
         Object attached = instruction.getAnalysisResult(Constants.ANALYSIS_RESULT_ALIAS_PAIRS);
-        if (attached instanceof Set<?>) {
-            Set<String> aliases = new HashSet<>();
-            for (Object item : (Set<?>) attached) {
-                if (item instanceof fr.univreunion.bcterm.analysis.aliasing.AliasPair) {
-                    fr.univreunion.bcterm.analysis.aliasing.AliasPair pair =
-                            (fr.univreunion.bcterm.analysis.aliasing.AliasPair) item;
-                    if (pair.getVar1().equals(varName)) {
-                        aliases.add(pair.getVar2());
-                    } else if (pair.getVar2().equals(varName)) {
-                        aliases.add(pair.getVar1());
-                    }
+        Set<String> aliases = new HashSet<>();
+        if (!(attached instanceof Set<?>)) return aliases;
+        for (Object item : (Set<?>) attached) {
+            if (item instanceof fr.univreunion.bcterm.analysis.aliasing.AliasPair) {
+                fr.univreunion.bcterm.analysis.aliasing.AliasPair pair =
+                        (fr.univreunion.bcterm.analysis.aliasing.AliasPair) item;
+                if (pair.getVar1().equals(varName)) {
+                    aliases.add(pair.getVar2());
+                } else if (pair.getVar2().equals(varName)) {
+                    aliases.add(pair.getVar1());
                 }
             }
-            return aliases;
         }
-
-        Map<BytecodeInstruction, AliasingState> map =
-                AliasingAnalysisEngine.getMethodInstructionStates(methodCallId);
-        if (map == null) return new HashSet<>();
-        AliasingState as = map.get(instruction);
-        return as != null ? as.getAliasesOf(varName) : new HashSet<>();
+        return aliases;
     }
 }

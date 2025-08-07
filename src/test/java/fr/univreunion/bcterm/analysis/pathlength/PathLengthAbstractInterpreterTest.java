@@ -15,7 +15,7 @@ public class PathLengthAbstractInterpreterTest extends TestCase {
         state.put("s0", PathLengthState.ZERO, 5);  // PL(s0) <= 5
 
         GetFieldInstruction getField = new GetFieldInstruction("label", "String");
-        PathLengthAbstractInterpreter.execute(getField, state, "test");
+        PathLengthAbstractInterpreter.execute(getField, state);
 
         assertEquals(1, state.getStackSize());
         String result = state.getStackVariables().get(0);
@@ -38,7 +38,7 @@ public class PathLengthAbstractInterpreterTest extends TestCase {
 
         GetFieldInstruction getField = new GetFieldInstruction("next");
         // No ANALYSIS_RESULT_CYCLIC_VARS attached → non-cyclic path
-        PathLengthAbstractInterpreter.execute(getField, state, "test");
+        PathLengthAbstractInterpreter.execute(getField, state);
 
         assertEquals(1, state.getStackSize());
         String result = state.getStackVariables().get(0);

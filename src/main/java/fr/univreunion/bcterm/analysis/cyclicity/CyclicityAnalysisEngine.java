@@ -23,7 +23,7 @@ public class CyclicityAnalysisEngine implements AbstractAnalysisEngine {
     @Override
     public boolean analyze(BytecodeInstruction instruction) {
         CyclicityState newState = getCurrentState().deepCopy();
-        CyclicityAbstractInterpreter.execute(instruction, currentState, currentMethodCall);
+        CyclicityAbstractInterpreter.execute(instruction, currentState);
 
         if (currentInstructionState.containsKey(instruction)) {
             CyclicityState oldState = currentInstructionState.get(instruction);

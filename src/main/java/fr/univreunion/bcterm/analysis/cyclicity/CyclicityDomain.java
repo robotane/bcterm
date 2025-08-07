@@ -52,7 +52,7 @@ public final class CyclicityDomain extends StackCallSummaryDomain<CyclicityState
     @Override
     protected CyclicityState transferInstruction(BytecodeInstruction instruction, CyclicityState input,
             AnalysisContext context) {
-        return CyclicityAbstractInterpreter.execute(instruction, input.deepCopy(), context.getCallContext());
+        return CyclicityAbstractInterpreter.execute(instruction, input.deepCopy());
     }
 
     @Override
