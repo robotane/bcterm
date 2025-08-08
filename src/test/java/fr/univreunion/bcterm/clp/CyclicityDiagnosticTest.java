@@ -37,8 +37,8 @@ public class CyclicityDiagnosticTest extends TestCase {
         Method expand = findMethod(program, "expand");
         assertNotNull("expand method must exist", expand);
 
-        BasicBlock block5 = findBlock(expand, 5);
-        assertNotNull("expand block 5 must exist", block5);
+        BasicBlock block5 = findBlock(expand, 4);
+        assertNotNull("expand body block (block 4 in .class-loaded CFG) must exist", block5);
 
         GetFieldInstruction secondGetField = findGetFieldAtIndex(block5, 1);
         assertNotNull("second getfield next must exist in block 5", secondGetField);
@@ -64,10 +64,10 @@ public class CyclicityDiagnosticTest extends TestCase {
         ClpPlAnalysisPipeline.runPreliminaryAnalyses(program);
 
         Method expand = findMethod(program, "expand");
-        BasicBlock block5 = findBlock(expand, 5);
+        BasicBlock block5 = findBlock(expand, 4);
 
         // The load 2 that feeds the second getfield next is the 6th instruction (index 5)
-        // in block 5: call, putfield, load1, getfield, store1, [load2], getfield, store2
+        // in the body block: call, putfield, load1, getfield, store1, [load2], getfield, store2
         LoadInstruction load2 = findLoadAtIndex(block5, 5);
         assertNotNull("load 2 (before second getfield) must be at index 5 in block 5", load2);
         assertEquals("must be load local 2", 2, load2.getIndex());
@@ -123,7 +123,7 @@ public class CyclicityDiagnosticTest extends TestCase {
         StringBuilder fallthroughClause = new StringBuilder();
         boolean inFallthrough = false;
         for (String line : lines) {
-            if (line.startsWith("b_expand_5_k1_2_fallthrough")) inFallthrough = true;
+            if (line.startsWith("b_expand_4_k1_2_fallthrough")) inFallthrough = true;
             if (inFallthrough) {
                 fallthroughClause.append(line).append("\n");
                 if (line.contains("b_expand_2(")) break;
@@ -134,13 +134,13 @@ public class CyclicityDiagnosticTest extends TestCase {
         assertFalse("clause must not be empty", clause.isEmpty());
 
         // The second getfield next constraint must be L2 >= T[n] + 1
-        assertTrue("b_expand_5_k1_2_fallthrough must contain L2 >= T[n] + 1 for the non-cyclic l2 getfield; "
+        assertTrue("b_expand_4_k1_2_fallthrough must contain L2 >= T[n] + 1 for the non-cyclic l2 getfield; "
                 + "clause was:\n" + clause,
                 clause.matches("(?s).*L2 >= T[0-9]+ \\+ 1.*"));
 
         // The cyclic (wrong) direction must NOT appear for this getfield
         // (T[n] >= L2 would be generated only if l2 is marked possibly cyclic)
-        assertFalse("b_expand_5_k1_2_fallthrough must NOT contain T[n] >= L2; "
+        assertFalse("b_expand_4_k1_2_fallthrough must NOT contain T[n] >= L2; "
                 + "clause was:\n" + clause,
                 clause.matches("(?s).*T[0-9]+ >= L2[,} ].*"));
     }

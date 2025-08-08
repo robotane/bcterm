@@ -1,4 +1,4 @@
-package fr.univreunion.bcterm.fixtures;
+package fr.univreunion.bcterm.examples;
 
 public class LinkedList {
     public int value;

@@ -35,6 +35,69 @@ b_expand_5(L0, L1, L2, S0, O0, O1) :-
 
 
 
+% Method main_cycle(String[]):void
+m_main_cycle(L0, L1, O0, O1) :-
+    b_main_cycle_1(L0, L1, O0, O1).
+
+b_main_cycle_1(L0, L1, O0, O1) :-
+    { L0 >= 0, L1 >= 0, T0 = 1, T0 >= 0, T1 = 0 },
+    b_main_cycle_2(L0, L1, T0, T0, T1, O0, O1).
+
+b_main_cycle_2(L0, L1, S0, S1, S2, O0, O1) :-
+    { T2 >= 0 },
+    m_init(S1, S2, T0, T1),
+    b_main_cycle_2_k1_3_fallthrough(L0, L1, T2, O0, O1).
+
+b_main_cycle_2_k1_3_fallthrough(L0, L1, T2, O0, O1) :-
+    { T2 >= 0, L0 >= 0, L1 >= 0, T3 = 1, T3 >= 0 },
+    b_main_cycle_3(L0, T2, T3, T3, T2, O0, O1).
+
+b_main_cycle_3(L0, L1, S0, S1, S2, O0, O1) :-
+    { T2 >= 0, T3 >= 0 },
+    m_init(S1, S2, T0, T1),
+    b_main_cycle_3_k1_4_fallthrough(L0, T2, T3, O0, O1).
+
+b_main_cycle_3_k1_4_fallthrough(L0, T2, T3, O0, O1) :-
+    { T2 >= 0, T3 >= 0, L0 >= 0, T5 = 1, T5 >= 0 },
+    b_main_cycle_4(L0, T2, T3, T5, T5, T3, O0, O1).
+
+b_main_cycle_4(L0, L1, L2, S0, S1, S2, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0 },
+    m_init(S1, S2, T0, T1),
+    b_main_cycle_4_k1_5_fallthrough(L0, T2, T3, T4, O0, O1).
+
+b_main_cycle_4_k1_5_fallthrough(L0, T2, T3, T4, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, L0 >= 0, T6 = 1, T6 >= 0, T7 = 0 },
+    b_main_cycle_5(L0, T2, T3, T4, T6, T6, T7, O0, O1).
+
+b_main_cycle_5(L0, L1, L2, L3, S0, S1, S2, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0 },
+    m_init(S1, S2, T0, T1),
+    b_main_cycle_5_k1_6_fallthrough(L0, T2, T3, L3, T4, O0, O1).
+
+b_main_cycle_5_k1_6_fallthrough(L0, T2, T3, L3, T4, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, L0 >= 0, L3 >= 0, T6 = 1, T6 >= 0 },
+    b_main_cycle_6(L0, T2, T3, L3, T4, T6, T6, T4, O0, O1).
+
+b_main_cycle_6(L0, L1, L2, L3, L4, S0, S1, S2, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, T5 >= 0 },
+    m_init(S1, S2, T0, T1),
+    b_main_cycle_6_k1_7_fallthrough(L0, T2, T3, L3, T4, T5, O0, O1).
+
+b_main_cycle_6_k1_7_fallthrough(L0, T2, T3, L3, T4, T5, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, T5 >= 0, L0 >= 0, L3 >= 0, T7 >= T5, T7 >= 0, T8 >= 0, T9 >= 0, T10 >= 0, T11 >= 0 },
+    b_main_cycle_7(L0, T8, T9, L3, T10, T11, T10, L3, O0, O1).
+
+b_main_cycle_7(L0, L1, L2, L3, L4, L5, S0, S1, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, T5 >= 0, T6 >= 0 },
+    m_expand(S0, S1, T0, T1),
+    b_main_cycle_7_k1_term(L0, T2, T3, T4, T5, T6, O0, O1).
+
+b_main_cycle_7_k1_term(L0, T2, T3, T4, T5, T6, O0, O1) :-
+    { T2 >= 0, T3 >= 0, T4 >= 0, T5 >= 0, T6 >= 0, O0 = L0, O1 = T2 }.
+
+
+
 % Method main_term(String[]):void
 m_main_term(L0, L1, O0, O1) :-
     b_main_term_1(L0, L1, O0, O1).

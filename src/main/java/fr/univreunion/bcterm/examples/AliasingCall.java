@@ -1,4 +1,4 @@
-package fr.univreunion.bcterm.fixtures;
+package fr.univreunion.bcterm.examples;
 
 public class AliasingCall {
 
@@ -9,9 +9,9 @@ public class AliasingCall {
     }
 
     public static void main(String[] args) {
-        Object shared = new Object();       // one object
-        Object alias  = shared;             // alias: same reference
+        Object shared = new Object();
+        Object alias  = shared;
         AliasingCall ac = new AliasingCall();
-        ac.process(shared, alias);          // both args point to the same object
+        ac.process(shared, alias);
     }
 }

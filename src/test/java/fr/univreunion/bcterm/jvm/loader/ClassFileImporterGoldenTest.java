@@ -33,22 +33,22 @@ public class ClassFileImporterGoldenTest extends TestCase {
 
     public void testSharingGolden() throws Exception {
         assertMatchesGolden("Sharing",
-                "fr/univreunion/bcterm/fixtures/Sharing.class");
+                "fr/univreunion/bcterm/examples/Sharing.class");
     }
 
     public void testLinkedListGolden() throws Exception {
         assertMatchesGolden("LinkedList",
-                "fr/univreunion/bcterm/fixtures/LinkedList.class");
+                "fr/univreunion/bcterm/examples/LinkedList.class");
     }
 
     public void testAliasingCallGolden() throws Exception {
         assertMatchesGolden("AliasingCall",
-                "fr/univreunion/bcterm/fixtures/AliasingCall.class");
+                "fr/univreunion/bcterm/examples/AliasingCall.class");
     }
 
     public void testAliasingSharingCallGolden() throws Exception {
         assertMatchesGolden("AliasingSharingCall",
-                "fr/univreunion/bcterm/fixtures/AliasingSharingCall.class");
+                "fr/univreunion/bcterm/examples/AliasingSharingCall.class");
     }
 
     // -----------------------------------------------------------------------

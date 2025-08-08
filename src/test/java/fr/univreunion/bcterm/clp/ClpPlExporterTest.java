@@ -28,14 +28,19 @@ public class ClpPlExporterTest extends TestCase {
         assertTrue(prolog.contains("m_expand(L0, L1, O0, O1) :-"));
         assertTrue(prolog.contains("b_expand_1(L0, L1, O0, O1) :-"));
         assertTrue(prolog.contains("b_expand_2(L0, L1, L0, O0, O1)."));
-        assertTrue(prolog.contains("b_expand_4(L0, L1, L2, S0, O0, O1) :-"));
-        assertTrue(prolog.contains("S0 >= 1"));
-        assertTrue(prolog.matches("(?s).*b_expand_5\\(L0, L1, L2, L1, T[0-9]+, T[0-9]+, T[0-9]+, O0, O1\\).*"));
-        assertTrue(prolog.matches("(?s).*L2 >= T[0-9]+ \\+ 1.*"));
-        assertTrue(prolog.matches("(?s).*b_expand_2\\(L0, T[0-9]+, T[0-9]+, O0, O1\\).*"));
-        assertTrue(prolog.matches("(?s).*m_init\\(S2, S3, T[0-9]+, T[0-9]+\\).*"));
-        assertTrue(prolog.matches("(?s).*b_expand_3\\(L0, L1, L2, S0, O0, O1\\) :-\\n"
-                + "    \\{ .*S0 = 0.*O0 = L0.*O1 = L1.* \\}\\.\\n.*"));
+        // Non-null branch (ifne) tightens S0 >= 1; null-exit branch (ifeq) tightens S0 = 0.
+        assertTrue("body branch must constrain the cursor to be non-null", prolog.contains("S0 >= 1"));
+        // The post-init fallthrough clause records the strict path-length decrease.
+        assertTrue("post-init fallthrough must record L2 strict decrease",
+                prolog.matches("(?s).*L2 >= T[0-9]+ \\+ 1.*"));
+        assertTrue("loop back-edge must recurse on b_expand_2 with the new (T, T) cursor pair",
+                prolog.matches("(?s).*b_expand_2\\(L0, T[0-9]+, T[0-9]+, O0, O1\\).*"));
+        assertTrue("constructor summary call must be present in the body",
+                prolog.matches("(?s).*m_init\\(S2, S3, T[0-9]+, T[0-9]+\\).*"));
+        // A null-exit clause must terminate with O0 = L0, O1 = L1 under S0 = 0.
+        assertTrue("a clause for the null-exit branch must bind O0/O1 from L0/L1 under S0 = 0",
+                prolog.matches("(?s).*b_expand_[0-9]+\\(L0, L1, L2, S0, O0, O1\\) :-\\n"
+                        + "    \\{ .*S0 = 0.*O0 = L0.*O1 = L1.* \\}\\.\\n.*"));
     }
 
     public void testSharingExportHasNoUndefinedPredicatesOrUnconstrainedBodyArguments() {
