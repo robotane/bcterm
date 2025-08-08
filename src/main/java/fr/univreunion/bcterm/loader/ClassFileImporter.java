@@ -1,0 +1,584 @@
+package fr.univreunion.bcterm.loader;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.logging.Logger;
+
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.IntInsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.LineNumberNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
+import org.objectweb.asm.tree.VarInsnNode;
+
+import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConditionalOperand;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.program.Method;
+import fr.univreunion.bcterm.program.Program;
+import fr.univreunion.bcterm.program.TypeEnvironment;
+
+/**
+ * Reads a compiled Java .class file and builds a BCTerm {@link Program}.
+ *
+ * <p>This is the only piece of plumbing that mediates between the JVM
+ * specification and BCTerm's paper-aligned bytecode model. The bytecode
+ * classes in {@link fr.univreunion.bcterm.bytecode} are pure data; the
+ * importer carries the burden of decoding ASM opcodes into them.
+ *
+ * <h3>Supported JVM opcodes</h3>
+ * <ul>
+ *   <li>iload/aload, istore/astore (and typed variants)</li>
+ *   <li>aconst_null, iconst_*, bipush, sipush, ldc (integer constants only)</li>
+ *   <li>new, dup, getfield, putfield, iadd</li>
+ *   <li>ifnull, ifnonnull, ifeq, ifne, if_icmp{eq,ne,lt,le,gt,ge}, goto</li>
+ *   <li>invoke{virtual,special,static,interface}</li>
+ *   <li>return variants and athrow (terminal — no BCTerm instruction emitted)</li>
+ * </ul>
+ *
+ * <h3>Conditional branches</h3>
+ * BCTerm encodes a conditional test as the first instruction of each
+ * successor block rather than as an explicit branch. {@code IFNULL target}
+ * becomes:
+ * <ul>
+ *   <li>target block prefixed by {@code ifeq null} (the test that succeeded);</li>
+ *   <li>fall-through block prefixed by {@code ifne null} (the negation).</li>
+ * </ul>
+ *
+ * <p>The {@link TypeEnvironment} attached to each method is left empty in
+ * Phase 0; the analyses in Phase 1+ that need it (sharing's SV_τ filter,
+ * aliasing's variable indexing) will populate it from the method descriptor.
+ */
+public final class ClassFileImporter {
+
+    private static final Logger logger = Logger.getLogger(ClassFileImporter.class.getName());
+
+    private ClassFileImporter() {}
+
+    // -------------------------------------------------------------------------
+    // Public API
+    // -------------------------------------------------------------------------
+
+    public static Program fromFile(File classFile) throws IOException {
+        String fileName = classFile.getName();
+        String programName = fileName.endsWith(".class")
+                ? fileName.substring(0, fileName.length() - 6)
+                : fileName;
+        try (InputStream is = new FileInputStream(classFile)) {
+            return fromStream(programName, is);
+        }
+    }
+
+    public static Program fromBytes(String programName, byte[] classBytes) throws IOException {
+        return fromStream(programName, new ByteArrayInputStream(classBytes));
+    }
+
+    public static Program fromStream(String programName, InputStream is) throws IOException {
+        ClassNode cn = new ClassNode();
+        new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+
+        String simpleName = simpleClassName(cn.name);
+        String name = (programName == null || programName.isEmpty()) ? simpleName : programName;
+        Program program = new Program(name);
+
+        for (MethodNode mn : cn.methods) {
+            importMethod(mn, program);
+        }
+        return program;
+    }
+
+    // -------------------------------------------------------------------------
+    // Method import
+    // -------------------------------------------------------------------------
+
+    private static void importMethod(MethodNode mn, Program program) {
+        if ((mn.access & Opcodes.ACC_ABSTRACT) != 0) return;
+        if ((mn.access & Opcodes.ACC_NATIVE) != 0) return;
+        if (mn.instructions.size() == 0) return;
+        try {
+            CFG cfg = buildCFG(mn);
+            if (cfg != null && !cfg.getBlocks().isEmpty()) {
+                String sig = buildSignature(mn.desc);
+                String returnType = parseReturnType(sig);
+                Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
+                program.addMethod(method);
+            }
+        } catch (Exception e) {
+            logger.warning("Skipping method " + mn.name + mn.desc + " — " + e.getMessage());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CFG construction — six phases
+    // -------------------------------------------------------------------------
+
+    private static CFG buildCFG(MethodNode mn) {
+
+        // Phase 1 — identify jump-target labels
+        IdentityHashMap<LabelNode, Boolean> jumpTargets = new IdentityHashMap<>();
+        for (AbstractInsnNode insn : mn.instructions) {
+            if (insn instanceof JumpInsnNode) {
+                jumpTargets.put(((JumpInsnNode) insn).label, Boolean.TRUE);
+            }
+        }
+
+        // Phase 2 — partition instruction stream into raw blocks
+        List<List<AbstractInsnNode>> rawBlocks = new ArrayList<>();
+        IdentityHashMap<LabelNode, Integer> labelToIdx = new IdentityHashMap<>();
+        List<AbstractInsnNode> current = new ArrayList<>();
+        rawBlocks.add(current);
+
+        for (AbstractInsnNode insn : mn.instructions) {
+            if (insn instanceof LineNumberNode || insn instanceof FrameNode) continue;
+
+            if (insn instanceof LabelNode) {
+                LabelNode label = (LabelNode) insn;
+                if (jumpTargets.containsKey(label)) {
+                    if (!current.isEmpty()) {
+                        current = new ArrayList<>();
+                        rawBlocks.add(current);
+                    }
+                    labelToIdx.put(label, rawBlocks.size() - 1);
+                }
+                continue;
+            }
+
+            boolean isTrivialSuperInit = (insn instanceof MethodInsnNode)
+                    && "java/lang/Object".equals(((MethodInsnNode) insn).owner)
+                    && "<init>".equals(((MethodInsnNode) insn).name);
+            if (insn instanceof MethodInsnNode && !current.isEmpty() && !isTrivialSuperInit) {
+                current = new ArrayList<>();
+                rawBlocks.add(current);
+            }
+
+            current.add(insn);
+
+            if (insn instanceof JumpInsnNode || isReturnOrThrow(insn)) {
+                current = new ArrayList<>();
+                rawBlocks.add(current);
+            }
+        }
+
+        while (!rawBlocks.isEmpty() && rawBlocks.get(rawBlocks.size() - 1).isEmpty()) {
+            rawBlocks.remove(rawBlocks.size() - 1);
+        }
+        if (rawBlocks.isEmpty()) return null;
+
+        // Phase 3 — analyse branches: edges + condition prefixes
+        BytecodeInstruction[] prefix = new BytecodeInstruction[rawBlocks.size()];
+        boolean[] ambiguous = new boolean[rawBlocks.size()];
+        Map<Integer, List<Integer>> cfgEdges = new LinkedHashMap<>();
+
+        for (int i = 0; i < rawBlocks.size(); i++) {
+            List<AbstractInsnNode> raw = rawBlocks.get(i);
+            if (raw.isEmpty()) continue;
+
+            AbstractInsnNode last = raw.get(raw.size() - 1);
+            if (!(last instanceof JumpInsnNode)) {
+                if (!isReturnOrThrow(last) && i + 1 < rawBlocks.size()) {
+                    addEdge(cfgEdges, i, i + 1);
+                }
+                continue;
+            }
+
+            JumpInsnNode jump = (JumpInsnNode) last;
+            int targetIdx = labelToIdx.getOrDefault(jump.label, -1);
+            int fallIdx = (i + 1 < rawBlocks.size()) ? i + 1 : -1;
+
+            switch (last.getOpcode()) {
+                case Opcodes.GOTO:
+                    if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
+                    break;
+                case Opcodes.IFNULL:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfEqOfTypeInstruction(ConditionalOperand.NULL_REFERENCE),
+                            new IfNeOfTypeInstruction(ConditionalOperand.NULL_REFERENCE));
+                    break;
+                case Opcodes.IFNONNULL:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfNeOfTypeInstruction(ConditionalOperand.NULL_REFERENCE),
+                            new IfEqOfTypeInstruction(ConditionalOperand.NULL_REFERENCE));
+                    break;
+                case Opcodes.IFEQ:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfEqOfTypeInstruction(ConditionalOperand.INT_ZERO),
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
+                    break;
+                case Opcodes.IFNE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
+                            new IfEqOfTypeInstruction(ConditionalOperand.INT_ZERO));
+                    break;
+                case Opcodes.IF_ICMPEQ:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ),
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE));
+                    break;
+                case Opcodes.IF_ICMPNE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ));
+                    break;
+                case Opcodes.IF_ICMPLT:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.LT),
+                            new IfCmpInstruction(IfCmpInstruction.Op.GE));
+                    break;
+                case Opcodes.IF_ICMPGE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.GE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.LT));
+                    break;
+                case Opcodes.IF_ICMPGT:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.GT),
+                            new IfCmpInstruction(IfCmpInstruction.Op.LE));
+                    break;
+                case Opcodes.IF_ICMPLE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.LE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.GT));
+                    break;
+                default:
+                    logger.fine("Conditional opcode " + last.getOpcode() + " treated as GOTO");
+                    if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
+                    if (fallIdx >= 0) addEdge(cfgEdges, i, fallIdx);
+                    break;
+            }
+        }
+
+        // Phase 4 — translate raw ASM instructions to BCTerm BasicBlocks
+        CFG cfg = new CFG();
+        Map<Integer, BasicBlock> idxToBlock = new LinkedHashMap<>();
+
+        for (int i = 0; i < rawBlocks.size(); i++) {
+            List<AbstractInsnNode> raw = rawBlocks.get(i);
+            List<BytecodeInstruction> bcInstrs = new ArrayList<>();
+
+            if (!ambiguous[i] && prefix[i] != null) {
+                bcInstrs.add(prefix[i]);
+            }
+
+            for (int j = 0; j < raw.size(); j++) {
+                AbstractInsnNode insn = raw.get(j);
+                boolean isTerminator = (j == raw.size() - 1)
+                        && (insn instanceof JumpInsnNode || isReturnOrThrow(insn));
+                if (isTerminator) continue;
+                if (isReturnOrThrow(insn)) continue;
+
+                // Skip the aload_0 + invokespecial Object.<init> pair.
+                if (insn.getOpcode() == Opcodes.ALOAD && ((VarInsnNode) insn).var == 0
+                        && j + 1 < raw.size()) {
+                    AbstractInsnNode next = raw.get(j + 1);
+                    if (next instanceof MethodInsnNode) {
+                        MethodInsnNode superInit = (MethodInsnNode) next;
+                        if ("java/lang/Object".equals(superInit.owner) && "<init>".equals(superInit.name)) {
+                            j++;
+                            continue;
+                        }
+                    }
+                }
+
+                BytecodeInstruction translated = translate(insn);
+                if (translated != null) bcInstrs.add(translated);
+            }
+
+            if (!bcInstrs.isEmpty()) {
+                BasicBlock bb = new BasicBlock(i + 1, bcInstrs);
+                cfg.addBlock(bb);
+                idxToBlock.put(i, bb);
+            }
+        }
+
+        if (cfg.getBlocks().isEmpty()) {
+            cfg.addBlock(new BasicBlock(1, new ArrayList<>()));
+        }
+
+        // Phase 5 — wire CFG edges
+        for (Map.Entry<Integer, List<Integer>> entry : cfgEdges.entrySet()) {
+            BasicBlock from = idxToBlock.get(entry.getKey());
+            if (from == null) continue;
+            for (int succIdx : entry.getValue()) {
+                BasicBlock to = idxToBlock.get(succIdx);
+                if (to != null) cfg.addEdge(from, to);
+            }
+        }
+
+        // Phase 6 — normalize condition-prefixed join blocks
+        normalizePrefixedJoins(cfg);
+
+        return cfg;
+    }
+
+    private static void normalizePrefixedJoins(CFG cfg) {
+        int nextId = 0;
+        for (BasicBlock b : cfg.getBlocks()) nextId = Math.max(nextId, b.getId());
+        nextId++;
+
+        List<BasicBlock> snapshot = new ArrayList<>(cfg.getBlocks());
+        for (BasicBlock join : snapshot) {
+            List<BytecodeInstruction> instrs = join.getInstructions();
+            if (instrs.isEmpty()) continue;
+            BytecodeInstruction first = instrs.get(0);
+            if (!(first instanceof IfEqOfTypeInstruction)
+                    && !(first instanceof IfNeOfTypeInstruction)
+                    && !(first instanceof IfCmpInstruction)) {
+                continue;
+            }
+
+            List<BasicBlock> conditionalPreds = new ArrayList<>();
+            List<BasicBlock> allPreds = new ArrayList<>();
+            for (Map.Entry<BasicBlock, Set<BasicBlock>> e : cfg.getEdges().entrySet()) {
+                if (e.getValue().contains(join)) {
+                    allPreds.add(e.getKey());
+                    if (e.getValue().size() > 1) {
+                        conditionalPreds.add(e.getKey());
+                    }
+                }
+            }
+            if (allPreds.size() <= 1) continue;
+            if (conditionalPreds.isEmpty()) continue;
+
+            // BasicBlock.getInstructions() now returns an unmodifiable list — build
+            // a fresh block without the prefix and swap it in.
+            List<BytecodeInstruction> withoutPrefix = new ArrayList<>(instrs);
+            withoutPrefix.remove(0);
+            BasicBlock newJoin = new BasicBlock(join.getId(), withoutPrefix);
+
+            // Replace join in blocks list, edges keys, and edges values.
+            replaceBlock(cfg, join, newJoin);
+
+            for (BasicBlock condPred : conditionalPreds) {
+                List<BytecodeInstruction> bridgeInstrs = new ArrayList<>();
+                bridgeInstrs.add(first);
+                BasicBlock bridge = new BasicBlock(nextId++, bridgeInstrs);
+                cfg.addBlock(bridge);
+
+                Set<BasicBlock> succs = cfg.getEdges().get(condPred);
+                succs.remove(newJoin);
+                succs.add(bridge);
+                cfg.addEdge(bridge, newJoin);
+            }
+        }
+    }
+
+    /**
+     * Swaps {@code oldBlock} for {@code newBlock} in the CFG, preserving
+     * incoming and outgoing edges. The new block is appended (we cannot
+     * reorder the unmodifiable backing list cheaply), and the old block is
+     * removed from all edge maps.
+     */
+    private static void replaceBlock(CFG cfg, BasicBlock oldBlock, BasicBlock newBlock) {
+        // Snapshot edges referencing oldBlock
+        Set<BasicBlock> outgoing = cfg.getEdges().getOrDefault(oldBlock, java.util.Collections.emptySet());
+        List<BasicBlock> outSnap = new ArrayList<>(outgoing);
+        List<BasicBlock> incoming = new ArrayList<>();
+        for (Map.Entry<BasicBlock, Set<BasicBlock>> e : cfg.getEdges().entrySet()) {
+            if (e.getValue().contains(oldBlock)) incoming.add(e.getKey());
+        }
+
+        cfg.addBlock(newBlock);
+
+        // Re-wire outgoing
+        cfg.getEdges().get(oldBlock).clear();
+        for (BasicBlock dst : outSnap) {
+            cfg.addEdge(newBlock, dst);
+        }
+        // Re-wire incoming
+        for (BasicBlock pred : incoming) {
+            Set<BasicBlock> ps = cfg.getEdges().get(pred);
+            ps.remove(oldBlock);
+            ps.add(newBlock);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers — CFG wiring
+    // -------------------------------------------------------------------------
+
+    private static void connectConditional(
+            Map<Integer, List<Integer>> edges,
+            BytecodeInstruction[] prefix, boolean[] ambiguous,
+            int from, int targetIdx, int fallIdx,
+            BytecodeInstruction condTarget, BytecodeInstruction condFall) {
+        if (targetIdx >= 0) {
+            assignPrefix(prefix, ambiguous, targetIdx, condTarget);
+            addEdge(edges, from, targetIdx);
+        }
+        if (fallIdx >= 0) {
+            assignPrefix(prefix, ambiguous, fallIdx, condFall);
+            addEdge(edges, from, fallIdx);
+        }
+    }
+
+    private static void assignPrefix(BytecodeInstruction[] prefix, boolean[] ambiguous,
+                                     int idx, BytecodeInstruction cond) {
+        if (ambiguous[idx]) return;
+        if (prefix[idx] == null) {
+            prefix[idx] = cond;
+        } else {
+            ambiguous[idx] = true;
+            prefix[idx] = null;
+        }
+    }
+
+    private static void addEdge(Map<Integer, List<Integer>> edges, int from, int to) {
+        edges.computeIfAbsent(from, k -> new ArrayList<>()).add(to);
+    }
+
+    // -------------------------------------------------------------------------
+    // Opcode translation
+    // -------------------------------------------------------------------------
+
+    private static BytecodeInstruction translate(AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        switch (op) {
+            case Opcodes.ILOAD: case Opcodes.LLOAD: case Opcodes.FLOAD:
+            case Opcodes.DLOAD: case Opcodes.ALOAD:
+                return new LoadInstruction(((VarInsnNode) insn).var);
+
+            case Opcodes.ISTORE: case Opcodes.LSTORE: case Opcodes.FSTORE:
+            case Opcodes.DSTORE: case Opcodes.ASTORE:
+                return new StoreInstruction(((VarInsnNode) insn).var);
+
+            case Opcodes.ACONST_NULL: return new ConstInstruction();
+            case Opcodes.ICONST_M1:   return new ConstInstruction(-1);
+            case Opcodes.ICONST_0:    return new ConstInstruction(0);
+            case Opcodes.ICONST_1:    return new ConstInstruction(1);
+            case Opcodes.ICONST_2:    return new ConstInstruction(2);
+            case Opcodes.ICONST_3:    return new ConstInstruction(3);
+            case Opcodes.ICONST_4:    return new ConstInstruction(4);
+            case Opcodes.ICONST_5:    return new ConstInstruction(5);
+            case Opcodes.BIPUSH:
+            case Opcodes.SIPUSH:      return new ConstInstruction(((IntInsnNode) insn).operand);
+            case Opcodes.LDC: {
+                Object cst = ((LdcInsnNode) insn).cst;
+                if (cst instanceof Integer) return new ConstInstruction((Integer) cst);
+                return null;
+            }
+
+            case Opcodes.NEW:
+                return new NewInstruction(simpleClassName(((TypeInsnNode) insn).desc));
+            case Opcodes.DUP:
+                return new DupInstruction();
+
+            case Opcodes.GETFIELD: {
+                FieldInsnNode f = (FieldInsnNode) insn;
+                return new GetFieldInstruction(f.name, fieldKind(f.desc));
+            }
+            case Opcodes.PUTFIELD:
+                return new PutFieldInstruction(((FieldInsnNode) insn).name);
+
+            case Opcodes.IADD: case Opcodes.LADD:
+            case Opcodes.FADD: case Opcodes.DADD:
+                return new AddInstruction();
+
+            case Opcodes.INVOKEVIRTUAL:
+            case Opcodes.INVOKESPECIAL:
+            case Opcodes.INVOKESTATIC:
+            case Opcodes.INVOKEINTERFACE: {
+                MethodInsnNode m = (MethodInsnNode) insn;
+                if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
+                String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
+                return new CallInstruction(callStr);
+            }
+
+            default:
+                if (op >= 0) logger.fine("Skipping unsupported opcode " + op);
+                return null;
+        }
+    }
+
+    private static boolean isReturnOrThrow(AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        return op == Opcodes.RETURN  || op == Opcodes.ARETURN || op == Opcodes.IRETURN
+            || op == Opcodes.LRETURN || op == Opcodes.FRETURN || op == Opcodes.DRETURN
+            || op == Opcodes.ATHROW;
+    }
+
+    // -------------------------------------------------------------------------
+    // Descriptor / name helpers
+    // -------------------------------------------------------------------------
+
+    static String buildSignature(String desc) {
+        Type[] args = Type.getArgumentTypes(desc);
+        Type ret = Type.getReturnType(desc);
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) sb.append(",");
+            sb.append(typeToSimple(args[i]));
+        }
+        return sb.append("):").append(typeToSimple(ret)).toString();
+    }
+
+    static String simpleClassName(String internalName) {
+        int slash = internalName.lastIndexOf('/');
+        return slash >= 0 ? internalName.substring(slash + 1) : internalName;
+    }
+
+    private static String typeToSimple(Type t) {
+        switch (t.getSort()) {
+            case Type.VOID:    return "void";
+            case Type.INT:     return "int";
+            case Type.LONG:    return "long";
+            case Type.FLOAT:   return "float";
+            case Type.DOUBLE:  return "double";
+            case Type.BOOLEAN: return "boolean";
+            case Type.CHAR:    return "char";
+            case Type.BYTE:    return "byte";
+            case Type.SHORT:   return "short";
+            case Type.OBJECT:  return simpleClassName(t.getInternalName());
+            case Type.ARRAY:   return typeToSimple(t.getElementType()) + "[]";
+            default:           return t.getDescriptor();
+        }
+    }
+
+    /** Field discriminator used by {@link GetFieldInstruction}: {@code "prim"} or {@code "ref"}. */
+    private static String fieldKind(String desc) {
+        String simple = typeToSimple(Type.getType(desc));
+        switch (simple) {
+            case "int": case "long": case "float": case "double":
+            case "boolean": case "char": case "byte": case "short":
+                return "prim";
+            default:
+                return simple;
+        }
+    }
+
+    private static String parseReturnType(String simpleSignature) {
+        int colon = simpleSignature.lastIndexOf(':');
+        return colon < 0 ? "void" : simpleSignature.substring(colon + 1);
+    }
+}

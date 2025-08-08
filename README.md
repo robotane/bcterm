@@ -1,108 +1,119 @@
 # BCTerm
 
 A Java bytecode termination analyser based on the path-length abstract domain.
-BCTerm generates a CLP(PL) program from a Java `.class` file — if that CLP program
-terminates, the original bytecode terminates (Spoto, Mesnard, Payet — TOPLAS 2010).
+BCTerm builds a CLP(PL) program from a Java `.class` file — if that CLP program
+terminates, the original bytecode terminates (Spoto, Mesnard, Payet, *A
+Termination Analyser for Java Bytecode Based on Path-Length*, TOPLAS 2010).
 
-## Features
+> **Status — paper-faithful rewrite in progress.** This branch (`paper-faithful`)
+> is a ground-up rewrite of BCTerm where every analysis is implemented one-to-one
+> with its reference paper, with class- and method-level annotations citing the
+> originating definition. The legacy operational pipeline has been archived in
+> `attic/`. The skeleton compiles (`mvn clean compile`) but no analysis is yet
+> functional — see [Phase plan](#phase-plan) below.
 
-- CFG construction from Java bytecode (via ASM)
-- Preliminary abstract analyses: aliasing, pair-sharing, cyclicity, path-length
-- CLP(PL) export in BinTerm/NTI+cTI input format
-- Optional termination proof via BinTerm or SWI-Prolog/CLP(Q) validation
+## Reference papers
 
-## Getting Started
+The pipeline composes four inter-dependent abstract analyses; each lives in its
+own subpackage under `analysis/`. PDFs are in `docs/references/`.
 
-### Prerequisites
+| Stage        | Paper                                                                                            | Package                  |
+|--------------|--------------------------------------------------------------------------------------------------|--------------------------|
+| Sharing      | Secci & Spoto, *Pair-Sharing Analysis of Object-Oriented Programs* (SAS 2005)                    | `analysis/sharing/`      |
+| Cyclicity    | Rossignoli & Spoto, *Detecting Non-cyclicity by Abstract Compilation into Boolean Functions* (VMCAI 2006) | `analysis/cyclicity/`    |
+| Aliasing     | Nikolić & Spoto, *Definite Expression Aliasing Analysis for Java Bytecode* (ICTAC 2012)          | `analysis/aliasing/`     |
+| Path-length  | Spoto, Mesnard & Payet, *A Termination Analyser for Java Bytecode Based on Path-Length* (TOPLAS 2010) | `analysis/pathlength/`   |
+| CLP compile  | TOPLAS 2010 §7 (Def 53 — six clause families incl. divergent calls)                              | `clp/`                   |
 
-- Java 8 or higher
-- Maven 3.x
-
-### Build
-
-```bash
-mvn clean package          # compiles, tests, and produces target/bcterm.jar
-```
-
-### Usage
-
-```bash
-# Analyse a built-in example (sharing / linkedlist / aliasingcall / aliasingsharingcall)
-java -jar target/bcterm.jar sharing
-
-# Analyse any .class file
-java -jar target/bcterm.jar --class path/to/MyClass.class
-
-# Analyse + validate CLP(Q) syntax with SWI-Prolog
-java -jar target/bcterm.jar sharing --solver swipl
-
-# Analyse + prove termination with BinTerm (see solver setup below)
-java -jar target/bcterm.jar --class MyClass.class --solver binterm
-
-# Help
-java -jar target/bcterm.jar --help
-```
-
-The output is a `.pl` file written to `generated/<ClassName>/`.
-
-## Termination Provers
-
-BCTerm generates CLP(PL) programs in the format expected by **BinTerm**
-(Mesnard & Payet, Université de La Réunion).  The successor tool **NTI+cTI**
-(winning the Termination Competition 2022–2023) handles pure Prolog programs;
-for CLP(PL) programs with integer arithmetic, BinTerm remains the reference prover.
-
-| Solver   | What it does                                      | Status        |
-|----------|---------------------------------------------------|---------------|
-| `binterm`| Proves termination via affine ranking functions   | Needs setup   |
-| `swipl`  | Validates CLP(Q) syntax (not a termination proof) | Works out of the box if `swipl` is on PATH |
-
-### BinTerm Setup
-
-BinTerm is a Prolog termination prover for CLP(PL) programs with integer
-constraints. Obtain it from the authors (Université de La Réunion), then:
-
-```bash
-# Option A — standalone Prolog script
-export BINTERM_PL=/path/to/binterm.pl   # runs via swipl
-
-# Option B — compiled executable
-export BINTERM_EXE=/path/to/binterm
-```
-
-The `cti` tool (pure-Prolog structural termination) is bundled under `solvers/cti/`
-as a reference; it does not process CLP(Q) constraints and is not used by default.
-
-### SWI-Prolog Setup
-
-```bash
-# Debian/Ubuntu
-sudo apt-get install swi-prolog
-
-# macOS
-brew install swi-prolog
-```
-
-## Project Structure
+## Project structure
 
 ```
 src/main/java/fr/univreunion/bcterm/
-  jvm/loader/        ClassFileImporter  — bytecode → BCTerm Program (ASM-based)
-  jvm/instruction/   bytecode instruction model
-  program/           Program, Method, CFG, BasicBlock
-  analysis/          aliasing/, sharing/, cyclicity/, pathlength/, fixpoint/
-  clp/               CLP(PL) export pipeline (ClpPlExportCommand, ClpPlExporter, ...)
-  solver/            termination prover integration (BinTermProver, SwiPlProver, ...)
-solvers/cti/         cTI — constraint-based Termination Inference for pure Prolog
-                     (FredMesnard/cTI, Termination Competition winner 2022–2023)
+  Main.java                pipeline entry point (Phase 0: import + dump)
+  bytecode/                pure-data bytecode instructions (no operational apply)
+  loader/                  ClassFileImporter: .class → BCTerm Program
+  program/                 Program, Method, CFG, BasicBlock, TypeEnvironment
+                           (Def 2 of Nikolić-Spoto 2012)
+  denotational/            DenotationalDomain<D>, AbstractDenotation<D>,
+                           Interpretation<D>, InterpretationFixpoint<D>,
+                           BlockDenotation<D>
+  analysis/
+    sharing/               Sh, SVtau, SharingDomain, SharingDenotation     (Phase 1)
+    cyclicity/             NC, CyclicityDomain, CyclicityDenotation         (Phase 2)
+    aliasing/              Abstract Constraint Graph + 20 rule arcs         (Phase 3)
+    pathlength/            PLPolyhedron, Unchanged, *PL (Def 43-44)         (Phase 4)
+    typing/                TypeAnalysis (kept; lightly adjusted Phase 1+)
+  clp/                     ClpPlExporter, ClpPlClause, ClpPlRelationBuilder (Phase 5)
+  solver/                  BinTermProver, SwiPlProver, cTI bridge (kept)
+  examples/                5 paper-aligned source examples (Sharing, LinkedList,
+                           AliasingCall, AliasingSharingCall, ListFig2)
+  util/                    Logger only (Constants/GenerationOptions archived)
+
+attic/                     pre-rewrite operational pipeline — reference only,
+                           never imported by `src/`. Will be removed once Phase 6
+                           lands.
+solvers/cti/               cTI submodule (FredMesnard/cTI, Termination Competition
+                           winner 2022-2023).
+docs/references/           PDFs of the four reference papers.
 ```
+
+Every class in the new code is annotated with the originating definition,
+e.g. `/** Def 18 of Secci & Spoto SAS 2005, p.9. */`.
+
+## Phase plan
+
+| Phase | Duration  | Content                                                                    |
+|-------|-----------|----------------------------------------------------------------------------|
+| **0** | 3-4 d     | Branch + archive legacy + denotational skeleton + stub analyses. **Done.** |
+| 1     | ~5 d      | Sharing, faithful to Secci-Spoto 2005 — Example 29.                        |
+| 2     | ~5 d      | Cyclicity, faithful to Rossignoli-Spoto 2006 — Example 11. Resolves the    |
+|       |           | `main_cycle` unsoundness of the legacy pipeline.                           |
+| 3     | ~10 d     | Aliasing ACG (chaotic iteration), Nikolić-Spoto 2012 — Example 4 / Fig 7.  |
+| 4     | ~10 d     | Path-length with full `extend^PL` of Def 44, Spoto-Mesnard-Payet 2010 —    |
+|       |           | Example 45. Requires Apron (see pom.xml comment).                          |
+| 5     | ~3 d      | CLP(PL) compilation with **clauses #5 and #6** of Def 53; cTI roundtrip on |
+|       |           | the 5 example `.class` files.                                              |
+| 6     | ~3 d      | `Main.java` pipeline, inline docs, README final.                           |
+
+## Build
+
+```bash
+mvn clean compile          # builds the skeleton — should pass with no warnings
+                           # (Phase 0 has no working analyses)
+```
+
+Running `Main` against an example currently prints the imported `Program` and
+no analyses are wired in:
+
+```bash
+mvn package
+java -jar target/bcterm.jar path/to/Example.class
+```
+
+## What was dropped
+
+Per the rewrite brief (no compromises with the legacy architecture):
+
+- The concrete JVM simulator (`jvm/state/` — `JVMState`, `IntegerValue`,
+  `LocationValue`, …) — orthogonal to the four papers; analyses operate purely
+  abstractly via denotations on the bytecode CFG, with no concrete state on
+  the side.
+- The memory-graph DOT/PNG renderer — debugging tool unrelated to the analyses.
+- The 185 legacy tests — they exercised the operational pipeline; Phase 1+
+  rebuilds tests around the examples in each paper.
+- The `*AnalysisEngine`, `*AbstractInterpreter`, `ControlFlowWorklistAnalyzer`,
+  `ProgramSummaryAnalyzer`, `StackCallSummaryDomain` machinery — replaced by
+  the denotational framework in `denotational/`.
+
+All of the above are preserved under `attic/` for reference.
 
 ## References
 
-- Spoto, Mesnard, Payet — *A Termination Analyser for Java Bytecode Based on Path-Length* (TOPLAS 2010)
-- Mesnard, Payet — *NTI+cTI: a Logic Programming Termination Analyzer* (WST 2023)
-- NTI (non-termination): https://github.com/etiennepayet/nti
-- cTI (termination, pure Prolog): https://github.com/FredMesnard/cTI
+- Secci, Spoto. *Pair-Sharing Analysis of Object-Oriented Programs.* SAS 2005.
+- Rossignoli, Spoto. *Detecting Non-cyclicity by Abstract Compilation into Boolean Functions.* VMCAI 2006.
+- Nikolić, Spoto. *Definite Expression Aliasing Analysis for Java Bytecode.* ICTAC 2012.
+- Spoto, Mesnard, Payet. *A Termination Analyser for Java Bytecode Based on Path-Length.* TOPLAS 2010.
+- Bagnara, Hill, Ricci, Zaffanella. *Precise Widening Operators for Convex Polyhedra.* Science of Computer Programming 2005.
 
 ## Contributors
 

@@ -1,28 +1,26 @@
 package fr.univreunion.bcterm.program;
 
+import java.util.Collections;
 import java.util.List;
 
-import fr.univreunion.bcterm.jvm.instruction.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 
 /**
- * Represents a basic block in a bytecode program, containing a sequence of
- * bytecode instructions.
- * A basic block is a linear sequence of instructions with no branches except at
- * the end.
+ * A basic block: a maximal straight-line sequence of bytecode instructions
+ * with branching only at the end.
+ *
+ * <p>The path-length paper (Spoto-Mesnard-Payet TOPLAS 2010 §3) explicitly
+ * pre-processes bytecode into a CFG of basic blocks; the aliasing ACG of
+ * Nikolić &amp; Spoto 2012 uses the same shape (Fig 2, p.4 of that paper).
  */
-public class BasicBlock {
+public final class BasicBlock {
+
     private final int id;
     private final List<BytecodeInstruction> instructions;
 
-    /**
-     * Constructs a new basic block with the given ID and instructions.
-     * 
-     * @param id           The unique identifier for this basic block
-     * @param instructions The list of bytecode instructions in this block
-     */
     public BasicBlock(int id, List<BytecodeInstruction> instructions) {
         this.id = id;
-        this.instructions = instructions;
+        this.instructions = Collections.unmodifiableList(instructions);
     }
 
     public int getId() {
@@ -32,5 +30,4 @@ public class BasicBlock {
     public List<BytecodeInstruction> getInstructions() {
         return instructions;
     }
-
 }
