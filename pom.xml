@@ -45,6 +45,17 @@
           <target>8</target>
         </configuration>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.1.2</version>
+        <configuration>
+          <argLine>-Djava.library.path=${project.basedir}/lib --enable-native-access=ALL-UNNAMED</argLine>
+          <environmentVariables>
+            <LD_LIBRARY_PATH>${project.basedir}/lib</LD_LIBRARY_PATH>
+          </environmentVariables>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 
@@ -66,24 +77,17 @@
       <version>9.7</version>
     </dependency>
 
-    <!--
-      TODO Phase 4 — Apron polyhedra library (JNI).
-      Decision: use Apron for path-length polyhedra (Def 29 of
-      Spoto-Mesnard-Payet TOPLAS 2010). Apron Java bindings are not published to
-      Maven Central — typical setup is:
-        1. Build Apron from source (https://github.com/antoinemine/apron).
-        2. `mvn install:install-file` the resulting apron-java.jar to the local
-           repo under groupId=fr.inria.apron, artifactId=apron, version=0.9.13.
-        3. Uncomment the <dependency> below and ensure native libs are on
-           java.library.path at runtime.
-
-      <dependency>
-        <groupId>fr.inria.apron</groupId>
-        <artifactId>apron</artifactId>
-        <version>0.9.13</version>
-        <scope>system</scope>
-        <systemPath>${project.basedir}/lib/apron.jar</systemPath>
-      </dependency>
-    -->
+    <!-- Phase 4 — Apron polyhedra library (JNI). Built from source; native libs in lib/.
+         Runtime: -Djava.library.path=lib (see README). -->
+    <dependency>
+      <groupId>fr.inria.apron</groupId>
+      <artifactId>apron</artifactId>
+      <version>0.9.13</version>
+    </dependency>
+    <dependency>
+      <groupId>fr.inria.apron</groupId>
+      <artifactId>gmp</artifactId>
+      <version>0.9.13</version>
+    </dependency>
   </dependencies>
 </project>
