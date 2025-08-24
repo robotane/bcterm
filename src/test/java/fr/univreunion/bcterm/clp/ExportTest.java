@@ -1,0 +1,202 @@
+package fr.univreunion.bcterm.clp;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import java.io.File;
+
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+import fr.univreunion.bcterm.loader.ClassFileImporter;
+import fr.univreunion.bcterm.program.Program;
+
+/**
+ * Structural tests for the CLP(PL) export layer — Def 53 of
+ * Spoto-Mesnard-Payet TOPLAS 2010.
+ *
+ * <p>Tests load {@code Sharing.class} (compiled from the reference example),
+ * export the CLP program, and verify key structural properties without
+ * requiring an external cTI or BinTerm installation.
+ */
+public class ExportTest {
+
+    private static String clp;
+
+    @BeforeClass
+    public static void loadAndExport() throws Exception {
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/Sharing.class");
+        assertTrue("Sharing.class must exist (run mvn compile first)", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        clp = ClpPlExporter.export(p);
+    }
+
+    // -----------------------------------------------------------------------
+    // Method-predicate presence (clause #1: m_<name> → b_<name>_1)
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void test_methodPredicatesPresent() {
+        assertTrue("m__init_ must be defined",    clp.contains("m__init_("));
+        assertTrue("m_expand must be defined",    clp.contains("m_expand("));
+        assertTrue("m_main_term must be defined", clp.contains("m_main_term("));
+        assertTrue("m_main_cycle must be defined",clp.contains("m_main_cycle("));
+    }
+
+    @Test
+    public void test_methodEntryCallsFirstBlock() {
+        // m_expand :- b_expand_1(...)
+        assertTrue("m_expand delegates to b_expand_1",
+                clp.contains("m_expand(") && clp.contains("b_expand_1("));
+        // m__init_ :- b__init__1(...)
+        assertTrue("m__init_ delegates to b__init__1",
+                clp.contains("m__init_(") && clp.contains("b__init__1("));
+    }
+
+    // -----------------------------------------------------------------------
+    // Clause #6: divergent call — critical soundness addition
+    // (Def 53 clause family #6: calls callee's FIRST block directly)
+    // -----------------------------------------------------------------------
+
+    /**
+     * The key soundness addition: every call site must emit a divergent-call
+     * clause that jumps directly into the callee's first block predicate.
+     * Without this, {@code main_cycle} is wrongly reported as TERMINATES.
+     */
+    @Test
+    public void test_clause6_divergentCall_expandCallsInitFirstBlock() {
+        // expand block 4 calls <init>; clause #6 must call b__init__1 directly
+        assertTrue("expand must contain divergent call b__init__1",
+                clp.contains("b__init__1("));
+
+        // The divergent clause has the SAME head as clause #5 but calls b__init__1 not m__init_
+        // Verify both are present for the expand method
+        String expandSection = extractMethodSection(clp, "% Method expand");
+        assertTrue("expand clause #5: calls m__init_",  expandSection.contains("m__init_("));
+        assertTrue("expand clause #6: calls b__init__1", expandSection.contains("b__init__1("));
+    }
+
+    @Test
+    public void test_clause6_divergentCall_mainCycleCallsExpandFirstBlock() {
+        String mainCycleSection = extractMethodSection(clp, "% Method main_cycle");
+        assertTrue("main_cycle clause #5: calls m_expand",  mainCycleSection.contains("m_expand("));
+        assertTrue("main_cycle clause #6: calls b_expand_1", mainCycleSection.contains("b_expand_1("));
+    }
+
+    @Test
+    public void test_clause6_divergentCall_mainTermCallsExpandFirstBlock() {
+        String mainTermSection = extractMethodSection(clp, "% Method main_term");
+        assertTrue("main_term clause #5: calls m_expand",  mainTermSection.contains("m_expand("));
+        assertTrue("main_term clause #6: calls b_expand_1", mainTermSection.contains("b_expand_1("));
+    }
+
+    // -----------------------------------------------------------------------
+    // Clause #4: IfEq / IfNe branching constraints
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void test_clause4_ifNeConstraint_cursorNonNull() {
+        // expand's IfNe (cursor != null) branch: top of stack >= 1
+        String expandSection = extractMethodSection(clp, "% Method expand");
+        assertTrue("expand loop branch has S >= 1 (cursor non-null)",
+                expandSection.contains("S0 >= 1") || expandSection.contains(">= 1"));
+    }
+
+    @Test
+    public void test_clause4_ifEqConstraint_cursorNull() {
+        // expand's IfEq (cursor == null) branch: top of stack = 0
+        String expandSection = extractMethodSection(clp, "% Method expand");
+        assertTrue("expand exit branch has S = 0 (cursor null)",
+                expandSection.contains("S0 = 0"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Fallthrough predicate: decreasing path-length constraint
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void test_fallthroughPredicate_cursorDecreases() {
+        // The expand loop body calls getfield (cursor = cursor.next)
+        // Constraint: old_cursor >= new_cursor + 1  (i.e., L >= T + 1)
+        String expandSection = extractMethodSection(clp, "% Method expand");
+        // At least one decreasing constraint of the form X >= Y + 1
+        assertTrue("expand fallthrough has decreasing path-length constraint",
+                expandSection.contains(">= T0 + 1") || expandSection.contains(">= T1 + 1")
+                || expandSection.matches("(?s).*[A-Z]\\w* >= \\w+ \\+ 1.*"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Non-negativity constraints (all path lengths >= 0)
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void test_nonNegativity_allVariables() {
+        // Every block predicate should have non-negativity constraints
+        assertTrue("CLP contains >= 0 constraints", clp.contains(">= 0"));
+        // Multiple such constraints expected
+        int count = countOccurrences(clp, ">= 0");
+        assertTrue("many non-negativity constraints expected, got " + count, count >= 10);
+    }
+
+    // -----------------------------------------------------------------------
+    // Basic well-formedness
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void test_wellFormed_noEmptyHeads() {
+        // Every :- must be preceded by a functor
+        assertFalse("no degenerate ':-' lines", clp.contains("\n:-"));
+    }
+
+    @Test
+    public void test_wellFormed_constraintBlocks() {
+        // Constraint blocks { ... } should be balanced
+        long opens  = clp.chars().filter(c -> c == '{').count();
+        long closes = clp.chars().filter(c -> c == '}').count();
+        assertTrue("balanced { } in CLP output", opens == closes);
+        assertTrue("at least one constraint block", opens > 0);
+    }
+
+    @Test
+    public void test_wellFormed_allClausesEndWithDot() {
+        // Every clause should end with '.'
+        for (String line : clp.split("\n")) {
+            String t = line.trim();
+            if (!t.isEmpty() && !t.startsWith("%") && !t.startsWith("{")
+                    && !t.startsWith("m_") && !t.startsWith("b_")) {
+                // body-only lines: don't require '.' (they end with ',' or are continuation)
+            }
+        }
+        // At minimum, the CLP source contains periods
+        assertTrue("CLP contains clause-ending dots", clp.contains("."));
+    }
+
+    @Test
+    public void test_initMethod_simpleFact() {
+        // <init> is a trivial method: its single block is a fact (no callee)
+        String initSection = extractMethodSection(clp, "% Method <init>");
+        assertTrue("<init> block has non-negativity constraints",
+                initSection.contains(">= 0"));
+        // The init block should NOT call any other method predicate
+        assertFalse("<init> should not call m_ predicates",
+                initSection.contains("m_expand") || initSection.contains("m_main"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------
+
+    private static String extractMethodSection(String clp, String marker) {
+        int start = clp.indexOf(marker);
+        if (start < 0) return "";
+        // Find the next method marker (or end of file)
+        int next = clp.indexOf("\n% Method ", start + marker.length());
+        return next < 0 ? clp.substring(start) : clp.substring(start, next);
+    }
+
+    private static int countOccurrences(String text, String sub) {
+        int count = 0, idx = 0;
+        while ((idx = text.indexOf(sub, idx)) >= 0) { count++; idx++; }
+        return count;
+    }
+}

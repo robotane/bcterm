@@ -1,14 +1,501 @@
 package fr.univreunion.bcterm.clp;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.program.Method;
+
 /**
- * Builds the family of CLP(PL) relations (one per block of each method)
- * that {@link ClpPlExporter} renders as Prolog source.
+ * Builds the family of CLP(PL) relations for one method.
  *
- * <p>Per §7 of Spoto-Mesnard-Payet TOPLAS 2010, the relations encode the
- * input-output behaviour of each block as a constraint over polyhedra
- * variables. Phase 5 wires the path-length solution into clause emission.
+ * <p>Def 53 of Spoto-Mesnard-Payet TOPLAS 2010, p.43: six clause families,
+ * one predicate per block.  For each block the head variables are the
+ * generic path-length names {@code L0..L{n-1}, S0..S{m-1}} corresponding
+ * to the locals and stack depth at block entry; temporaries introduced
+ * during simulation use the prefix {@code T}.
+ *
+ * <p>Clause #6 (divergent call) is the critical addition absent from the
+ * legacy system: it directly enters the callee's first-block predicate,
+ * modelling a potentially non-terminating execution through the callee.
  */
 public final class ClpPlRelationBuilder {
-    // TODO Phase 5 — Spoto-Mesnard-Payet TOPLAS 2010 §7.
+
     private ClpPlRelationBuilder() {}
+
+    // =========================================================================
+    // Public entry point
+    // =========================================================================
+
+    /**
+     * Generates all CLP(PL) clauses for {@code method}.
+     *
+     * @param method     the method to process
+     * @param initLocals number of initial locals (1 + paramCount for virtual;
+     *                   paramCount for static)
+     * @return ordered list of clauses (method-entry predicate + block predicates)
+     */
+    public static List<ClpPlClause> build(Method method, int initLocals) {
+        List<ClpPlClause> result = new ArrayList<>();
+        String mName = sanitize(method.getName());
+        CFG cfg = method.getCfg();
+        List<BasicBlock> blocks = cfg.getBlocks();
+        if (blocks.isEmpty()) return result;
+
+        // BFS: compute (nLocals, mStack) at each block entry
+        Map<BasicBlock, int[]> frameAt = new LinkedHashMap<>();
+        BasicBlock entry = blocks.get(0);
+        frameAt.put(entry, new int[]{initLocals, 0});
+
+        Deque<BasicBlock> queue = new ArrayDeque<>();
+        Map<BasicBlock, Boolean> visited = new HashMap<>();
+        queue.add(entry);
+        visited.put(entry, Boolean.TRUE);
+
+        while (!queue.isEmpty()) {
+            BasicBlock block = queue.poll();
+            int[] frame = frameAt.get(block);
+            int[] exitFrame = simulateBlockCounts(block.getInstructions(), frame[0], frame[1]);
+            for (BasicBlock succ : cfg.successorsOf(block)) {
+                if (!visited.containsKey(succ)) {
+                    frameAt.put(succ, new int[]{exitFrame[0], exitFrame[1]});
+                    visited.put(succ, Boolean.TRUE);
+                    queue.add(succ);
+                }
+            }
+        }
+
+        // Method entry clause: m_<name>(L0..L{n-1}) :- b_<name>_<id>(L0..L{n-1}).
+        List<String> mArgs = localsArgs(initLocals);
+        String entryCallAtom = blockFunctor(mName, entry)
+                + "(" + join(mArgs) + ")";
+        result.add(new ClpPlClause("m_" + mName, mArgs,
+                                   new ArrayList<>(), list1(entryCallAtom)));
+
+        // Per-block clauses
+        for (BasicBlock block : blocks) {
+            int[] frame = frameAt.get(block);
+            if (frame == null) continue;
+            buildBlockClauses(result, method, mName, block, cfg,
+                              frame[0], frame[1], frameAt);
+        }
+
+        return result;
+    }
+
+    // =========================================================================
+    // Block clause generation
+    // =========================================================================
+
+    private static void buildBlockClauses(
+            List<ClpPlClause> result,
+            Method method, String mName,
+            BasicBlock block, CFG cfg,
+            int nLocals, int mStack,
+            Map<BasicBlock, int[]> frameAt) {
+
+        String functor = blockFunctor(mName, block);
+        // Head uses generic fixed names: L0..L{n-1}, S0..S{m-1}
+        List<String> headArgs = headArgsList(nLocals, mStack);
+
+        List<BytecodeInstruction> instrs = block.getInstructions();
+
+        // Simulation state: uses L/S names at start, T_k temps as instructions fire
+        int[] fresh = {0};   // per-clause temp counter
+        Sim sim = new Sim(nLocals, mStack, fresh);
+
+        List<String> constraints = new ArrayList<>();
+        // Non-negativity on entry vars
+        for (int i = 0; i < nLocals; i++) constraints.add("L" + i + " >= 0");
+        for (int i = 0; i < mStack; i++)  constraints.add("S" + i + " >= 0");
+
+        // Find first call instruction in the block
+        int callIdx = -1;
+        for (int i = 0; i < instrs.size(); i++) {
+            if (instrs.get(i) instanceof CallInstruction) { callIdx = i; break; }
+        }
+
+        if (callIdx >= 0) {
+            // Simulate up to (but not including) the call
+            for (int i = 0; i < callIdx; i++) {
+                apply(instrs.get(i), sim, constraints);
+            }
+            CallInstruction call = (CallInstruction) instrs.get(callIdx);
+            List<BytecodeInstruction> tail = instrs.subList(callIdx + 1, instrs.size());
+
+            emitCallClauses(result, method, mName, block, cfg, functor, headArgs,
+                            constraints, sim, call, tail, frameAt);
+        } else {
+            for (BytecodeInstruction instr : instrs) {
+                apply(instr, sim, constraints);
+            }
+            emitSuccessorClauses(result, functor, headArgs, constraints,
+                                 sim, mName, cfg, block, frameAt);
+        }
+    }
+
+    // =========================================================================
+    // Successor clause emission
+    // =========================================================================
+
+    private static void emitSuccessorClauses(
+            List<ClpPlClause> result,
+            String functor, List<String> headArgs, List<String> constraints,
+            Sim sim, String mName, CFG cfg, BasicBlock block,
+            Map<BasicBlock, int[]> frameAt) {
+
+        Set<BasicBlock> succs = cfg.successorsOf(block);
+        if (succs.isEmpty()) {
+            result.add(new ClpPlClause(functor, headArgs,
+                                       new ArrayList<>(constraints), new ArrayList<>()));
+            return;
+        }
+        for (BasicBlock succ : succs) {
+            int[] sf = frameAt.get(succ);
+            int sn = sf != null ? sf[0] : sim.locals.size();
+            int sm = sf != null ? sf[1] : sim.stack.size();
+            List<String> callArgs = buildCallArgs(sim, sn, sm);
+            String body = blockFunctor(mName, succ) + "(" + join(callArgs) + ")";
+            result.add(new ClpPlClause(functor, headArgs,
+                                       new ArrayList<>(constraints), list1(body)));
+        }
+    }
+
+    // =========================================================================
+    // Call clause emission — clauses #5 and #6
+    // =========================================================================
+
+    private static void emitCallClauses(
+            List<ClpPlClause> result,
+            Method method, String mName,
+            BasicBlock block, CFG cfg,
+            String functor, List<String> headArgs,
+            List<String> constraintsBefore,
+            Sim simBefore,
+            CallInstruction call, List<BytecodeInstruction> tail,
+            Map<BasicBlock, int[]> frameAt) {
+
+        int p = call.getParameterCount();
+        int sq = simBefore.stack.size();
+        String[] stackArr = simBefore.stack.toArray(new String[0]);
+        // Top (p+1) stack elements are the call args: receiver first
+        List<String> callArgs = new ArrayList<>();
+        int base = sq - (p + 1);
+        for (int i = Math.max(0, base); i < sq; i++) callArgs.add(stackArr[i]);
+
+        String calleeName = sanitize(call.getMethodName());
+
+        // === Clause #5: complete call — callee assumed to terminate ===
+        String calleeAtom = "m_" + calleeName + "(" + join(callArgs) + ")";
+
+        // Post-call state: keep the parent block's variable names for locals and
+        // remaining stack (after consuming the call arguments).
+        // The fallthrough predicate's head will carry THESE names, so subsequent
+        // getfield/store constraints correctly reference the pre-call values.
+        Sim simAfter = simBefore.snapshot();
+        for (int i = 0; i <= p; i++) if (!simAfter.stack.isEmpty()) simAfter.stack.pollLast();
+        if (!"void".equals(call.getReturnType())) {
+            simAfter.stack.addLast("T" + (simAfter.fresh[0]++));
+        }
+
+        // Build fallthrough head args: parent-block locals + remaining stack
+        // (using ACTUAL variable names, not renamed generics, so tail constraints
+        //  correctly relate pre-call and post-call values)
+        List<String> ftArgs = buildCallArgs(simAfter, simAfter.locals.size(),
+                                            simAfter.stack.size());
+
+        // Simulate tail instructions on the post-call state
+        List<String> tailCs = new ArrayList<>(constraintsBefore);
+        for (BytecodeInstruction instr : tail) apply(instr, simAfter, tailCs);
+
+        Set<BasicBlock> succs = cfg.successorsOf(block);
+        if (succs.isEmpty()) {
+            result.add(new ClpPlClause(functor, headArgs,
+                                       new ArrayList<>(constraintsBefore), list1(calleeAtom)));
+        } else {
+            String ftFunctor = functor + "_k" + callArgs.size() + "_ft";
+
+            List<String> c5body = new ArrayList<>();
+            c5body.add(calleeAtom);
+            c5body.add(ftFunctor + "(" + join(ftArgs) + ")");
+            result.add(new ClpPlClause(functor, headArgs,
+                                       new ArrayList<>(constraintsBefore), c5body));
+
+            // Fallthrough clauses: one per successor
+            for (BasicBlock succ : succs) {
+                int[] sf = frameAt.get(succ);
+                int sn = sf != null ? sf[0] : simAfter.locals.size();
+                int sm = sf != null ? sf[1] : simAfter.stack.size();
+                List<String> succArgs = buildCallArgs(simAfter, sn, sm);
+                String succBody = blockFunctor(mName, succ) + "(" + join(succArgs) + ")";
+                result.add(new ClpPlClause(ftFunctor, ftArgs, tailCs, list1(succBody)));
+            }
+        }
+
+        // === Clause #6: divergent call — enters callee's first block directly ===
+        // Critical soundness addition absent from the legacy system (Def 53 TOPLAS 2010).
+        String calleeFirstBlock = resolveCalleeFirstBlock(calleeName, method, call);
+        String clause6Body = calleeFirstBlock + "(" + join(callArgs) + ")";
+        result.add(new ClpPlClause(functor, headArgs,
+                                   new ArrayList<>(constraintsBefore), list1(clause6Body)));
+    }
+
+    // =========================================================================
+    // Instruction simulation
+    // =========================================================================
+
+    private static void apply(BytecodeInstruction instr, Sim sim, List<String> cs) {
+        List<String> locals = sim.locals;
+        Deque<String> stack = sim.stack;
+        int[] fresh = sim.fresh;
+
+        if (instr instanceof LoadInstruction) {
+            int idx = ((LoadInstruction) instr).getIndex();
+            String var = (idx < locals.size()) ? locals.get(idx) : "L" + idx;
+            stack.addLast(var);
+
+        } else if (instr instanceof StoreInstruction) {
+            int idx = ((StoreInstruction) instr).getIndex();
+            String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
+            while (locals.size() <= idx) locals.add("L" + locals.size());
+            locals.set(idx, top);
+
+        } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
+            String v = "T" + fresh[0]++;
+            cs.add(v + " = 0");
+            stack.addLast(v);
+
+        } else if (instr instanceof DupInstruction) {
+            String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.peekLast();
+            stack.addLast(top);
+
+        } else if (instr instanceof GetFieldInstruction) {
+            GetFieldInstruction gf = (GetFieldInstruction) instr;
+            String receiver = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
+            String fieldVar = "T" + fresh[0]++;
+            if (gf.isPrimitiveField()) {
+                cs.add(fieldVar + " = 0");
+            } else {
+                cs.add(receiver + " >= " + fieldVar + " + 1");
+                cs.add(fieldVar + " >= 0");
+            }
+            stack.addLast(fieldVar);
+
+        } else if (instr instanceof PutFieldInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
+            if (!stack.isEmpty()) stack.pollLast();
+
+        } else if (instr instanceof AddInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
+            if (!stack.isEmpty()) stack.pollLast();
+            String v = "T" + fresh[0]++;
+            cs.add(v + " >= 0");
+            stack.addLast(v);
+
+        } else if (instr instanceof IncInstruction) {
+            IncInstruction inc = (IncInstruction) instr;
+            int idx = inc.getIndex();
+            if (idx < locals.size()) {
+                String oldVar = locals.get(idx);
+                String newVar = "T" + fresh[0]++;
+                int c = inc.getIncrement();
+                cs.add(c >= 0
+                        ? newVar + " = " + oldVar + " + " + c
+                        : newVar + " = " + oldVar + " - " + (-c));
+                cs.add(newVar + " >= 0");
+                locals.set(idx, newVar);
+            }
+
+        } else if (instr instanceof IfEqOfTypeInstruction) {
+            String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
+            cs.add(top + " = 0");
+
+        } else if (instr instanceof IfNeOfTypeInstruction) {
+            String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
+            cs.add(top + " >= 1");
+
+        } else if (instr instanceof IfCmpInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
+        }
+    }
+
+    // =========================================================================
+    // Frame count BFS simulation
+    // =========================================================================
+
+    /** Simulates instruction effects on (nLocals, mStack) counts, returns exit frame. */
+    private static int[] simulateBlockCounts(List<BytecodeInstruction> instrs,
+                                              int nLocals, int mStack) {
+        for (BytecodeInstruction instr : instrs) {
+            if (instr instanceof LoadInstruction) {
+                int idx = ((LoadInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+                mStack++;
+            } else if (instr instanceof StoreInstruction) {
+                int idx = ((StoreInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof NewInstruction
+                    || instr instanceof ConstInstruction
+                    || instr instanceof DupInstruction) {
+                mStack++;
+            } else if (instr instanceof GetFieldInstruction) {
+                // pop 1, push 1 — stack depth unchanged
+            } else if (instr instanceof PutFieldInstruction) {
+                mStack = Math.max(0, mStack - 2);
+            } else if (instr instanceof AddInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof IncInstruction) {
+                int idx = ((IncInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+            } else if (instr instanceof IfEqOfTypeInstruction
+                    || instr instanceof IfNeOfTypeInstruction
+                    || instr instanceof IfCmpInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof CallInstruction) {
+                CallInstruction call = (CallInstruction) instr;
+                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                if (!"void".equals(call.getReturnType())) mStack++;
+            }
+        }
+        return new int[]{nLocals, mStack};
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    private static List<String> headArgsList(int nLocals, int mStack) {
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < nLocals; i++) args.add("L" + i);
+        for (int i = 0; i < mStack;  i++) args.add("S" + i);
+        return args;
+    }
+
+    private static List<String> localsArgs(int nLocals) {
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < nLocals; i++) args.add("L" + i);
+        return args;
+    }
+
+    private static List<String> buildCallArgs(Sim sim, int succN, int succM) {
+        String[] stackArr = sim.stack.toArray(new String[0]);
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < succN; i++)
+            args.add(i < sim.locals.size() ? sim.locals.get(i) : "0");
+        for (int i = 0; i < succM; i++)
+            args.add(i < stackArr.length ? stackArr[i] : "0");
+        return args;
+    }
+
+    /**
+     * Builds fallthrough head constraints by equating generic names (L0/S0…) to
+     * the actual variable names in the post-call state.
+     */
+    private static List<String> remapToGeneric(List<String> ftArgs, Sim sim,
+                                                List<String> tailConstraints) {
+        List<String> cs = new ArrayList<>(tailConstraints);
+        String[] stackArr = sim.stack.toArray(new String[0]);
+        for (int i = 0; i < ftArgs.size(); i++) {
+            String generic = ftArgs.get(i);
+            String actual;
+            if (i < sim.locals.size()) {
+                actual = sim.locals.get(i);
+            } else {
+                int si = i - sim.locals.size();
+                actual = si < stackArr.length ? stackArr[si] : null;
+            }
+            if (actual != null && !generic.equals(actual)) {
+                cs.add(generic + " = " + actual);
+            }
+        }
+        return cs;
+    }
+
+    private static String resolveCalleeFirstBlock(String calleeName, Method method,
+                                                   CallInstruction call) {
+        if (method.getProgram() != null) {
+            try {
+                Method callee = method.getProgram().getMethod(call.getMethodName());
+                if (callee != null && callee.getStartBlock() != null) {
+                    return blockFunctor(calleeName, callee.getStartBlock());
+                }
+            } catch (IllegalArgumentException ignored) {}
+        }
+        return "b_" + calleeName + "_1";
+    }
+
+    private static String blockFunctor(String mName, BasicBlock block) {
+        return "b_" + mName + "_" + block.getId();
+    }
+
+    private static String sanitize(String name) {
+        return name.replaceAll("[^A-Za-z0-9_]", "_");
+    }
+
+    private static String join(List<String> args) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(args.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static List<String> list1(String s) {
+        List<String> l = new ArrayList<>();
+        l.add(s);
+        return l;
+    }
+
+    // =========================================================================
+    // Mutable simulation state
+    // =========================================================================
+
+    /** Mutable simulation state: locals list + stack deque + shared fresh counter. */
+    private static final class Sim {
+        final List<String> locals;
+        final Deque<String> stack;
+        final int[] fresh;
+
+        Sim(int nLocals, int mStack, int[] fresh) {
+            this.locals = new ArrayList<>();
+            for (int i = 0; i < nLocals; i++) locals.add("L" + i);
+            this.stack = new ArrayDeque<>();
+            for (int i = 0; i < mStack; i++) stack.addLast("S" + i);
+            this.fresh = fresh;
+        }
+
+        private Sim(List<String> locals, Deque<String> stack, int[] fresh) {
+            this.locals = locals;
+            this.stack  = stack;
+            this.fresh  = fresh;
+        }
+
+        /** Deep copy of locals and stack; shares the fresh counter. */
+        Sim snapshot() {
+            return new Sim(new ArrayList<>(locals), new ArrayDeque<>(stack), fresh);
+        }
+    }
 }
