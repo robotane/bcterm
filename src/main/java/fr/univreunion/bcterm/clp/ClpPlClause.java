@@ -57,7 +57,7 @@ public final class ClpPlClause {
         sb.append(" :-");
 
         if (hasConstraints) {
-            sb.append("\n    { ");
+            sb.append("\n    cti:{ ");
             for (int i = 0; i < constraints.size(); i++) {
                 if (i > 0) sb.append(", ");
                 sb.append(constraints.get(i));

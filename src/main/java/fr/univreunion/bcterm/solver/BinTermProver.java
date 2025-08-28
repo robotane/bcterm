@@ -61,7 +61,7 @@ public class BinTermProver implements TerminationProver {
         String goal = String.format(
             "use_module(main), " +
             "file_termconds('%s', TCs), " +
-            "(member(predicate_term_condition(H,_), TCs), functor(H,'%s',_) " +
+            "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',_), Cond \\== 0 " +
             "-> write(terminates) ; write(unknown)), nl, halt.",
             absPath, mainPredicate
         );

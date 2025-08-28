@@ -1,15 +1,22 @@
 package fr.univreunion.bcterm.clp;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
+import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
  * Structural tests for the CLP(PL) export layer — Def 53 of
@@ -22,6 +29,7 @@ import fr.univreunion.bcterm.program.Program;
 public class ExportTest {
 
     private static String clp;
+    private static File plFile;
 
     @BeforeClass
     public static void loadAndExport() throws Exception {
@@ -29,6 +37,8 @@ public class ExportTest {
         assertTrue("Sharing.class must exist (run mvn compile first)", f.exists());
         Program p = ClassFileImporter.fromFile(f);
         clp = ClpPlExporter.export(p);
+        plFile = File.createTempFile("bcterm-sharing-", ".pl");
+        Files.write(plFile.toPath(), clp.getBytes(StandardCharsets.UTF_8));
     }
 
     // -----------------------------------------------------------------------
@@ -72,22 +82,22 @@ public class ExportTest {
         // The divergent clause has the SAME head as clause #5 but calls b__init__1 not m__init_
         // Verify both are present for the expand method
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand clause #5: calls m__init_",  expandSection.contains("m__init_("));
-        assertTrue("expand clause #6: calls b__init__1", expandSection.contains("b__init__1("));
+        assertTrue("expand clause #5: calls m__init_",  expandSection.contains("m__init_"));
+        assertTrue("expand clause #6: calls b__init__1", expandSection.contains("b__init__1"));
     }
 
     @Test
     public void test_clause6_divergentCall_mainCycleCallsExpandFirstBlock() {
         String mainCycleSection = extractMethodSection(clp, "% Method main_cycle");
-        assertTrue("main_cycle clause #5: calls m_expand",  mainCycleSection.contains("m_expand("));
-        assertTrue("main_cycle clause #6: calls b_expand_1", mainCycleSection.contains("b_expand_1("));
+        assertTrue("main_cycle clause #5: calls m_expand",  mainCycleSection.contains("m_expand"));
+        assertTrue("main_cycle clause #6: calls b_expand_1", mainCycleSection.contains("b_expand_1"));
     }
 
     @Test
     public void test_clause6_divergentCall_mainTermCallsExpandFirstBlock() {
         String mainTermSection = extractMethodSection(clp, "% Method main_term");
-        assertTrue("main_term clause #5: calls m_expand",  mainTermSection.contains("m_expand("));
-        assertTrue("main_term clause #6: calls b_expand_1", mainTermSection.contains("b_expand_1("));
+        assertTrue("main_term clause #5: calls m_expand",  mainTermSection.contains("m_expand"));
+        assertTrue("main_term clause #6: calls b_expand_1", mainTermSection.contains("b_expand_1"));
     }
 
     // -----------------------------------------------------------------------
@@ -118,7 +128,7 @@ public class ExportTest {
     public void test_fallthroughPredicate_cursorDecreases() {
         // The expand loop body calls getfield (cursor = cursor.next)
         // Constraint: old_cursor >= new_cursor + 1  (i.e., L >= T + 1)
-        String expandSection = extractMethodSection(clp, "% Method expand");
+        String expandSection = extractMethodSection(clp, "% Method expand(Sharing):void context [0, 1]");
         // At least one decreasing constraint of the form X >= Y + 1
         assertTrue("expand fallthrough has decreasing path-length constraint",
                 expandSection.contains(">= T0 + 1") || expandSection.contains(">= T1 + 1")
@@ -172,6 +182,11 @@ public class ExportTest {
     }
 
     @Test
+    public void test_noArtificialCyclicCallPredicate() {
+        assertFalse("no artificial divergent predicate", clp.contains("u_cyclic_call"));
+    }
+
+    @Test
     public void test_initMethod_simpleFact() {
         // <init> is a trivial method: its single block is a fact (no callee)
         String initSection = extractMethodSection(clp, "% Method <init>");
@@ -180,6 +195,21 @@ public class ExportTest {
         // The init block should NOT call any other method predicate
         assertFalse("<init> should not call m_ predicates",
                 initSection.contains("m_expand") || initSection.contains("m_main"));
+    }
+
+    @Test
+    public void test_mainTerm_terminates() {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        TerminationResult r = new BinTermProver().prove(plFile, "m_main_term");
+        assertEquals(TerminationResult.TERMINATES, r);
+    }
+
+    @Test
+    public void test_mainCycle_unknown() {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        TerminationResult r = new BinTermProver().prove(plFile, "m_main_cycle");
+        assertNotEquals("main_cycle doit être UNKNOWN, pas TERMINATES",
+                        TerminationResult.TERMINATES, r);
     }
 
     // -----------------------------------------------------------------------

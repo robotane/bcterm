@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -44,6 +46,20 @@ public final class ClpPlRelationBuilder {
 
     private ClpPlRelationBuilder() {}
 
+    public interface CallTargetResolver {
+        CallTarget resolve(Method caller, CallInstruction call, List<String> callArgs, NC ncBefore);
+    }
+
+    public static final class CallTarget {
+        final String methodFunctor;
+        final String firstBlockFunctor;
+
+        CallTarget(String methodFunctor, String firstBlockFunctor) {
+            this.methodFunctor = methodFunctor;
+            this.firstBlockFunctor = firstBlockFunctor;
+        }
+    }
+
     // =========================================================================
     // Public entry point
     // =========================================================================
@@ -57,6 +73,27 @@ public final class ClpPlRelationBuilder {
      * @return ordered list of clauses (method-entry predicate + block predicates)
      */
     public static List<ClpPlClause> build(Method method, int initLocals) {
+        return build(method, initLocals, BytecodeCyclicityAnalysis.analyze(method, initLocals));
+    }
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+                                          BytecodeCyclicityAnalysis.Result cyclicity) {
+        return build(method, initLocals, cyclicity, ClpPlContext.DEFAULT,
+                new CallTargetResolver() {
+                    @Override
+                    public CallTarget resolve(Method caller, CallInstruction call,
+                                              List<String> callArgs, NC ncBefore) {
+                        String calleeName = sanitize(call.getMethodName());
+                        return new CallTarget("m_" + calleeName,
+                                resolveCalleeFirstBlock(calleeName, caller, call, ClpPlContext.DEFAULT));
+                    }
+                });
+    }
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+                                          BytecodeCyclicityAnalysis.Result cyclicity,
+                                          ClpPlContext context,
+                                          CallTargetResolver callResolver) {
         List<ClpPlClause> result = new ArrayList<>();
         String mName = sanitize(method.getName());
         CFG cfg = method.getCfg();
@@ -88,9 +125,9 @@ public final class ClpPlRelationBuilder {
 
         // Method entry clause: m_<name>(L0..L{n-1}) :- b_<name>_<id>(L0..L{n-1}).
         List<String> mArgs = localsArgs(initLocals);
-        String entryCallAtom = blockFunctor(mName, entry)
+        String entryCallAtom = blockFunctor(mName, entry, context)
                 + "(" + join(mArgs) + ")";
-        result.add(new ClpPlClause("m_" + mName, mArgs,
+        result.add(new ClpPlClause(methodFunctor(mName, context), mArgs,
                                    new ArrayList<>(), list1(entryCallAtom)));
 
         // Per-block clauses
@@ -98,7 +135,7 @@ public final class ClpPlRelationBuilder {
             int[] frame = frameAt.get(block);
             if (frame == null) continue;
             buildBlockClauses(result, method, mName, block, cfg,
-                              frame[0], frame[1], frameAt);
+                              frame[0], frame[1], frameAt, cyclicity, context, callResolver);
         }
 
         return result;
@@ -113,9 +150,12 @@ public final class ClpPlRelationBuilder {
             Method method, String mName,
             BasicBlock block, CFG cfg,
             int nLocals, int mStack,
-            Map<BasicBlock, int[]> frameAt) {
+            Map<BasicBlock, int[]> frameAt,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            ClpPlContext context,
+            CallTargetResolver callResolver) {
 
-        String functor = blockFunctor(mName, block);
+        String functor = blockFunctor(mName, block, context);
         // Head uses generic fixed names: L0..L{n-1}, S0..S{m-1}
         List<String> headArgs = headArgsList(nLocals, mStack);
 
@@ -139,19 +179,24 @@ public final class ClpPlRelationBuilder {
         if (callIdx >= 0) {
             // Simulate up to (but not including) the call
             for (int i = 0; i < callIdx; i++) {
-                apply(instrs.get(i), sim, constraints);
+                apply(instrs.get(i), sim, constraints,
+                        cyclicity.before(block, i), cyclicity.after(block, i),
+                        cyclicity.fieldWriteAffected(block, i));
             }
             CallInstruction call = (CallInstruction) instrs.get(callIdx);
             List<BytecodeInstruction> tail = instrs.subList(callIdx + 1, instrs.size());
 
             emitCallClauses(result, method, mName, block, cfg, functor, headArgs,
-                            constraints, sim, call, tail, frameAt);
+                            constraints, sim, call, tail, callIdx, frameAt, cyclicity,
+                            context, callResolver);
         } else {
-            for (BytecodeInstruction instr : instrs) {
-                apply(instr, sim, constraints);
+            for (int i = 0; i < instrs.size(); i++) {
+                apply(instrs.get(i), sim, constraints,
+                        cyclicity.before(block, i), cyclicity.after(block, i),
+                        cyclicity.fieldWriteAffected(block, i));
             }
             emitSuccessorClauses(result, functor, headArgs, constraints,
-                                 sim, mName, cfg, block, frameAt);
+                                 sim, mName, cfg, block, frameAt, context);
         }
     }
 
@@ -163,7 +208,8 @@ public final class ClpPlRelationBuilder {
             List<ClpPlClause> result,
             String functor, List<String> headArgs, List<String> constraints,
             Sim sim, String mName, CFG cfg, BasicBlock block,
-            Map<BasicBlock, int[]> frameAt) {
+            Map<BasicBlock, int[]> frameAt,
+            ClpPlContext context) {
 
         Set<BasicBlock> succs = cfg.successorsOf(block);
         if (succs.isEmpty()) {
@@ -176,7 +222,7 @@ public final class ClpPlRelationBuilder {
             int sn = sf != null ? sf[0] : sim.locals.size();
             int sm = sf != null ? sf[1] : sim.stack.size();
             List<String> callArgs = buildCallArgs(sim, sn, sm);
-            String body = blockFunctor(mName, succ) + "(" + join(callArgs) + ")";
+            String body = blockFunctor(mName, succ, context) + "(" + join(callArgs) + ")";
             result.add(new ClpPlClause(functor, headArgs,
                                        new ArrayList<>(constraints), list1(body)));
         }
@@ -194,7 +240,11 @@ public final class ClpPlRelationBuilder {
             List<String> constraintsBefore,
             Sim simBefore,
             CallInstruction call, List<BytecodeInstruction> tail,
-            Map<BasicBlock, int[]> frameAt) {
+            int callIdx,
+            Map<BasicBlock, int[]> frameAt,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            ClpPlContext context,
+            CallTargetResolver callResolver) {
 
         int p = call.getParameterCount();
         int sq = simBefore.stack.size();
@@ -204,10 +254,11 @@ public final class ClpPlRelationBuilder {
         int base = sq - (p + 1);
         for (int i = Math.max(0, base); i < sq; i++) callArgs.add(stackArr[i]);
 
-        String calleeName = sanitize(call.getMethodName());
+        NC ncAtCall = cyclicity.before(block, callIdx);
+        CallTarget target = callResolver.resolve(method, call, callArgs, ncAtCall);
 
         // === Clause #5: complete call — callee assumed to terminate ===
-        String calleeAtom = "m_" + calleeName + "(" + join(callArgs) + ")";
+        String calleeAtom = target.methodFunctor + "(" + join(callArgs) + ")";
 
         // Post-call state: keep the parent block's variable names for locals and
         // remaining stack (after consuming the call arguments).
@@ -227,7 +278,12 @@ public final class ClpPlRelationBuilder {
 
         // Simulate tail instructions on the post-call state
         List<String> tailCs = new ArrayList<>(constraintsBefore);
-        for (BytecodeInstruction instr : tail) apply(instr, simAfter, tailCs);
+        for (int i = 0; i < tail.size(); i++) {
+            int instrIdx = callIdx + 1 + i;
+            apply(tail.get(i), simAfter, tailCs,
+                    cyclicity.before(block, instrIdx), cyclicity.after(block, instrIdx),
+                    cyclicity.fieldWriteAffected(block, instrIdx));
+        }
 
         Set<BasicBlock> succs = cfg.successorsOf(block);
         if (succs.isEmpty()) {
@@ -248,24 +304,24 @@ public final class ClpPlRelationBuilder {
                 int sn = sf != null ? sf[0] : simAfter.locals.size();
                 int sm = sf != null ? sf[1] : simAfter.stack.size();
                 List<String> succArgs = buildCallArgs(simAfter, sn, sm);
-                String succBody = blockFunctor(mName, succ) + "(" + join(succArgs) + ")";
+                String succBody = blockFunctor(mName, succ, context) + "(" + join(succArgs) + ")";
                 result.add(new ClpPlClause(ftFunctor, ftArgs, tailCs, list1(succBody)));
             }
         }
 
         // === Clause #6: divergent call — enters callee's first block directly ===
         // Critical soundness addition absent from the legacy system (Def 53 TOPLAS 2010).
-        String calleeFirstBlock = resolveCalleeFirstBlock(calleeName, method, call);
-        String clause6Body = calleeFirstBlock + "(" + join(callArgs) + ")";
+        List<String> clause6Body = list1(target.firstBlockFunctor + "(" + join(callArgs) + ")");
         result.add(new ClpPlClause(functor, headArgs,
-                                   new ArrayList<>(constraintsBefore), list1(clause6Body)));
+                                   new ArrayList<>(constraintsBefore), clause6Body));
     }
 
     // =========================================================================
     // Instruction simulation
     // =========================================================================
 
-    private static void apply(BytecodeInstruction instr, Sim sim, List<String> cs) {
+    private static void apply(BytecodeInstruction instr, Sim sim, List<String> cs,
+                              NC ncBefore, NC ncAfter, Set<String> fieldWriteAffected) {
         List<String> locals = sim.locals;
         Deque<String> stack = sim.stack;
         int[] fresh = sim.fresh;
@@ -296,8 +352,10 @@ public final class ClpPlRelationBuilder {
             String fieldVar = "T" + fresh[0]++;
             if (gf.isPrimitiveField()) {
                 cs.add(fieldVar + " = 0");
-            } else {
+            } else if (isNonCyclic(receiver, ncBefore)) {
                 cs.add(receiver + " >= " + fieldVar + " + 1");
+                cs.add(fieldVar + " >= 0");
+            } else {
                 cs.add(fieldVar + " >= 0");
             }
             stack.addLast(fieldVar);
@@ -305,6 +363,8 @@ public final class ClpPlRelationBuilder {
         } else if (instr instanceof PutFieldInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
             if (!stack.isEmpty()) stack.pollLast();
+            forgetPathLengthUpdates(sim, cs, fieldWriteAffected);
+            forgetCyclicUpdates(sim, cs, ncBefore, ncAfter);
 
         } else if (instr instanceof AddInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
@@ -338,6 +398,82 @@ public final class ClpPlRelationBuilder {
         } else if (instr instanceof IfCmpInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
         }
+    }
+
+    private static void forgetPathLengthUpdates(Sim sim, List<String> cs, Set<String> affected) {
+        if (affected == null || affected.isEmpty()) return;
+
+        Map<String, String> replacements = new HashMap<>();
+        for (int i = 0; i < sim.locals.size(); i++) {
+            String v = sim.locals.get(i);
+            String ncName = toCyclicityName(v);
+            if (affected.contains(ncName)) {
+                sim.locals.set(i, replacementFor(ncName, replacements, sim, cs));
+            }
+        }
+
+        Deque<String> rebuilt = new ArrayDeque<>();
+        for (String v : sim.stack) {
+            String ncName = toCyclicityName(v);
+            rebuilt.addLast(affected.contains(ncName)
+                    ? replacementFor(ncName, replacements, sim, cs)
+                    : v);
+        }
+        sim.stack.clear();
+        sim.stack.addAll(rebuilt);
+    }
+
+    private static void forgetCyclicUpdates(Sim sim, List<String> cs, NC before, NC after) {
+        if (before == null || after == null) return;
+        Set<String> lost = new java.util.LinkedHashSet<>(before.getVars());
+        lost.removeAll(after.getVars());
+        if (lost.isEmpty()) return;
+
+        Map<String, String> replacements = new HashMap<>();
+        for (int i = 0; i < sim.locals.size(); i++) {
+            String v = sim.locals.get(i);
+            String ncName = toCyclicityName(v);
+            if (lost.contains(ncName)) {
+                sim.locals.set(i, replacementFor(ncName, replacements, sim, cs));
+            }
+        }
+
+        Deque<String> rebuilt = new ArrayDeque<>();
+        for (String v : sim.stack) {
+            String ncName = toCyclicityName(v);
+            rebuilt.addLast(lost.contains(ncName)
+                    ? replacementFor(ncName, replacements, sim, cs)
+                    : v);
+        }
+        sim.stack.clear();
+        sim.stack.addAll(rebuilt);
+    }
+
+    private static String replacementFor(String ncName, Map<String, String> replacements,
+                                         Sim sim, List<String> cs) {
+        String existing = replacements.get(ncName);
+        if (existing != null) return existing;
+        String fresh = "T" + (sim.fresh[0]++);
+        replacements.put(ncName, fresh);
+        cs.add(fresh + " >= 0");
+        return fresh;
+    }
+
+    private static boolean isNonCyclic(String clpVar, NC nc) {
+        if (nc == null) return false;
+        String name = toCyclicityName(clpVar);
+        return name != null && nc.contains(name);
+    }
+
+    private static String toCyclicityName(String clpVar) {
+        if (clpVar == null || clpVar.length() < 2) return null;
+        char p = clpVar.charAt(0);
+        String suffix = clpVar.substring(1);
+        if ("0".equals(clpVar)) return null;
+        if (p == 'L') return "l" + suffix;
+        if (p == 'S') return "s" + suffix;
+        if (p == 'T') return "t" + suffix;
+        return null;
     }
 
     // =========================================================================
@@ -433,21 +569,34 @@ public final class ClpPlRelationBuilder {
         return cs;
     }
 
+    private static String methodFunctor(String mName, ClpPlContext context) {
+        return "m_" + mName + context.suffix();
+    }
+
+    static String blockFunctor(String mName, BasicBlock block, ClpPlContext context) {
+        return "b_" + mName + "_" + block.getId() + context.suffix();
+    }
+
+    static String sanitizeMethodName(String name) {
+        return sanitize(name);
+    }
+
     private static String resolveCalleeFirstBlock(String calleeName, Method method,
-                                                   CallInstruction call) {
+                                                   CallInstruction call,
+                                                   ClpPlContext context) {
         if (method.getProgram() != null) {
             try {
                 Method callee = method.getProgram().getMethod(call.getMethodName());
                 if (callee != null && callee.getStartBlock() != null) {
-                    return blockFunctor(calleeName, callee.getStartBlock());
+                    return blockFunctor(calleeName, callee.getStartBlock(), context);
                 }
             } catch (IllegalArgumentException ignored) {}
         }
-        return "b_" + calleeName + "_1";
+        return "b_" + calleeName + "_1" + context.suffix();
     }
 
     private static String blockFunctor(String mName, BasicBlock block) {
-        return "b_" + mName + "_" + block.getId();
+        return blockFunctor(mName, block, ClpPlContext.DEFAULT);
     }
 
     private static String sanitize(String name) {

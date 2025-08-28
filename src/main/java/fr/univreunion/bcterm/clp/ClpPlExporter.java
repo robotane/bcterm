@@ -1,7 +1,33 @@
 package fr.univreunion.bcterm.clp;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
+import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.NC;
+import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 
@@ -32,19 +58,239 @@ public final class ClpPlExporter {
         sb.append("% Def 53 of Spoto-Mesnard-Payet TOPLAS 2010.\n");
         sb.append("% Clauses #1-#6 including divergent call (#6) for soundness.\n\n");
 
-        for (Method method : program.getMethods().values()) {
-            int initLocals = computeInitLocals(method);
-            sb.append("% Method ").append(method.getName())
-              .append(method.getSignature()).append('\n');
+        Map<Method, Integer> initLocals = computeInitLocals(program);
+        Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals);
+        ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals);
 
-            List<ClpPlClause> clauses = ClpPlRelationBuilder.build(method, initLocals);
-            for (ClpPlClause clause : clauses) {
-                sb.append(clause).append('\n');
+        for (Method method : program.getMethods().values()) {
+            List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
+            Collections.sort(ordered);
+            for (ClpPlContext context : ordered) {
+                int locals = initLocals.get(method).intValue();
+                sb.append("% Method ").append(method.getName())
+                  .append(method.getSignature());
+                if (context != ClpPlContext.DEFAULT) {
+                    sb.append(" context ").append(context);
+                }
+                sb.append('\n');
+
+                BytecodeCyclicityAnalysis.Result cyclicity =
+                        BytecodeCyclicityAnalysis.analyze(
+                                method, locals, context.nonCyclicInputs());
+                List<ClpPlClause> clauses = ClpPlRelationBuilder.build(
+                        method, locals, cyclicity, context, resolver);
+                for (ClpPlClause clause : clauses) {
+                    sb.append(clause).append('\n');
+                }
+                sb.append('\n');
             }
-            sb.append('\n');
         }
 
         return sb.toString();
+    }
+
+    private static Map<Method, Integer> computeInitLocals(Program program) {
+        Map<Method, Integer> result = new LinkedHashMap<Method, Integer>();
+        for (Method method : program.getMethods().values()) {
+            result.put(method, Integer.valueOf(computeInitLocals(method)));
+        }
+        return result;
+    }
+
+    private static Map<Method, Set<ClpPlContext>> computeContexts(
+            Program program, Map<Method, Integer> initLocals) {
+        Map<Method, Set<ClpPlContext>> contexts =
+                new LinkedHashMap<Method, Set<ClpPlContext>>();
+        Deque<MethodContext> work = new ArrayDeque<MethodContext>();
+
+        for (Method method : program.getMethods().values()) {
+            Set<ClpPlContext> set = new LinkedHashSet<ClpPlContext>();
+            set.add(ClpPlContext.DEFAULT);
+            contexts.put(method, set);
+            work.addLast(new MethodContext(method, ClpPlContext.DEFAULT));
+        }
+
+        while (!work.isEmpty()) {
+            MethodContext current = work.pollFirst();
+            Integer locals = initLocals.get(current.method);
+            if (locals == null) continue;
+            Set<MethodContext> discovered = discoverCallContexts(
+                    program, initLocals, current.method, locals.intValue(), current.context);
+            for (MethodContext mc : discovered) {
+                Set<ClpPlContext> known = contexts.get(mc.method);
+                if (known == null) {
+                    known = new LinkedHashSet<ClpPlContext>();
+                    contexts.put(mc.method, known);
+                }
+                if (known.add(mc.context)) work.addLast(mc);
+            }
+        }
+        return contexts;
+    }
+
+    private static ClpPlRelationBuilder.CallTargetResolver callResolver(
+            final Program program, final Map<Method, Integer> initLocals) {
+        return new ClpPlRelationBuilder.CallTargetResolver() {
+            @Override
+            public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
+                                                           List<String> callArgs, NC ncBefore) {
+                String calleeName = ClpPlRelationBuilder.sanitizeMethodName(call.getMethodName());
+                ClpPlContext context = ClpPlContext.DEFAULT;
+                try {
+                    Method callee = program.getMethod(call.getMethodName());
+                    Integer locals = initLocals.get(callee);
+                    if (locals != null) context = contextForCall(callArgs, ncBefore, locals.intValue());
+                    String methodFunctor = "m_" + calleeName + context.suffix();
+                    String firstBlock = callee.getStartBlock() == null
+                            ? "b_" + calleeName + "_1" + context.suffix()
+                            : ClpPlRelationBuilder.blockFunctor(calleeName, callee.getStartBlock(), context);
+                    return new ClpPlRelationBuilder.CallTarget(methodFunctor, firstBlock);
+                } catch (IllegalArgumentException ignored) {
+                    return new ClpPlRelationBuilder.CallTarget(
+                            "m_" + calleeName, "b_" + calleeName + "_1");
+                }
+            }
+        };
+    }
+
+    private static Set<MethodContext> discoverCallContexts(
+            Program program, Map<Method, Integer> initLocals,
+            Method method, int locals, ClpPlContext context) {
+        Set<MethodContext> result = new LinkedHashSet<MethodContext>();
+        BytecodeCyclicityAnalysis.Result cyclicity =
+                BytecodeCyclicityAnalysis.analyze(method, locals, context.nonCyclicInputs());
+        Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
+
+        for (BasicBlock block : method.getCfg().getBlocks()) {
+            int[] frame = frameAt.get(block);
+            if (frame == null) continue;
+            Sim sim = new Sim(frame[0], frame[1]);
+            List<BytecodeInstruction> instrs = block.getInstructions();
+            for (int i = 0; i < instrs.size(); i++) {
+                BytecodeInstruction instr = instrs.get(i);
+                if (instr instanceof CallInstruction) {
+                    CallInstruction call = (CallInstruction) instr;
+                    try {
+                        Method callee = program.getMethod(call.getMethodName());
+                        Integer calleeLocals = initLocals.get(callee);
+                        if (calleeLocals != null) {
+                            List<String> callArgs = callArgs(sim, call);
+                            ClpPlContext calleeContext = contextForCall(
+                                    callArgs, cyclicity.before(block, i), calleeLocals.intValue());
+                            result.add(new MethodContext(callee, calleeContext));
+                        }
+                    } catch (IllegalArgumentException ignored) {}
+                }
+                apply(instr, sim);
+            }
+        }
+        return result;
+    }
+
+    private static ClpPlContext contextForCall(List<String> callArgs, NC ncBefore, int calleeLocals) {
+        Set<Integer> nc = new LinkedHashSet<Integer>();
+        int limit = Math.min(callArgs.size(), calleeLocals);
+        for (int i = 0; i < limit; i++) {
+            if (isNonCyclic(callArgs.get(i), ncBefore)) nc.add(Integer.valueOf(i));
+        }
+        return ClpPlContext.of(nc);
+    }
+
+    private static boolean isNonCyclic(String clpVar, NC nc) {
+        if (nc == null) return false;
+        String name = toCyclicityName(clpVar);
+        return name != null && nc.contains(name);
+    }
+
+    private static String toCyclicityName(String clpVar) {
+        if (clpVar == null || clpVar.length() < 2) return null;
+        char p = clpVar.charAt(0);
+        String suffix = clpVar.substring(1);
+        if ("0".equals(clpVar)) return null;
+        if (p == 'L') return "l" + suffix;
+        if (p == 'S') return "s" + suffix;
+        if (p == 'T') return "t" + suffix;
+        return null;
+    }
+
+    private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
+        Map<BasicBlock, int[]> frameAt = new LinkedHashMap<BasicBlock, int[]>();
+        if (entry == null) return frameAt;
+        frameAt.put(entry, new int[]{initLocals, 0});
+
+        Deque<BasicBlock> queue = new ArrayDeque<BasicBlock>();
+        Set<BasicBlock> queued = new LinkedHashSet<BasicBlock>();
+        queue.add(entry);
+        queued.add(entry);
+
+        while (!queue.isEmpty()) {
+            BasicBlock block = queue.poll();
+            int[] frame = frameAt.get(block);
+            int[] exit = simulateCounts(block.getInstructions(), frame[0], frame[1]);
+            for (BasicBlock succ : cfg.successorsOf(block)) {
+                if (!frameAt.containsKey(succ)) {
+                    frameAt.put(succ, new int[]{exit[0], exit[1]});
+                    if (queued.add(succ)) queue.add(succ);
+                }
+            }
+        }
+        return frameAt;
+    }
+
+    private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
+        Sim sim = new Sim(nLocals, mStack);
+        for (BytecodeInstruction instr : instrs) apply(instr, sim);
+        return new int[]{sim.locals.size(), sim.stack.size()};
+    }
+
+    private static List<String> callArgs(Sim sim, CallInstruction call) {
+        int p = call.getParameterCount();
+        String[] stackArr = sim.stack.toArray(new String[0]);
+        List<String> args = new ArrayList<String>();
+        int base = stackArr.length - (p + 1);
+        for (int i = Math.max(0, base); i < stackArr.length; i++) args.add(stackArr[i]);
+        return args;
+    }
+
+    private static void apply(BytecodeInstruction instr, Sim sim) {
+        if (instr instanceof LoadInstruction) {
+            int idx = ((LoadInstruction) instr).getIndex();
+            sim.stack.addLast(idx < sim.locals.size() ? sim.locals.get(idx) : "L" + idx);
+        } else if (instr instanceof StoreInstruction) {
+            int idx = ((StoreInstruction) instr).getIndex();
+            String top = sim.stack.isEmpty() ? sim.fresh() : sim.stack.pollLast();
+            while (sim.locals.size() <= idx) sim.locals.add("L" + sim.locals.size());
+            sim.locals.set(idx, top);
+        } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
+            sim.stack.addLast(sim.fresh());
+        } else if (instr instanceof DupInstruction) {
+            sim.stack.addLast(sim.stack.isEmpty() ? sim.fresh() : sim.stack.peekLast());
+        } else if (instr instanceof GetFieldInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            sim.stack.addLast(sim.fresh());
+        } else if (instr instanceof PutFieldInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+        } else if (instr instanceof AddInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            sim.stack.addLast(sim.fresh());
+        } else if (instr instanceof IncInstruction) {
+            int idx = ((IncInstruction) instr).getIndex();
+            if (idx < sim.locals.size()) sim.locals.set(idx, sim.fresh());
+        } else if (instr instanceof IfEqOfTypeInstruction
+                || instr instanceof IfNeOfTypeInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+        } else if (instr instanceof IfCmpInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+        } else if (instr instanceof CallInstruction) {
+            CallInstruction call = (CallInstruction) instr;
+            for (int i = 0; i <= call.getParameterCount(); i++) {
+                if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            }
+            if (!"void".equals(call.getReturnType())) sim.stack.addLast(sim.fresh());
+        }
     }
 
     /**
@@ -86,5 +332,42 @@ public final class ClpPlExporter {
         // No reliable way to detect static without the access flags.
         // Default: virtual (include this at slot 0).
         return false;
+    }
+
+    private static final class MethodContext {
+        final Method method;
+        final ClpPlContext context;
+
+        MethodContext(Method method, ClpPlContext context) {
+            this.method = method;
+            this.context = context;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (!(obj instanceof MethodContext)) return false;
+            MethodContext other = (MethodContext) obj;
+            return method == other.method && context.equals(other.context);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * System.identityHashCode(method) + context.hashCode();
+        }
+    }
+
+    private static final class Sim {
+        final List<String> locals = new ArrayList<String>();
+        final Deque<String> stack = new ArrayDeque<String>();
+        int fresh;
+
+        Sim(int nLocals, int mStack) {
+            for (int i = 0; i < nLocals; i++) locals.add("L" + i);
+            for (int i = 0; i < mStack; i++) stack.addLast("S" + i);
+        }
+
+        String fresh() {
+            return "T" + fresh++;
+        }
     }
 }
