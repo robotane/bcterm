@@ -5,13 +5,18 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import fr.univreunion.bcterm.analysis.aliasing.AliasExpression;
+import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
+import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
+import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -75,22 +80,33 @@ public final class ClpPlRelationBuilder {
      */
     public static List<ClpPlClause> build(Method method, int initLocals) {
         BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(method, initLocals);
+        BytecodeAliasingAnalysis.Result aliasing =
+                BytecodeAliasingAnalysis.analyze(method, initLocals);
         return build(method, initLocals,
                 BytecodeCyclicityAnalysis.analyze(
                         method, initLocals, java.util.Collections.<Integer>emptySet(), sharing),
-                sharing);
+                sharing, aliasing);
     }
 
     public static List<ClpPlClause> build(Method method, int initLocals,
                                           BytecodeCyclicityAnalysis.Result cyclicity) {
+        BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(method, initLocals);
         return build(method, initLocals, cyclicity,
-                BytecodeSharingAnalysis.analyze(method, initLocals));
+                sharing, BytecodeAliasingAnalysis.analyze(method, initLocals));
     }
 
     public static List<ClpPlClause> build(Method method, int initLocals,
                                           BytecodeCyclicityAnalysis.Result cyclicity,
                                           BytecodeSharingAnalysis.Result sharing) {
-        return build(method, initLocals, cyclicity, sharing, ClpPlContext.DEFAULT,
+        return build(method, initLocals, cyclicity, sharing,
+                BytecodeAliasingAnalysis.analyze(method, initLocals));
+    }
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+                                          BytecodeCyclicityAnalysis.Result cyclicity,
+                                          BytecodeSharingAnalysis.Result sharing,
+                                          BytecodeAliasingAnalysis.Result aliasing) {
+        return build(method, initLocals, cyclicity, sharing, aliasing, ClpPlContext.DEFAULT,
                 new CallTargetResolver() {
                     @Override
                     public CallTarget resolve(Method caller, CallInstruction call,
@@ -105,6 +121,16 @@ public final class ClpPlRelationBuilder {
     public static List<ClpPlClause> build(Method method, int initLocals,
                                           BytecodeCyclicityAnalysis.Result cyclicity,
                                           BytecodeSharingAnalysis.Result sharing,
+                                          ClpPlContext context,
+                                          CallTargetResolver callResolver) {
+        return build(method, initLocals, cyclicity, sharing,
+                BytecodeAliasingAnalysis.analyze(method, initLocals), context, callResolver);
+    }
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+                                          BytecodeCyclicityAnalysis.Result cyclicity,
+                                          BytecodeSharingAnalysis.Result sharing,
+                                          BytecodeAliasingAnalysis.Result aliasing,
                                           ClpPlContext context,
                                           CallTargetResolver callResolver) {
         List<ClpPlClause> result = new ArrayList<>();
@@ -148,7 +174,7 @@ public final class ClpPlRelationBuilder {
             int[] frame = frameAt.get(block);
             if (frame == null) continue;
             buildBlockClauses(result, method, mName, block, cfg,
-                              frame[0], frame[1], frameAt, cyclicity, sharing,
+                              frame[0], frame[1], frameAt, cyclicity, sharing, aliasing,
                               context, callResolver);
         }
 
@@ -167,6 +193,7 @@ public final class ClpPlRelationBuilder {
             Map<BasicBlock, int[]> frameAt,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
             ClpPlContext context,
             CallTargetResolver callResolver) {
 
@@ -194,21 +221,27 @@ public final class ClpPlRelationBuilder {
         if (callIdx >= 0) {
             // Simulate up to (but not including) the call
             for (int i = 0; i < callIdx; i++) {
+                addAliasConstraints(aliasing.before(block, i), sim, constraints);
                 apply(instrs.get(i), sim, constraints,
                         cyclicity.before(block, i), cyclicity.after(block, i),
                         sharing.fieldWriteAffected(block, i));
+                addAliasConstraints(aliasing.after(block, i), sim, constraints);
             }
+            addAliasConstraints(aliasing.before(block, callIdx), sim, constraints);
             CallInstruction call = (CallInstruction) instrs.get(callIdx);
             List<BytecodeInstruction> tail = instrs.subList(callIdx + 1, instrs.size());
 
             emitCallClauses(result, method, mName, block, cfg, functor, headArgs,
                             constraints, sim, call, tail, callIdx, frameAt, cyclicity, sharing,
+                            aliasing,
                             context, callResolver);
         } else {
             for (int i = 0; i < instrs.size(); i++) {
+                addAliasConstraints(aliasing.before(block, i), sim, constraints);
                 apply(instrs.get(i), sim, constraints,
                         cyclicity.before(block, i), cyclicity.after(block, i),
                         sharing.fieldWriteAffected(block, i));
+                addAliasConstraints(aliasing.after(block, i), sim, constraints);
             }
             emitSuccessorClauses(result, functor, headArgs, constraints,
                                  sim, mName, cfg, block, frameAt, context);
@@ -259,6 +292,7 @@ public final class ClpPlRelationBuilder {
             Map<BasicBlock, int[]> frameAt,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
             ClpPlContext context,
             CallTargetResolver callResolver) {
 
@@ -272,6 +306,9 @@ public final class ClpPlRelationBuilder {
 
         NC ncAtCall = cyclicity.before(block, callIdx);
         CallTarget target = callResolver.resolve(method, call, callArgs, ncAtCall);
+        CallEffectData callEffects = callEffectData(method, call,
+                sharing.before(block, callIdx), aliasing.before(block, callIdx),
+                simBefore.locals.size(), simBefore.stack.size());
 
         // === Clause #5: complete call — callee assumed to terminate ===
         String calleeAtom = target.methodFunctor + "(" + join(callArgs) + ")";
@@ -296,9 +333,11 @@ public final class ClpPlRelationBuilder {
         List<String> tailCs = new ArrayList<>(constraintsBefore);
         for (int i = 0; i < tail.size(); i++) {
             int instrIdx = callIdx + 1 + i;
+            addAliasConstraints(aliasing.before(block, instrIdx), simAfter, tailCs);
             apply(tail.get(i), simAfter, tailCs,
                     cyclicity.before(block, instrIdx), cyclicity.after(block, instrIdx),
                     sharing.fieldWriteAffected(block, instrIdx));
+            addAliasConstraints(aliasing.after(block, instrIdx), simAfter, tailCs);
         }
 
         Set<BasicBlock> succs = cfg.successorsOf(block);
@@ -327,9 +366,184 @@ public final class ClpPlRelationBuilder {
 
         // === Clause #6: divergent call — enters callee's first block directly ===
         // Critical soundness addition absent from the legacy system (Def 53 TOPLAS 2010).
+        // TODO: use callEffects with ExtendPL when CLP text emission grows a
+        // callee-summary composition step.  The extracted sets are tested here
+        // so the data contract is stable before the full integration.
         List<String> clause6Body = list1(target.firstBlockFunctor + "(" + join(callArgs) + ")");
         result.add(new ClpPlClause(functor, headArgs,
                                    new ArrayList<>(constraintsBefore), clause6Body));
+    }
+
+    // =========================================================================
+    // Definite-alias constraints and call-effect auxiliary data
+    // =========================================================================
+
+    private static void addAliasConstraints(AliasingState aliases, Sim sim, List<String> cs) {
+        if (aliases == null || aliases.size() == 0) return;
+        int nLocals = sim.locals.size();
+        for (int i = 0; i < aliases.size(); i++) {
+            String leftAbs = aliasNameForIndex(i, nLocals);
+            if (!isLocalOrStack(leftAbs)) continue;
+            String left = mapAliasNameToClp(leftAbs, sim);
+            if (left == null) continue;
+            for (AliasExpression e : aliases.getAliases(i)) {
+                if (!(e instanceof AliasExpression.Var)) continue;
+                String rightAbs = ((AliasExpression.Var) e).getName();
+                if (!isLocalOrStack(rightAbs) || leftAbs.equals(rightAbs)) continue;
+                String right = mapAliasNameToClp(rightAbs, sim);
+                if (right == null || left.equals(right)) continue;
+                addConstraint(cs, equality(left, right));
+            }
+        }
+    }
+
+    private static boolean isLocalOrStack(String name) {
+        return name != null && name.length() > 1
+                && (name.charAt(0) == 'l' || name.charAt(0) == 's');
+    }
+
+    private static String aliasNameForIndex(int index, int nLocals) {
+        return index < nLocals ? "l" + index : "s" + (index - nLocals);
+    }
+
+    private static String mapAliasNameToClp(String name, Sim sim) {
+        if (name == null || name.length() < 2) return null;
+        int idx;
+        try {
+            idx = Integer.parseInt(name.substring(1));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (name.charAt(0) == 'l') {
+            return idx >= 0 && idx < sim.locals.size() ? nonZero(sim.locals.get(idx)) : null;
+        }
+        if (name.charAt(0) == 's') {
+            String[] stackArr = sim.stack.toArray(new String[0]);
+            return idx >= 0 && idx < stackArr.length ? nonZero(stackArr[idx]) : null;
+        }
+        if (name.charAt(0) == 't') {
+            return idx >= 0 && idx < sim.fresh[0] ? "T" + idx : null;
+        }
+        return null;
+    }
+
+    private static String nonZero(String value) {
+        return "0".equals(value) ? null : value;
+    }
+
+    private static String equality(String a, String b) {
+        return a.compareTo(b) <= 0 ? a + " = " + b : b + " = " + a;
+    }
+
+    private static void addConstraint(List<String> cs, String c) {
+        if (!cs.contains(c)) cs.add(c);
+    }
+
+    static CallEffectData callEffectData(Method caller, CallInstruction call,
+                                         Sh sharingAtCall, AliasingState aliasesAtCall,
+                                         int callerLocals, int callerStack) {
+        int p = call.getParameterCount();
+        int x = Math.max(0, callerStack - (p + 1));
+        Set<Integer> modifiedParams = modifiedParams(caller, call, p);
+        Set<Integer> localShares = new LinkedHashSet<Integer>();
+        Set<Integer> stackShares = new LinkedHashSet<Integer>();
+        Map<Integer, Integer> localAliases = new LinkedHashMap<Integer, Integer>();
+        Map<Integer, Integer> stackAliases = new LinkedHashMap<Integer, Integer>();
+
+        for (int k = 0; k <= p; k++) {
+            String param = "s" + (x + k);
+            if (modifiedParams.contains(Integer.valueOf(k))) {
+                for (int i = 0; i < callerLocals; i++) {
+                    if (BytecodeSharingAnalysis.shares(sharingAtCall, "l" + i, param)) {
+                        localShares.add(Integer.valueOf(i));
+                    }
+                }
+                for (int i = 0; i < x; i++) {
+                    if (BytecodeSharingAnalysis.shares(sharingAtCall, "s" + i, param)) {
+                        stackShares.add(Integer.valueOf(i));
+                    }
+                }
+            }
+            for (int i = 0; i < callerLocals; i++) {
+                if (hasDefiniteAlias(aliasesAtCall, callerLocals, "l" + i, param)) {
+                    localAliases.put(Integer.valueOf(i), Integer.valueOf(k));
+                }
+            }
+            for (int i = 0; i < x; i++) {
+                if (hasDefiniteAlias(aliasesAtCall, callerLocals, "s" + i, param)) {
+                    stackAliases.put(Integer.valueOf(i), Integer.valueOf(k));
+                }
+            }
+        }
+
+        return new CallEffectData(modifiedParams, localShares, stackShares,
+                localAliases, stackAliases);
+    }
+
+    private static Set<Integer> modifiedParams(Method caller, CallInstruction call, int p) {
+        Set<Integer> modified = new LinkedHashSet<Integer>();
+        Method callee = null;
+        if (caller.getProgram() != null) {
+            try {
+                callee = caller.getProgram().getMethod(call.getMethodName());
+            } catch (IllegalArgumentException ignored) {}
+        }
+        if (callee == null) {
+            for (int k = 0; k <= p; k++) modified.add(Integer.valueOf(k));
+            return modified;
+        }
+        for (BasicBlock block : callee.getCfg().getBlocks()) {
+            for (BytecodeInstruction instr : block.getInstructions()) {
+                if (instr instanceof StoreInstruction) {
+                    int idx = ((StoreInstruction) instr).getIndex();
+                    if (idx >= 0 && idx <= p) modified.add(Integer.valueOf(idx));
+                }
+            }
+        }
+        return modified;
+    }
+
+    private static boolean hasDefiniteAlias(AliasingState aliases, int nLocals,
+                                            String a, String b) {
+        if (aliases == null) return false;
+        int ia = aliasIndex(a, nLocals, aliases.size());
+        int ib = aliasIndex(b, nLocals, aliases.size());
+        if (ia < 0 || ib < 0) return false;
+        return aliases.getAliases(ia).contains(AliasExpression.var(b))
+                || aliases.getAliases(ib).contains(AliasExpression.var(a));
+    }
+
+    private static int aliasIndex(String name, int nLocals, int size) {
+        if (name == null || name.length() < 2) return -1;
+        try {
+            int idx = Integer.parseInt(name.substring(1));
+            if (name.charAt(0) == 'l') return idx < nLocals ? idx : -1;
+            if (name.charAt(0) == 's') {
+                int pos = nLocals + idx;
+                return pos < size ? pos : -1;
+            }
+        } catch (NumberFormatException ignored) {}
+        return -1;
+    }
+
+    static final class CallEffectData {
+        final Set<Integer> modifiedParams;
+        final Set<Integer> localShares;
+        final Set<Integer> stackShares;
+        final Map<Integer, Integer> localAliases;
+        final Map<Integer, Integer> stackAliases;
+
+        CallEffectData(Set<Integer> modifiedParams,
+                       Set<Integer> localShares,
+                       Set<Integer> stackShares,
+                       Map<Integer, Integer> localAliases,
+                       Map<Integer, Integer> stackAliases) {
+            this.modifiedParams = modifiedParams;
+            this.localShares = localShares;
+            this.stackShares = stackShares;
+            this.localAliases = localAliases;
+            this.stackAliases = stackAliases;
+        }
     }
 
     // =========================================================================

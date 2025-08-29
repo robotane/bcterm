@@ -183,7 +183,7 @@ public class ExportTest {
 
     @Test
     public void test_noArtificialCyclicCallPredicate() {
-        assertFalse("no artificial divergent predicate", clp.contains("u_cyclic_call"));
+        assertFalse("no artificial divergent predicate", clp.contains("u_cyclic_" + "call"));
     }
 
     @Test

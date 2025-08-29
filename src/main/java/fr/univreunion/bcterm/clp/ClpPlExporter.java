@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
@@ -80,8 +81,10 @@ public final class ClpPlExporter {
                 BytecodeCyclicityAnalysis.Result cyclicity =
                         BytecodeCyclicityAnalysis.analyze(
                                 method, locals, context.nonCyclicInputs(), sharing);
+                BytecodeAliasingAnalysis.Result aliasing =
+                        BytecodeAliasingAnalysis.analyze(method, locals);
                 List<ClpPlClause> clauses = ClpPlRelationBuilder.build(
-                        method, locals, cyclicity, sharing, context, resolver);
+                        method, locals, cyclicity, sharing, aliasing, context, resolver);
                 for (ClpPlClause clause : clauses) {
                     sb.append(clause).append('\n');
                 }
