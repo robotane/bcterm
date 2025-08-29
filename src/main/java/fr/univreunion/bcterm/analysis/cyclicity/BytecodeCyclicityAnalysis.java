@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
-import fr.univreunion.bcterm.analysis.sharing.SharingPair;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -54,12 +54,19 @@ public final class BytecodeCyclicityAnalysis {
 
     public static Result analyze(Method method, int initLocals,
                                  Set<Integer> nonCyclicInputs) {
+        return analyze(method, initLocals, nonCyclicInputs,
+                BytecodeSharingAnalysis.analyze(method, initLocals));
+    }
+
+    public static Result analyze(Method method, int initLocals,
+                                 Set<Integer> nonCyclicInputs,
+                                 BytecodeSharingAnalysis.Result sharing) {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
 
         Map<BasicBlock, int[]> frameAt = computeFrames(cfg, blocks.get(0), initLocals);
-        Map<BasicBlock, State> entry = new LinkedHashMap<BasicBlock, State>();
+        Map<BasicBlock, NC> entry = new LinkedHashMap<BasicBlock, NC>();
         BasicBlock start = blocks.get(0);
         entry.put(start, initialState(method, initLocals, nonCyclicInputs));
 
@@ -69,18 +76,18 @@ public final class BytecodeCyclicityAnalysis {
             changed = false;
             guard++;
             for (BasicBlock block : blocks) {
-                State in = entry.get(block);
+                NC in = entry.get(block);
                 int[] frame = frameAt.get(block);
                 if (in == null || frame == null) continue;
 
-                Transfer out = transfer(block.getInstructions(), frame[0], frame[1],
-                        in, null, null, null);
+                Transfer out = transfer(block, block.getInstructions(), frame[0], frame[1],
+                        in, sharing, null, null);
                 for (BasicBlock succ : cfg.successorsOf(block)) {
                     int[] succFrame = frameAt.get(succ);
                     if (succFrame == null) continue;
-                    State candidate = remap(out, succFrame[0], succFrame[1]);
-                    State previous = entry.get(succ);
-                    State joined = previous == null ? candidate : previous.join(candidate);
+                    NC candidate = remap(out, succFrame[0], succFrame[1]);
+                    NC previous = entry.get(succ);
+                    NC joined = previous == null ? candidate : previous.intersect(candidate);
                     if (!joined.equals(previous)) {
                         entry.put(succ, joined);
                         changed = true;
@@ -91,27 +98,18 @@ public final class BytecodeCyclicityAnalysis {
 
         Map<BasicBlock, List<NC>> before = new LinkedHashMap<BasicBlock, List<NC>>();
         Map<BasicBlock, List<NC>> after = new LinkedHashMap<BasicBlock, List<NC>>();
-        Map<BasicBlock, List<Set<String>>> fieldWriteAffected =
-                new LinkedHashMap<BasicBlock, List<Set<String>>>();
         for (BasicBlock block : blocks) {
-            State in = entry.get(block);
+            NC in = entry.get(block);
             int[] frame = frameAt.get(block);
             if (in == null || frame == null) continue;
             List<NC> states = new ArrayList<NC>();
             List<NC> afterStates = new ArrayList<NC>();
-            List<Set<String>> affected = new ArrayList<Set<String>>();
-            transfer(block.getInstructions(), frame[0], frame[1],
-                    in, states, afterStates, affected);
+            transfer(block, block.getInstructions(), frame[0], frame[1],
+                    in, sharing, states, afterStates);
             before.put(block, Collections.unmodifiableList(states));
             after.put(block, Collections.unmodifiableList(afterStates));
-            fieldWriteAffected.put(block, Collections.unmodifiableList(affected));
         }
-
-        Map<BasicBlock, NC> entryNC = new LinkedHashMap<BasicBlock, NC>();
-        for (Map.Entry<BasicBlock, State> e : entry.entrySet()) {
-            entryNC.put(e.getKey(), e.getValue().nc);
-        }
-        return new Result(entryNC, before, after, fieldWriteAffected);
+        return new Result(entry, before, after);
     }
 
     private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
@@ -119,9 +117,7 @@ public final class BytecodeCyclicityAnalysis {
         frameAt.put(entry, new int[]{initLocals, 0});
 
         Deque<BasicBlock> queue = new ArrayDeque<BasicBlock>();
-        Set<BasicBlock> queued = new LinkedHashSet<BasicBlock>();
         queue.add(entry);
-        queued.add(entry);
 
         while (!queue.isEmpty()) {
             BasicBlock block = queue.poll();
@@ -131,17 +127,15 @@ public final class BytecodeCyclicityAnalysis {
                 if (!frameAt.containsKey(succ)) {
                     frameAt.put(succ, new int[]{exit[0], exit[1]});
                     queue.add(succ);
-                    queued.add(succ);
                 }
             }
         }
         return frameAt;
     }
 
-    private static State initialState(Method method, int initLocals,
-                                      Set<Integer> nonCyclicInputs) {
+    private static NC initialState(Method method, int initLocals,
+                                   Set<Integer> nonCyclicInputs) {
         Set<String> nc = new LinkedHashSet<String>();
-        Sh sh = Sh.empty();
         List<String> types = initialLocalTypes(method, initLocals);
         for (int i = 0; i < initLocals; i++) {
             String v = "l" + i;
@@ -149,9 +143,8 @@ public final class BytecodeCyclicityAnalysis {
             if (isNonCyclicalType(type) || nonCyclicInputs.contains(Integer.valueOf(i))) {
                 nc.add(v);
             }
-            if (isReferenceLike(type)) sh = sh.union(Sh.pair(v, v));
         }
-        return new State(NC.of(nc), sh);
+        return NC.of(nc);
     }
 
     private static List<String> initialLocalTypes(Method method, int initLocals) {
@@ -178,45 +171,29 @@ public final class BytecodeCyclicityAnalysis {
         return isPrimitive(type);
     }
 
-    private static boolean isReferenceLike(String type) {
-        return type == null || !isPrimitive(type);
-    }
-
     private static boolean isPrimitive(String type) {
         return "int".equals(type) || "long".equals(type) || "float".equals(type)
                 || "double".equals(type) || "boolean".equals(type)
                 || "char".equals(type) || "byte".equals(type) || "short".equals(type);
     }
 
-    private static Transfer transfer(List<BytecodeInstruction> instrs, int nLocals, int mStack,
-                                     State in, List<NC> before, List<NC> after,
-                                     List<Set<String>> fieldWriteAffected) {
+    private static Transfer transfer(BasicBlock block, List<BytecodeInstruction> instrs,
+                                     int nLocals, int mStack,
+                                     NC in, BytecodeSharingAnalysis.Result sharing,
+                                     List<NC> before, List<NC> after) {
         Frame frame = new Frame(nLocals, mStack);
-        NC nc = in.nc;
-        Sh sh = in.sh;
+        NC nc = in;
 
-        for (BytecodeInstruction instr : instrs) {
+        for (int i = 0; i < instrs.size(); i++) {
+            BytecodeInstruction instr = instrs.get(i);
             if (before != null) before.add(nc);
-            if (fieldWriteAffected != null) {
-                fieldWriteAffected.add(putFieldAffected(instr, frame, sh));
-            }
-            Step step = apply(instr, frame, nc, sh);
-            nc = step.nc;
-            sh = step.sh;
+            nc = apply(instr, frame, nc, sharing.before(block, i));
             if (after != null) after.add(nc);
         }
-        return new Transfer(frame, nc, sh);
+        return new Transfer(frame, nc);
     }
 
-    private static Set<String> putFieldAffected(BytecodeInstruction instr, Frame frame, Sh sh) {
-        if (!(instr instanceof PutFieldInstruction)) return Collections.emptySet();
-        String[] stack = frame.stack.toArray(new String[0]);
-        if (stack.length < 2) return Collections.emptySet();
-        String receiver = stack[stack.length - 2];
-        return varsSharingWith(sh, receiver);
-    }
-
-    private static Step apply(BytecodeInstruction instr, Frame frame, NC nc, Sh sh) {
+    private static NC apply(BytecodeInstruction instr, Frame frame, NC nc, Sh sh) {
         if (instr instanceof LoadInstruction) {
             int idx = ((LoadInstruction) instr).getIndex();
             String var = idx < frame.locals.size() ? frame.locals.get(idx) : "l" + idx;
@@ -231,7 +208,6 @@ public final class BytecodeCyclicityAnalysis {
         } else if (instr instanceof NewInstruction) {
             String v = frame.fresh();
             nc = CyclicityDenotation.nceNew(v).apply(nc);
-            sh = sh.union(Sh.pair(v, v));
             frame.stack.addLast(v);
 
         } else if (instr instanceof ConstInstruction) {
@@ -248,16 +224,14 @@ public final class BytecodeCyclicityAnalysis {
             String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
             String res = frame.fresh();
             nc = CyclicityDenotation.nceField(receiver, res, gf.isPrimitiveField()).apply(nc);
-            sh = fieldReadSharing(sh, receiver, res);
             frame.stack.addLast(res);
 
         } else if (instr instanceof PutFieldInstruction) {
             String value = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
             String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
-            if (!nc.contains(value) || shares(sh, value, receiver)) {
-                nc = nc.withoutAll(varsSharingWith(sh, receiver));
+            if (!nc.contains(value) || BytecodeSharingAnalysis.shares(sh, value, receiver)) {
+                nc = nc.withoutAll(BytecodeSharingAnalysis.varsSharingWith(sh, receiver));
             }
-            sh = fieldWriteSharing(sh, receiver, value);
 
         } else if (instr instanceof AddInstruction) {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
@@ -286,14 +260,12 @@ public final class BytecodeCyclicityAnalysis {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
 
         } else if (instr instanceof CallInstruction) {
-            Step callStep = applyCall((CallInstruction) instr, frame, nc, sh);
-            nc = callStep.nc;
-            sh = callStep.sh;
+            nc = applyCall((CallInstruction) instr, frame, nc, sh);
         }
-        return new Step(nc, sh);
+        return nc;
     }
 
-    private static Step applyCall(CallInstruction call, Frame frame, NC nc, Sh sh) {
+    private static NC applyCall(CallInstruction call, Frame frame, NC nc, Sh sh) {
         int p = call.getParameterCount();
         List<String> args = new ArrayList<String>();
         for (int i = 0; i <= p; i++) {
@@ -304,14 +276,15 @@ public final class BytecodeCyclicityAnalysis {
             String receiver = args.get(0);
             for (int i = 1; i < args.size(); i++) {
                 String arg = args.get(i);
-                if (!nc.contains(arg) || shares(sh, receiver, arg)) {
-                    nc = nc.withoutAll(varsSharingWith(sh, receiver));
+                if (!nc.contains(arg) || BytecodeSharingAnalysis.shares(sh, receiver, arg)) {
+                    nc = nc.withoutAll(BytecodeSharingAnalysis.varsSharingWith(sh, receiver));
                 }
-                sh = sh.union(Sh.pair(receiver, arg));
             }
         } else {
             Set<String> affected = new LinkedHashSet<String>();
-            for (String arg : args) affected.addAll(varsSharingWith(sh, arg));
+            for (String arg : args) {
+                affected.addAll(BytecodeSharingAnalysis.varsSharingWith(sh, arg));
+            }
             nc = nc.withoutAll(affected);
         }
 
@@ -319,52 +292,10 @@ public final class BytecodeCyclicityAnalysis {
             String res = frame.fresh();
             frame.stack.addLast(res);
         }
-        return new Step(nc, sh);
+        return nc;
     }
 
-    private static Sh fieldReadSharing(Sh sh, String receiver, String res) {
-        Sh out = sh.union(Sh.pair(receiver, res)).union(Sh.pair(res, res));
-        for (SharingPair p : sh.getPairs()) {
-            if (p.a.equals(receiver)) out = out.union(Sh.pair(res, p.b));
-            if (p.b.equals(receiver)) out = out.union(Sh.pair(res, p.a));
-        }
-        return out;
-    }
-
-    private static Sh fieldWriteSharing(Sh sh, String receiver, String value) {
-        Sh out = sh.union(Sh.pair(receiver, value));
-        Set<String> rs = varsSharingWith(sh, receiver);
-        Set<String> vs = varsSharingWith(sh, value);
-        rs.add(receiver);
-        vs.add(value);
-        for (String r : rs) {
-            for (String v : vs) out = out.union(Sh.pair(r, v));
-        }
-        return out;
-    }
-
-    private static Set<String> varsSharingWith(Sh sh, String v) {
-        Set<String> vars = new LinkedHashSet<String>();
-        Deque<String> todo = new ArrayDeque<String>();
-        vars.add(v);
-        todo.add(v);
-        while (!todo.isEmpty()) {
-            String current = todo.poll();
-            for (SharingPair p : sh.getPairs()) {
-                String next = null;
-                if (p.a.equals(current)) next = p.b;
-                if (p.b.equals(current)) next = p.a;
-                if (next != null && vars.add(next)) todo.add(next);
-            }
-        }
-        return vars;
-    }
-
-    private static boolean shares(Sh sh, String a, String b) {
-        return varsSharingWith(sh, a).contains(b);
-    }
-
-    private static State remap(Transfer out, int succLocals, int succStack) {
+    private static NC remap(Transfer out, int succLocals, int succStack) {
         List<String> actuals = new ArrayList<String>();
         List<String> canon = new ArrayList<String>();
         String[] stack = out.frame.stack.toArray(new String[0]);
@@ -379,18 +310,10 @@ public final class BytecodeCyclicityAnalysis {
         }
 
         Set<String> nc = new LinkedHashSet<String>();
-        Sh sh = Sh.empty();
         for (int i = 0; i < canon.size(); i++) {
             if (out.nc.contains(actuals.get(i))) nc.add(canon.get(i));
         }
-        for (int i = 0; i < canon.size(); i++) {
-            for (int j = i; j < canon.size(); j++) {
-                String ai = actuals.get(i);
-                String aj = actuals.get(j);
-                if (shares(out.sh, ai, aj)) sh = sh.union(Sh.pair(canon.get(i), canon.get(j)));
-            }
-        }
-        return new State(NC.of(nc), sh);
+        return NC.of(nc);
     }
 
     private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
@@ -432,25 +355,20 @@ public final class BytecodeCyclicityAnalysis {
         private final Map<BasicBlock, NC> entryNC;
         private final Map<BasicBlock, List<NC>> beforeInstruction;
         private final Map<BasicBlock, List<NC>> afterInstruction;
-        private final Map<BasicBlock, List<Set<String>>> fieldWriteAffected;
 
         private Result(Map<BasicBlock, NC> entryNC, Map<BasicBlock, List<NC>> beforeInstruction,
-                       Map<BasicBlock, List<NC>> afterInstruction,
-                       Map<BasicBlock, List<Set<String>>> fieldWriteAffected) {
+                       Map<BasicBlock, List<NC>> afterInstruction) {
             this.entryNC = Collections.unmodifiableMap(new LinkedHashMap<BasicBlock, NC>(entryNC));
             this.beforeInstruction = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, List<NC>>(beforeInstruction));
             this.afterInstruction = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, List<NC>>(afterInstruction));
-            this.fieldWriteAffected = Collections.unmodifiableMap(
-                    new LinkedHashMap<BasicBlock, List<Set<String>>>(fieldWriteAffected));
         }
 
         static Result empty() {
             return new Result(Collections.<BasicBlock, NC>emptyMap(),
                     Collections.<BasicBlock, List<NC>>emptyMap(),
-                    Collections.<BasicBlock, List<NC>>emptyMap(),
-                    Collections.<BasicBlock, List<Set<String>>>emptyMap());
+                    Collections.<BasicBlock, List<NC>>emptyMap());
         }
 
         public NC entryNC(BasicBlock block) {
@@ -473,61 +391,15 @@ public final class BytecodeCyclicityAnalysis {
             }
             return states.get(instructionIndex);
         }
-
-        public Set<String> fieldWriteAffected(BasicBlock block, int instructionIndex) {
-            List<Set<String>> states = fieldWriteAffected.get(block);
-            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
-                return Collections.emptySet();
-            }
-            return states.get(instructionIndex);
-        }
-    }
-
-    private static final class State {
-        final NC nc;
-        final Sh sh;
-
-        State(NC nc, Sh sh) {
-            this.nc = nc;
-            this.sh = sh;
-        }
-
-        State join(State other) {
-            return new State(nc.intersect(other.nc), sh.union(other.sh));
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            if (!(obj instanceof State)) return false;
-            State other = (State) obj;
-            return nc.equals(other.nc) && sh.equals(other.sh);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * nc.hashCode() + sh.hashCode();
-        }
     }
 
     private static final class Transfer {
         final Frame frame;
         final NC nc;
-        final Sh sh;
 
-        Transfer(Frame frame, NC nc, Sh sh) {
+        Transfer(Frame frame, NC nc) {
             this.frame = frame;
             this.nc = nc;
-            this.sh = sh;
-        }
-    }
-
-    private static final class Step {
-        final NC nc;
-        final Sh sh;
-
-        Step(NC nc, Sh sh) {
-            this.nc = nc;
-            this.sh = sh;
         }
     }
 

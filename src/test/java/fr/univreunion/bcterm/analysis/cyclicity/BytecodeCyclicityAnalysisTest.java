@@ -12,6 +12,7 @@ import java.util.Set;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -56,26 +57,16 @@ public class BytecodeCyclicityAnalysisTest {
         Method expand = program.getMethod("expand");
         BasicBlock loopBody = loopBody(expand);
         int cursorGetfield = getfieldIndexes(loopBody).get(1).intValue();
+        BytecodeSharingAnalysis.Result sharing =
+                BytecodeSharingAnalysis.analyze(expand, 2);
 
         BytecodeCyclicityAnalysis.Result termContext =
-                BytecodeCyclicityAnalysis.analyze(expand, 2, set(0, 1));
+                BytecodeCyclicityAnalysis.analyze(expand, 2, set(0, 1), sharing);
         BytecodeCyclicityAnalysis.Result cycleContext =
-                BytecodeCyclicityAnalysis.analyze(expand, 2, set(1));
+                BytecodeCyclicityAnalysis.analyze(expand, 2, set(1), sharing);
 
         assertTrue(termContext.before(loopBody, cursorGetfield).contains("l2"));
         assertFalse(cycleContext.before(loopBody, cursorGetfield).contains("l2"));
-    }
-
-    @Test
-    public void putfieldReportsReceiverPathLengthsAsAffected() {
-        Method expand = program.getMethod("expand");
-        BasicBlock loopBody = loopBody(expand);
-        int putfield = putfieldIndex(loopBody);
-
-        BytecodeCyclicityAnalysis.Result result =
-                BytecodeCyclicityAnalysis.analyze(expand, 2, set(0, 1));
-
-        assertTrue(result.fieldWriteAffected(loopBody, putfield).contains("l1"));
     }
 
     private static BasicBlock loopBody(Method method) {

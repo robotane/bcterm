@@ -11,6 +11,7 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -73,12 +74,23 @@ public final class ClpPlRelationBuilder {
      * @return ordered list of clauses (method-entry predicate + block predicates)
      */
     public static List<ClpPlClause> build(Method method, int initLocals) {
-        return build(method, initLocals, BytecodeCyclicityAnalysis.analyze(method, initLocals));
+        BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(method, initLocals);
+        return build(method, initLocals,
+                BytecodeCyclicityAnalysis.analyze(
+                        method, initLocals, java.util.Collections.<Integer>emptySet(), sharing),
+                sharing);
     }
 
     public static List<ClpPlClause> build(Method method, int initLocals,
                                           BytecodeCyclicityAnalysis.Result cyclicity) {
-        return build(method, initLocals, cyclicity, ClpPlContext.DEFAULT,
+        return build(method, initLocals, cyclicity,
+                BytecodeSharingAnalysis.analyze(method, initLocals));
+    }
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+                                          BytecodeCyclicityAnalysis.Result cyclicity,
+                                          BytecodeSharingAnalysis.Result sharing) {
+        return build(method, initLocals, cyclicity, sharing, ClpPlContext.DEFAULT,
                 new CallTargetResolver() {
                     @Override
                     public CallTarget resolve(Method caller, CallInstruction call,
@@ -92,6 +104,7 @@ public final class ClpPlRelationBuilder {
 
     public static List<ClpPlClause> build(Method method, int initLocals,
                                           BytecodeCyclicityAnalysis.Result cyclicity,
+                                          BytecodeSharingAnalysis.Result sharing,
                                           ClpPlContext context,
                                           CallTargetResolver callResolver) {
         List<ClpPlClause> result = new ArrayList<>();
@@ -135,7 +148,8 @@ public final class ClpPlRelationBuilder {
             int[] frame = frameAt.get(block);
             if (frame == null) continue;
             buildBlockClauses(result, method, mName, block, cfg,
-                              frame[0], frame[1], frameAt, cyclicity, context, callResolver);
+                              frame[0], frame[1], frameAt, cyclicity, sharing,
+                              context, callResolver);
         }
 
         return result;
@@ -152,6 +166,7 @@ public final class ClpPlRelationBuilder {
             int nLocals, int mStack,
             Map<BasicBlock, int[]> frameAt,
             BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
             ClpPlContext context,
             CallTargetResolver callResolver) {
 
@@ -181,19 +196,19 @@ public final class ClpPlRelationBuilder {
             for (int i = 0; i < callIdx; i++) {
                 apply(instrs.get(i), sim, constraints,
                         cyclicity.before(block, i), cyclicity.after(block, i),
-                        cyclicity.fieldWriteAffected(block, i));
+                        sharing.fieldWriteAffected(block, i));
             }
             CallInstruction call = (CallInstruction) instrs.get(callIdx);
             List<BytecodeInstruction> tail = instrs.subList(callIdx + 1, instrs.size());
 
             emitCallClauses(result, method, mName, block, cfg, functor, headArgs,
-                            constraints, sim, call, tail, callIdx, frameAt, cyclicity,
+                            constraints, sim, call, tail, callIdx, frameAt, cyclicity, sharing,
                             context, callResolver);
         } else {
             for (int i = 0; i < instrs.size(); i++) {
                 apply(instrs.get(i), sim, constraints,
                         cyclicity.before(block, i), cyclicity.after(block, i),
-                        cyclicity.fieldWriteAffected(block, i));
+                        sharing.fieldWriteAffected(block, i));
             }
             emitSuccessorClauses(result, functor, headArgs, constraints,
                                  sim, mName, cfg, block, frameAt, context);
@@ -243,6 +258,7 @@ public final class ClpPlRelationBuilder {
             int callIdx,
             Map<BasicBlock, int[]> frameAt,
             BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
             ClpPlContext context,
             CallTargetResolver callResolver) {
 
@@ -282,7 +298,7 @@ public final class ClpPlRelationBuilder {
             int instrIdx = callIdx + 1 + i;
             apply(tail.get(i), simAfter, tailCs,
                     cyclicity.before(block, instrIdx), cyclicity.after(block, instrIdx),
-                    cyclicity.fieldWriteAffected(block, instrIdx));
+                    sharing.fieldWriteAffected(block, instrIdx));
         }
 
         Set<BasicBlock> succs = cfg.successorsOf(block);

@@ -12,6 +12,7 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -74,11 +75,13 @@ public final class ClpPlExporter {
                 }
                 sb.append('\n');
 
+                BytecodeSharingAnalysis.Result sharing =
+                        BytecodeSharingAnalysis.analyze(method, locals);
                 BytecodeCyclicityAnalysis.Result cyclicity =
                         BytecodeCyclicityAnalysis.analyze(
-                                method, locals, context.nonCyclicInputs());
+                                method, locals, context.nonCyclicInputs(), sharing);
                 List<ClpPlClause> clauses = ClpPlRelationBuilder.build(
-                        method, locals, cyclicity, context, resolver);
+                        method, locals, cyclicity, sharing, context, resolver);
                 for (ClpPlClause clause : clauses) {
                     sb.append(clause).append('\n');
                 }
@@ -157,8 +160,11 @@ public final class ClpPlExporter {
             Program program, Map<Method, Integer> initLocals,
             Method method, int locals, ClpPlContext context) {
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
+        BytecodeSharingAnalysis.Result sharing =
+                BytecodeSharingAnalysis.analyze(method, locals);
         BytecodeCyclicityAnalysis.Result cyclicity =
-                BytecodeCyclicityAnalysis.analyze(method, locals, context.nonCyclicInputs());
+                BytecodeCyclicityAnalysis.analyze(
+                        method, locals, context.nonCyclicInputs(), sharing);
         Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
 
         for (BasicBlock block : method.getCfg().getBlocks()) {

@@ -1,0 +1,451 @@
+package fr.univreunion.bcterm.analysis.sharing;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.program.Method;
+
+/**
+ * Intraprocedural bytecode pair-sharing analysis.
+ *
+ * <p>The analysis computes the {@link Sh} state before and after each bytecode
+ * instruction over paper-style abstract names: {@code l<i>} for locals,
+ * {@code s<i>} for stack entries, and {@code t<i>} for temporaries introduced
+ * during abstract execution. CFG joins are set union in {@link Sh}.
+ */
+public final class BytecodeSharingAnalysis {
+
+    private BytecodeSharingAnalysis() {}
+
+    public static Result analyze(Method method, int initLocals) {
+        CFG cfg = method.getCfg();
+        List<BasicBlock> blocks = cfg.getBlocks();
+        if (blocks.isEmpty()) return Result.empty();
+
+        Map<BasicBlock, int[]> frameAt = computeFrames(cfg, blocks.get(0), initLocals);
+        Map<BasicBlock, Sh> entry = new LinkedHashMap<BasicBlock, Sh>();
+        BasicBlock start = blocks.get(0);
+        entry.put(start, initialSharing(method, initLocals));
+
+        boolean changed;
+        int guard = 0;
+        do {
+            changed = false;
+            guard++;
+            for (BasicBlock block : blocks) {
+                Sh in = entry.get(block);
+                int[] frame = frameAt.get(block);
+                if (in == null || frame == null) continue;
+
+                Transfer out = transfer(block.getInstructions(), frame[0], frame[1],
+                        in, null, null, null);
+                for (BasicBlock succ : cfg.successorsOf(block)) {
+                    int[] succFrame = frameAt.get(succ);
+                    if (succFrame == null) continue;
+                    Sh candidate = remap(out, succFrame[0], succFrame[1]);
+                    Sh previous = entry.get(succ);
+                    Sh joined = previous == null ? candidate : previous.union(candidate);
+                    if (!joined.equals(previous)) {
+                        entry.put(succ, joined);
+                        changed = true;
+                    }
+                }
+            }
+        } while (changed && guard < 32);
+
+        Map<BasicBlock, List<Sh>> before = new LinkedHashMap<BasicBlock, List<Sh>>();
+        Map<BasicBlock, List<Sh>> after = new LinkedHashMap<BasicBlock, List<Sh>>();
+        Map<BasicBlock, List<Set<String>>> fieldWriteAffected =
+                new LinkedHashMap<BasicBlock, List<Set<String>>>();
+        for (BasicBlock block : blocks) {
+            Sh in = entry.get(block);
+            int[] frame = frameAt.get(block);
+            if (in == null || frame == null) continue;
+            List<Sh> states = new ArrayList<Sh>();
+            List<Sh> afterStates = new ArrayList<Sh>();
+            List<Set<String>> affected = new ArrayList<Set<String>>();
+            transfer(block.getInstructions(), frame[0], frame[1],
+                    in, states, afterStates, affected);
+            before.put(block, Collections.unmodifiableList(states));
+            after.put(block, Collections.unmodifiableList(afterStates));
+            fieldWriteAffected.put(block, Collections.unmodifiableList(affected));
+        }
+
+        return new Result(entry, before, after, fieldWriteAffected);
+    }
+
+    private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
+        Map<BasicBlock, int[]> frameAt = new LinkedHashMap<BasicBlock, int[]>();
+        frameAt.put(entry, new int[]{initLocals, 0});
+
+        Deque<BasicBlock> queue = new ArrayDeque<BasicBlock>();
+        queue.add(entry);
+
+        while (!queue.isEmpty()) {
+            BasicBlock block = queue.poll();
+            int[] frame = frameAt.get(block);
+            int[] exit = simulateCounts(block.getInstructions(), frame[0], frame[1]);
+            for (BasicBlock succ : cfg.successorsOf(block)) {
+                if (!frameAt.containsKey(succ)) {
+                    frameAt.put(succ, new int[]{exit[0], exit[1]});
+                    queue.add(succ);
+                }
+            }
+        }
+        return frameAt;
+    }
+
+    private static Sh initialSharing(Method method, int initLocals) {
+        Sh sh = Sh.empty();
+        List<String> types = initialLocalTypes(method, initLocals);
+        for (int i = 0; i < initLocals; i++) {
+            String type = i < types.size() ? types.get(i) : null;
+            if (isReferenceLike(type)) {
+                String v = "l" + i;
+                sh = sh.union(Sh.pair(v, v));
+            }
+        }
+        return sh;
+    }
+
+    private static List<String> initialLocalTypes(Method method, int initLocals) {
+        List<String> types = new ArrayList<String>();
+        boolean isStatic = method.getName().startsWith("main");
+        if (!isStatic) types.add(null);
+
+        String sig = method.getSignature();
+        int open = sig == null ? -1 : sig.indexOf('(');
+        int close = sig == null ? -1 : sig.indexOf(')');
+        if (open >= 0 && close > open + 1) {
+            String params = sig.substring(open + 1, close).trim();
+            if (!params.isEmpty()) {
+                for (String p : params.split(",")) types.add(p.trim());
+            }
+        }
+        while (types.size() < initLocals) types.add(null);
+        return types;
+    }
+
+    private static boolean isReferenceLike(String type) {
+        return type == null || !isPrimitive(type);
+    }
+
+    private static boolean isPrimitive(String type) {
+        return "int".equals(type) || "long".equals(type) || "float".equals(type)
+                || "double".equals(type) || "boolean".equals(type)
+                || "char".equals(type) || "byte".equals(type) || "short".equals(type);
+    }
+
+    private static Transfer transfer(List<BytecodeInstruction> instrs, int nLocals, int mStack,
+                                     Sh in, List<Sh> before, List<Sh> after,
+                                     List<Set<String>> fieldWriteAffected) {
+        Frame frame = new Frame(nLocals, mStack);
+        Sh sh = in;
+
+        for (BytecodeInstruction instr : instrs) {
+            if (before != null) before.add(sh);
+            if (fieldWriteAffected != null) {
+                fieldWriteAffected.add(putFieldAffected(instr, frame, sh));
+            }
+            sh = apply(instr, frame, sh);
+            if (after != null) after.add(sh);
+        }
+        return new Transfer(frame, sh);
+    }
+
+    private static Set<String> putFieldAffected(BytecodeInstruction instr, Frame frame, Sh sh) {
+        if (!(instr instanceof PutFieldInstruction)) return Collections.emptySet();
+        String[] stack = frame.stack.toArray(new String[0]);
+        if (stack.length < 2) return Collections.emptySet();
+        String receiver = stack[stack.length - 2];
+        return varsSharingWith(sh, receiver);
+    }
+
+    private static Sh apply(BytecodeInstruction instr, Frame frame, Sh sh) {
+        if (instr instanceof LoadInstruction) {
+            int idx = ((LoadInstruction) instr).getIndex();
+            String var = idx < frame.locals.size() ? frame.locals.get(idx) : "l" + idx;
+            frame.stack.addLast(var);
+
+        } else if (instr instanceof StoreInstruction) {
+            int idx = ((StoreInstruction) instr).getIndex();
+            String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            while (frame.locals.size() <= idx) frame.locals.add("l" + frame.locals.size());
+            frame.locals.set(idx, top);
+
+        } else if (instr instanceof NewInstruction) {
+            String v = frame.fresh();
+            sh = sh.union(Sh.pair(v, v));
+            frame.stack.addLast(v);
+
+        } else if (instr instanceof ConstInstruction) {
+            frame.stack.addLast(frame.fresh());
+
+        } else if (instr instanceof DupInstruction) {
+            String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
+            frame.stack.addLast(top);
+
+        } else if (instr instanceof GetFieldInstruction) {
+            String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            String res = frame.fresh();
+            sh = fieldReadSharing(sh, receiver, res);
+            frame.stack.addLast(res);
+
+        } else if (instr instanceof PutFieldInstruction) {
+            String value = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            sh = fieldWriteSharing(sh, receiver, value);
+
+        } else if (instr instanceof AddInstruction) {
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+            frame.stack.addLast(frame.fresh());
+
+        } else if (instr instanceof IncInstruction) {
+            int idx = ((IncInstruction) instr).getIndex();
+            if (idx < frame.locals.size()) frame.locals.set(idx, frame.fresh());
+
+        } else if (instr instanceof IfEqOfTypeInstruction) {
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+
+        } else if (instr instanceof IfNeOfTypeInstruction) {
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+
+        } else if (instr instanceof IfCmpInstruction) {
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+
+        } else if (instr instanceof CallInstruction) {
+            sh = applyCall((CallInstruction) instr, frame, sh);
+        }
+        return sh;
+    }
+
+    private static Sh applyCall(CallInstruction call, Frame frame, Sh sh) {
+        int p = call.getParameterCount();
+        List<String> args = new ArrayList<String>();
+        for (int i = 0; i <= p; i++) {
+            if (!frame.stack.isEmpty()) args.add(0, frame.stack.pollLast());
+        }
+
+        if ("<init>".equals(call.getMethodName()) && !args.isEmpty()) {
+            String receiver = args.get(0);
+            for (int i = 1; i < args.size(); i++) {
+                sh = sh.union(Sh.pair(receiver, args.get(i)));
+            }
+        }
+
+        if (!"void".equals(call.getReturnType())) {
+            String res = frame.fresh();
+            frame.stack.addLast(res);
+        }
+        return sh;
+    }
+
+    private static Sh fieldReadSharing(Sh sh, String receiver, String res) {
+        Sh out = sh.union(Sh.pair(receiver, res)).union(Sh.pair(res, res));
+        for (SharingPair p : sh.getPairs()) {
+            if (p.a.equals(receiver)) out = out.union(Sh.pair(res, p.b));
+            if (p.b.equals(receiver)) out = out.union(Sh.pair(res, p.a));
+        }
+        return out;
+    }
+
+    private static Sh fieldWriteSharing(Sh sh, String receiver, String value) {
+        Sh out = sh.union(Sh.pair(receiver, value));
+        Set<String> rs = varsSharingWith(sh, receiver);
+        Set<String> vs = varsSharingWith(sh, value);
+        rs.add(receiver);
+        vs.add(value);
+        for (String r : rs) {
+            for (String v : vs) out = out.union(Sh.pair(r, v));
+        }
+        return out;
+    }
+
+    public static Set<String> varsSharingWith(Sh sh, String v) {
+        Set<String> vars = new LinkedHashSet<String>();
+        Deque<String> todo = new ArrayDeque<String>();
+        vars.add(v);
+        todo.add(v);
+        while (!todo.isEmpty()) {
+            String current = todo.poll();
+            for (SharingPair p : sh.getPairs()) {
+                String next = null;
+                if (p.a.equals(current)) next = p.b;
+                if (p.b.equals(current)) next = p.a;
+                if (next != null && vars.add(next)) todo.add(next);
+            }
+        }
+        return vars;
+    }
+
+    public static boolean shares(Sh sh, String a, String b) {
+        return varsSharingWith(sh, a).contains(b);
+    }
+
+    private static Sh remap(Transfer out, int succLocals, int succStack) {
+        List<String> actuals = new ArrayList<String>();
+        List<String> canon = new ArrayList<String>();
+        String[] stack = out.frame.stack.toArray(new String[0]);
+
+        for (int i = 0; i < succLocals; i++) {
+            actuals.add(i < out.frame.locals.size() ? out.frame.locals.get(i) : "0");
+            canon.add("l" + i);
+        }
+        for (int i = 0; i < succStack; i++) {
+            actuals.add(i < stack.length ? stack[i] : "0");
+            canon.add("s" + i);
+        }
+
+        Sh sh = Sh.empty();
+        for (int i = 0; i < canon.size(); i++) {
+            for (int j = i; j < canon.size(); j++) {
+                String ai = actuals.get(i);
+                String aj = actuals.get(j);
+                if (shares(out.sh, ai, aj)) sh = sh.union(Sh.pair(canon.get(i), canon.get(j)));
+            }
+        }
+        return sh;
+    }
+
+    private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
+        for (BytecodeInstruction instr : instrs) {
+            if (instr instanceof LoadInstruction) {
+                int idx = ((LoadInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+                mStack++;
+            } else if (instr instanceof StoreInstruction) {
+                int idx = ((StoreInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof NewInstruction
+                    || instr instanceof ConstInstruction
+                    || instr instanceof DupInstruction) {
+                mStack++;
+            } else if (instr instanceof PutFieldInstruction) {
+                mStack = Math.max(0, mStack - 2);
+            } else if (instr instanceof AddInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof IncInstruction) {
+                int idx = ((IncInstruction) instr).getIndex();
+                nLocals = Math.max(nLocals, idx + 1);
+            } else if (instr instanceof IfEqOfTypeInstruction
+                    || instr instanceof IfNeOfTypeInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof IfCmpInstruction) {
+                mStack = Math.max(0, mStack - 2);
+            } else if (instr instanceof CallInstruction) {
+                CallInstruction call = (CallInstruction) instr;
+                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                if (!"void".equals(call.getReturnType())) mStack++;
+            }
+        }
+        return new int[]{nLocals, mStack};
+    }
+
+    public static final class Result {
+        private final Map<BasicBlock, Sh> entrySharing;
+        private final Map<BasicBlock, List<Sh>> beforeInstruction;
+        private final Map<BasicBlock, List<Sh>> afterInstruction;
+        private final Map<BasicBlock, List<Set<String>>> fieldWriteAffected;
+
+        private Result(Map<BasicBlock, Sh> entrySharing,
+                       Map<BasicBlock, List<Sh>> beforeInstruction,
+                       Map<BasicBlock, List<Sh>> afterInstruction,
+                       Map<BasicBlock, List<Set<String>>> fieldWriteAffected) {
+            this.entrySharing = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, Sh>(entrySharing));
+            this.beforeInstruction = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, List<Sh>>(beforeInstruction));
+            this.afterInstruction = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, List<Sh>>(afterInstruction));
+            this.fieldWriteAffected = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, List<Set<String>>>(fieldWriteAffected));
+        }
+
+        static Result empty() {
+            return new Result(Collections.<BasicBlock, Sh>emptyMap(),
+                    Collections.<BasicBlock, List<Sh>>emptyMap(),
+                    Collections.<BasicBlock, List<Sh>>emptyMap(),
+                    Collections.<BasicBlock, List<Set<String>>>emptyMap());
+        }
+
+        public Sh entrySharing(BasicBlock block) {
+            Sh sh = entrySharing.get(block);
+            return sh == null ? Sh.empty() : sh;
+        }
+
+        public Sh before(BasicBlock block, int instructionIndex) {
+            List<Sh> states = beforeInstruction.get(block);
+            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
+                return entrySharing(block);
+            }
+            return states.get(instructionIndex);
+        }
+
+        public Sh after(BasicBlock block, int instructionIndex) {
+            List<Sh> states = afterInstruction.get(block);
+            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
+                return before(block, instructionIndex);
+            }
+            return states.get(instructionIndex);
+        }
+
+        public Set<String> fieldWriteAffected(BasicBlock block, int instructionIndex) {
+            List<Set<String>> states = fieldWriteAffected.get(block);
+            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
+                return Collections.emptySet();
+            }
+            return states.get(instructionIndex);
+        }
+    }
+
+    private static final class Transfer {
+        final Frame frame;
+        final Sh sh;
+
+        Transfer(Frame frame, Sh sh) {
+            this.frame = frame;
+            this.sh = sh;
+        }
+    }
+
+    private static final class Frame {
+        final List<String> locals = new ArrayList<String>();
+        final Deque<String> stack = new ArrayDeque<String>();
+        int fresh;
+
+        Frame(int nLocals, int mStack) {
+            for (int i = 0; i < nLocals; i++) locals.add("l" + i);
+            for (int i = 0; i < mStack; i++) stack.addLast("s" + i);
+        }
+
+        String fresh() {
+            return "t" + fresh++;
+        }
+    }
+}
