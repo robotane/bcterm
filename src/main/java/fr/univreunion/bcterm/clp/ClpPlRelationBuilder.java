@@ -591,9 +591,10 @@ public final class ClpPlRelationBuilder {
             stack.addLast(fieldVar);
 
         } else if (instr instanceof PutFieldInstruction) {
-            if (!stack.isEmpty()) stack.pollLast();
-            if (!stack.isEmpty()) stack.pollLast();
-            forgetPathLengthUpdates(sim, cs, fieldWriteAffected);
+            String value = stack.isEmpty() ? null : stack.pollLast();
+            String receiver = stack.isEmpty() ? null : stack.pollLast();
+            forgetPathLengthUpdatesAfterPutfield(sim, cs, fieldWriteAffected,
+                    receiver, value, ncAfter);
             forgetCyclicUpdates(sim, cs, ncBefore, ncAfter);
 
         } else if (instr instanceof AddInstruction) {
@@ -653,6 +654,33 @@ public final class ClpPlRelationBuilder {
         sim.stack.addAll(rebuilt);
     }
 
+    private static void forgetPathLengthUpdatesAfterPutfield(
+            Sim sim, List<String> cs, Set<String> affected,
+            String receiver, String value, NC ncAfter) {
+        if (affected == null || affected.isEmpty()) return;
+
+        Map<String, String> replacements = new HashMap<>();
+        for (int i = 0; i < sim.locals.size(); i++) {
+            String v = sim.locals.get(i);
+            String ncName = toCyclicityName(v);
+            if (affected.contains(ncName)) {
+                sim.locals.set(i, replacementForPutfield(
+                        ncName, v, receiver, value, ncAfter, replacements, sim, cs));
+            }
+        }
+
+        Deque<String> rebuilt = new ArrayDeque<>();
+        for (String v : sim.stack) {
+            String ncName = toCyclicityName(v);
+            rebuilt.addLast(affected.contains(ncName)
+                    ? replacementForPutfield(
+                            ncName, v, receiver, value, ncAfter, replacements, sim, cs)
+                    : v);
+        }
+        sim.stack.clear();
+        sim.stack.addAll(rebuilt);
+    }
+
     private static void forgetCyclicUpdates(Sim sim, List<String> cs, NC before, NC after) {
         if (before == null || after == null) return;
         Set<String> lost = new java.util.LinkedHashSet<>(before.getVars());
@@ -686,6 +714,17 @@ public final class ClpPlRelationBuilder {
         String fresh = "T" + (sim.fresh[0]++);
         replacements.put(ncName, fresh);
         cs.add(fresh + " >= 0");
+        return fresh;
+    }
+
+    private static String replacementForPutfield(
+            String ncName, String oldVar, String receiver, String value, NC ncAfter,
+            Map<String, String> replacements, Sim sim, List<String> cs) {
+        String fresh = replacementFor(ncName, replacements, sim, cs);
+        if (ncAfter == null || !ncAfter.contains(ncName)) return fresh;
+        if (oldVar == null || receiver == null || value == null) return fresh;
+        if ("0".equals(oldVar) || "0".equals(receiver) || "0".equals(value)) return fresh;
+        addConstraint(cs, oldVar + " + " + value + " + 1 >= " + fresh);
         return fresh;
     }
 

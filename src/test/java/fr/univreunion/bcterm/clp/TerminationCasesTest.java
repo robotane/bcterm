@@ -65,9 +65,9 @@ public class TerminationCasesTest {
     }
 
     @Test
-    public void auxiliaryFieldAcyclicCaseDocumentsCurrentPrecisionGap() {
+    public void auxiliaryFieldAcyclicCaseTerminates() {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
-        assertEquals(TerminationResult.UNKNOWN,
+        assertEquals(TerminationResult.TERMINATES,
                 new BinTermProver().prove(plFile, "m_main_term_chase_aux_acyclic"));
     }
 }
