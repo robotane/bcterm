@@ -203,6 +203,12 @@ public final class PLPolyhedron {
     // Dimension accessors
     // =========================================================================
 
+    /** Returns the linear constraints of this polyhedron (for CLP(PL) export). */
+    public Lincons1[] toLincons() {
+        try { return abs.toLincons(MGR); }
+        catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
     public int getLi() { return li; }
     public int getSi() { return si; }
     public int getLo() { return lo; }
