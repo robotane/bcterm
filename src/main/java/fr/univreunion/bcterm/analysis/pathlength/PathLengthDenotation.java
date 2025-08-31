@@ -39,22 +39,33 @@ public final class PathLengthDenotation {
     // =========================================================================
 
     /**
-     * {@code const n}: push integer constant — path length of integer is 0.
-     * Input (n, m) → Output (n, m+1). New top: {@code so_m = 0}.
+     * {@code const c}: push constant. Def 37: {@code so_m = c} if {@code c ∈ Z},
+     * {@code so_m = 0} if {@code c = null}.  Input (n, m) → Output (n, m+1).
+     *
+     * <p>An integer constant's path length is its value (Def 24,
+     * {@code len(i,µ) = i}) — it can be negative, so no {@code ≥0} is added.
      */
-    public static PLPolyhedron denotConst(int n, int m, AliasingState aliases) {
-        // so_m = 0  (integer literal has zero pointer depth)
-        // unchanged({}, {m})
+    public static PLPolyhedron denotConst(int n, int m, int value, boolean isNull,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
         try {
             Environment env = PLPolyhedron.buildEnv(n, m, n, m + 1);
             Set<Integer> S = Collections.singleton(m);
-            PLPolyhedron unch = Unchanged.of(n, m, m + 1, Collections.<Integer>emptySet(), S, aliases);
-            // so_m = 0: so_m >= 0 AND so_m <= 0
-            Lincons1 soMZeroGe = makeZero(env, PLPolyhedron.so(m), true);
-            Lincons1 soMZeroLe = makeZero(env, PLPolyhedron.so(m), false);
-            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{soMZeroGe, soMZeroLe});
+            PLPolyhedron unch = Unchanged.of(n, m, m + 1,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            int c = isNull ? 0 : value;
+            // so_m = c  →  so_m - c = 0
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.so(m), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(-c));
+            Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{eq});
             return unch.meet(instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /** Convenience: {@code const null} (path length 0), no type info. */
+    public static PLPolyhedron denotConst(int n, int m, AliasingState aliases) {
+        return denotConst(n, m, 0, true, null, null, aliases);
     }
 
     /**
@@ -75,21 +86,32 @@ public final class PathLengthDenotation {
     }
 
     /**
-     * {@code new κ}: allocate fresh object — path length is 0 (fields are null).
-     * Input (n, m) → Output (n, m+1). New top: {@code so_m = 0}.
+     * {@code new κ}: allocate fresh object. Def 37: {@code so_m = 1}.
+     * Input (n, m) → Output (n, m+1).
+     *
+     * <p>Per Def 24 a freshly allocated object (all reference fields null) has
+     * {@code len = 1 + max(∅) = 1} — the object itself counts for one step.
      */
-    public static PLPolyhedron denotNew(int n, int m, AliasingState aliases) {
-        // so_m = 0  (fresh object has no reachable non-null fields)
-        // unchanged({}, {m})
+    public static PLPolyhedron denotNew(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
         try {
             Environment env = PLPolyhedron.buildEnv(n, m, n, m + 1);
             Set<Integer> S = Collections.singleton(m);
-            PLPolyhedron unch = Unchanged.of(n, m, m + 1, Collections.<Integer>emptySet(), S, aliases);
-            Lincons1 soMGe = makeZero(env, PLPolyhedron.so(m), true);
-            Lincons1 soMLe = makeZero(env, PLPolyhedron.so(m), false);
-            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{soMGe, soMLe});
+            PLPolyhedron unch = Unchanged.of(n, m, m + 1,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            // so_m = 1  →  so_m - 1 = 0
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.so(m), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(-1));
+            Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{eq});
             return unch.meet(instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /** Convenience overload without type information. */
+    public static PLPolyhedron denotNew(int n, int m, AliasingState aliases) {
+        return denotNew(n, m, null, null, aliases);
     }
 
     /**
@@ -153,55 +175,158 @@ public final class PathLengthDenotation {
     }
 
     /**
-     * {@code getfield f}: pop reference, push field value.
-     * Input (n, m) → Output (n, m). {@code so_{m-1} ≤ si_{m-1} - 1}.
-     *
-     * <p>The field value has a strictly shorter path than the containing object
-     * (Def 37): {@code so_{m-1} ≤ si_{m-1} − 1}, i.e., one step closer to a
-     * leaf in the heap graph.
+     * {@code getfield f}: pop reference, push field value. Input (n, m) → (n, m).
+     * Def 37, three cases:
+     * <ul>
+     *   <li>{@code f} integer type → no constraint on the new top (its value is
+     *       a free integer);</li>
+     *   <li>{@code f} reference, receiver <em>might be cyclical</em> →
+     *       {@code so_{m-1} ≤ si_{m-1}} (non-strict);</li>
+     *   <li>{@code f} reference, receiver <em>cannot be cyclical</em> →
+     *       {@code so_{m-1} ≤ si_{m-1} − 1} (strict decrease — the key to
+     *       termination of list/tree traversals).</li>
+     * </ul>
      */
-    public static PLPolyhedron denotGetfield(int n, int m, AliasingState aliases) {
-        // so_{m-1} <= si_{m-1} - 1
-        // i.e., si_{m-1} - so_{m-1} - 1 >= 0
-        // unchanged({}, {m-1})
+    public static PLPolyhedron denotGetfield(int n, int m,
+            boolean fieldIsInteger, boolean receiverMightBeCyclic,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
         try {
             Environment env = PLPolyhedron.buildEnv(n, m, n, m);
             Set<Integer> S = Collections.singleton(m - 1);
-            PLPolyhedron unch = Unchanged.of(n, m, m, Collections.<Integer>emptySet(), S, aliases);
-            // si_{m-1} - so_{m-1} - 1 >= 0
-            Lincons1 fieldLen = Unchanged.makeLinear(env,
-                    PLPolyhedron.si(m-1), 1, PLPolyhedron.so(m-1), -1, -1);
-            // Also: so_{m-1} >= 0 (path length non-negative)
-            Lincons1 soNonneg = Unchanged.makeNonneg(env, PLPolyhedron.so(m-1));
-            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{fieldLen, soNonneg});
+            PLPolyhedron unch = Unchanged.of(n, m, m,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            if (fieldIsInteger) {
+                // integer field value is a free integer — no constraint on so_{m-1}
+                return unch;
+            }
+            java.util.List<Lincons1> cs = new java.util.ArrayList<Lincons1>();
+            // so_{m-1} >= 0  (reference path length, Def 24)
+            cs.add(Unchanged.makeNonneg(env, PLPolyhedron.so(m - 1)));
+            if (receiverMightBeCyclic) {
+                // si_{m-1} - so_{m-1} >= 0   (so_{m-1} <= si_{m-1})
+                cs.add(Unchanged.makeLinear(env, PLPolyhedron.si(m-1), 1, PLPolyhedron.so(m-1), -1, 0));
+            } else {
+                // si_{m-1} - so_{m-1} - 1 >= 0   (so_{m-1} <= si_{m-1} - 1)
+                cs.add(Unchanged.makeLinear(env, PLPolyhedron.si(m-1), 1, PLPolyhedron.so(m-1), -1, -1));
+            }
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, cs.toArray(new Lincons1[0]));
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /** Convenience: reference field, receiver not cyclical (strict decrease). */
+    public static PLPolyhedron denotGetfield(int n, int m, AliasingState aliases) {
+        return denotGetfield(n, m, false, false, null, null, aliases);
+    }
+
+    /**
+     * {@code putfield f}: pop value {@code s_{m-1}} and receiver {@code s_{m-2}},
+     * write the value into field {@code f} of the receiver. Input (n, m≥2) → (n, m-2).
+     *
+     * <p>Def 37, the most complex instruction:
+     * <ul>
+     *   <li>{@code f} integer type → {@code Unchanged(n, m-2)} (no heap shape change);</li>
+     *   <li>receiver {@code s_{m-2}} <em>might share</em> with value {@code s_{m-1}}
+     *       (a cycle might be built) → {@code Unchanged(L,S)} only; the path length of
+     *       every variable that <em>can</em> share with the receiver is left
+     *       unconstrained (might become ∞);</li>
+     *   <li>otherwise → {@code Unchanged(L,S)} plus the growth bounds
+     *       {@code li_i + si_{m-1} ≥ lo_i} and {@code si_i + si_{m-1} ≥ so_i} for the
+     *       variables {@code i ∉ L / i ∉ S} that can share with the receiver.</li>
+     * </ul>
+     * Here {@code L}/{@code S} are the locals / surviving stack positions that
+     * <em>cannot</em> share with the receiver {@code s_{m-2}} at this point.
+     *
+     * @param nonSharingLocals set {@code L}: local indices that cannot share with the receiver
+     * @param nonSharingStack  set {@code S}: stack indices {@code <m-2} that cannot share
+     * @param receiverMightShareValue whether {@code s_{m-2}} might share with {@code s_{m-1}}
+     */
+    public static PLPolyhedron denotPutfield(int n, int m,
+            boolean fieldIsInteger, boolean receiverMightShareValue,
+            Set<Integer> nonSharingLocals, Set<Integer> nonSharingStack,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 2);
+            if (fieldIsInteger) {
+                return Unchanged.of(n, m, m - 2, Collections.<Integer>emptySet(),
+                        Collections.<Integer>emptySet(), localRef, stackRef, aliases);
+            }
+            // "modified" = complement of L / S → variables that CAN share with the receiver.
+            Set<Integer> modLocals = new HashSet<Integer>();
+            for (int i = 0; i < n; i++) {
+                if (nonSharingLocals == null || !nonSharingLocals.contains(i)) modLocals.add(i);
+            }
+            Set<Integer> modStack = new HashSet<Integer>();
+            for (int k = 0; k < m - 2; k++) {
+                if (nonSharingStack == null || !nonSharingStack.contains(k)) modStack.add(k);
+            }
+            PLPolyhedron base = Unchanged.of(n, m, m - 2, modLocals, modStack,
+                    localRef, stackRef, aliases);
+            if (receiverMightShareValue) {
+                // cycle might be built: affected variables left unconstrained
+                return base;
+            }
+            java.util.List<Lincons1> cs = new java.util.ArrayList<Lincons1>();
+            for (int i = 0; i < n; i++) {
+                if (modLocals.contains(i)) {
+                    // li_i + si_{m-1} >= lo_i
+                    cs.add(growth(env, PLPolyhedron.li(i), PLPolyhedron.si(m-1), PLPolyhedron.lo(i)));
+                }
+            }
+            for (int i = 0; i < m - 2; i++) {
+                if (modStack.contains(i)) {
+                    // si_i + si_{m-1} >= so_i
+                    cs.add(growth(env, PLPolyhedron.si(i), PLPolyhedron.si(m-1), PLPolyhedron.so(i)));
+                }
+            }
+            if (cs.isEmpty()) return base;
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, cs.toArray(new Lincons1[0]));
+            return base.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code ifeq of type t}: pop top, branch when it is null/zero.
+     * Def 37: {@code Unchanged(n, m-1) ∪ {si_{m-1} = 0}}.
+     */
+    public static PLPolyhedron denotIfeq(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1,
+                    Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
+                    localRef, stackRef, aliases);
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.si(m-1), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(0));
+            Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{eq});
             return unch.meet(instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /**
-     * {@code putfield f}: pop value and receiver, update field.
-     * Input (n, m≥2) → Output (n, m-2).
-     *
-     * <p>This is the most complex instruction in Def 37 — the path length of the
-     * receiver and all aliased variables may increase.  The current implementation
-     * returns the safe over-approximation (top over the output frame); precise
-     * handling requires aliasing-based constraint propagation.
+     * {@code ifne of type t}: pop top, branch when it is non-null/non-zero.
+     * Def 37: {@code Unchanged(n, m-1) ∪ {si_{m-1} ≥ 1}} when {@code t} is a
+     * reference type (a non-null reference has path length ≥ 1); for integer
+     * {@code t} no extra constraint is added.
      */
-    public static PLPolyhedron denotPutfield(int n, int m, AliasingState aliases) {
-        // Safe over-approximation: unchanged locals/stack, no constraint on any locals
-        // (We can't say anything precise without full alias information)
-        return Unchanged.of(n, m, m - 2, Collections.<Integer>emptySet(),
-                Collections.<Integer>emptySet(), aliases);
-    }
-
-    /**
-     * {@code ifeq} / {@code ifne} (if_cmp variants): pop top of stack, branch.
-     * Input (n, m) → Output (n, m-1). {@code pops=1}.
-     */
-    public static PLPolyhedron denotIf(int n, int m, AliasingState aliases) {
-        // unchanged({}, {})
-        return Unchanged.of(n, m, m - 1, Collections.<Integer>emptySet(),
-                Collections.<Integer>emptySet(), aliases);
+    public static PLPolyhedron denotIfne(int n, int m, boolean topIsReference,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1,
+                    Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
+                    localRef, stackRef, aliases);
+            if (!topIsReference) return unch;
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            // si_{m-1} >= 1  →  si_{m-1} - 1 >= 0
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.si(m-1), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(-1));
+            Lincons1 ge = new Lincons1(Lincons1.SUPEQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{ge});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /**
@@ -231,11 +356,14 @@ public final class PathLengthDenotation {
     // Private helpers
     // =========================================================================
 
-    /** {@code var ≥ 0} (sign=true) or {@code var ≤ 0} (sign=false). */
-    private static Lincons1 makeZero(Environment env, String var, boolean ge) throws ApronException {
-        int coeff = ge ? 1 : -1;
+    /** {@code a + b − c ≥ 0}, i.e. {@code a + b ≥ c} (putfield growth bound). */
+    private static Lincons1 growth(Environment env, String a, String b, String c)
+            throws ApronException {
         apron.Linexpr1 expr = new apron.Linexpr1(env,
-                new apron.Linterm1[]{new apron.Linterm1(var, new apron.MpqScalar(coeff))},
+                new apron.Linterm1[]{
+                        new apron.Linterm1(a, new apron.MpqScalar(1)),
+                        new apron.Linterm1(b, new apron.MpqScalar(1)),
+                        new apron.Linterm1(c, new apron.MpqScalar(-1))},
                 new apron.MpqScalar(0));
         return new Lincons1(Lincons1.SUPEQ, expr);
     }

@@ -39,17 +39,40 @@ public final class Unchanged {
     private Unchanged() {}
 
     /**
-     * Generates the {@code unchanged(L, S)} polyhedron.
+     * Convenience overload without type information.
      *
-     * @param n         number of local variables (same in input and output)
-     * @param mIn       input stack size
-     * @param mOut      output stack size
-     * @param modLocals set L — indices of modified output locals (excluded from identity)
-     * @param modStack  set S — indices of modified output stack positions (excluded from identity)
-     * @param aliases   current aliasing state; {@code null} means no alias constraints added
+     * <p>When the reference/integer type of each variable is unknown, no
+     * non-negativity constraint is emitted: per Def 24 an integer variable's
+     * path length is its (possibly negative) value, so forcing {@code v ≥ 0}
+     * on a variable that might be an integer is <em>unsound</em>.  Omitting
+     * {@code ≥ 0} on a reference is merely imprecise.  Hence "unknown" defaults
+     * to the sound side (no {@code ≥ 0}).
      */
     public static PLPolyhedron of(int n, int mIn, int mOut,
                                    Set<Integer> modLocals, Set<Integer> modStack,
+                                   AliasingState aliases) {
+        return of(n, mIn, mOut, modLocals, modStack, null, null, aliases);
+    }
+
+    /**
+     * Generates the {@code unchanged(L, S)} polyhedron (Def 36, faithful).
+     *
+     * @param n          number of local variables (same in input and output)
+     * @param mIn        input stack size
+     * @param mOut       output stack size
+     * @param modLocals  set complement of L — indices of modified output locals
+     *                   (excluded from the {@code lo_j = li_j} identity)
+     * @param modStack   set complement of S — indices of modified output stack
+     *                   positions (excluded from the {@code so_k = si_k} identity)
+     * @param localRef   {@code localRef[j]} true iff local j has reference (non-integer)
+     *                   type at this point; {@code null} = unknown (no {@code ≥0})
+     * @param stackRef   {@code stackRef[k]} true iff input stack k has reference type;
+     *                   {@code null} = unknown (no {@code ≥0})
+     * @param aliases    current aliasing state; {@code null} means no alias constraints
+     */
+    public static PLPolyhedron of(int n, int mIn, int mOut,
+                                   Set<Integer> modLocals, Set<Integer> modStack,
+                                   boolean[] localRef, boolean[] stackRef,
                                    AliasingState aliases) {
         try {
             Environment env = PLPolyhedron.buildEnv(n, mIn, n, mOut);
@@ -71,28 +94,32 @@ public final class Unchanged {
                 }
             }
 
-            // Non-negativity: li_j >= 0
+            // Non-negativity — Def 36: only for variables of NON-integer type.
             for (int j = 0; j < n; j++) {
-                cs.add(makeNonneg(env, PLPolyhedron.li(j)));
+                if (localRef != null && j < localRef.length && localRef[j]) {
+                    cs.add(makeNonneg(env, PLPolyhedron.li(j)));
+                }
             }
-            // Non-negativity: si_k >= 0
             for (int k = 0; k < mIn; k++) {
-                cs.add(makeNonneg(env, PLPolyhedron.si(k)));
+                if (stackRef != null && k < stackRef.length && stackRef[k]) {
+                    cs.add(makeNonneg(env, PLPolyhedron.si(k)));
+                }
             }
 
-            // Aliasing constraints: if l_j and l_k are definitely aliased, li_j = li_k
+            // Definite-aliasing constraints (Def 36, all four groups):
+            //   l^i = l^j,  s^i = s^j,  s^i = l^j  on INPUT variables.
+            // AliasingState indexes locals 0..n-1 first, then stack n..n+mIn-1.
             if (aliases != null) {
-                for (int r1 = 0; r1 < Math.min(n, aliases.size()); r1++) {
-                    String v1 = PLPolyhedron.li(r1);
-                    for (AliasExpression ae : aliases.getAliases(r1)) {
-                        if (ae instanceof AliasExpression.Var) {
-                            String name = ((AliasExpression.Var) ae).getName();
-                            int r2 = localIndex(name);
-                            if (r2 >= 0 && r2 < r1 && r2 < n) {
-                                // Only add once per pair (r2 < r1)
-                                cs.add(makeEq(env, v1, PLPolyhedron.li(r2)));
-                            }
-                        }
+                int size = aliases.size();
+                for (int i = 0; i < size; i++) {
+                    String vi = inputVarForIndex(i, n);
+                    if (vi == null) continue;
+                    for (AliasExpression ae : aliases.getAliases(i)) {
+                        if (!(ae instanceof AliasExpression.Var)) continue;
+                        int j = aliasIndex(((AliasExpression.Var) ae).getName(), n, mIn);
+                        if (j < 0 || j >= i) continue;   // add each pair once (j < i)
+                        String vj = inputVarForIndex(j, n);
+                        if (vj != null) cs.add(makeEq(env, vi, vj));
                     }
                 }
             }
@@ -141,12 +168,27 @@ public final class Unchanged {
     // =========================================================================
 
     /**
-     * Maps a variable name of the form {@code "l" + j} to local index j.
-     * Returns -1 if the name is not of this form (e.g., stack variable "s0").
+     * Maps an {@link AliasingState} index (locals 0..n-1, then stack) to the
+     * corresponding INPUT path-length variable name ({@code li_k} / {@code si_k}).
      */
-    private static int localIndex(String name) {
-        if (name.length() < 2 || name.charAt(0) != 'l') return -1;
-        try { return Integer.parseInt(name.substring(1)); }
-        catch (NumberFormatException e) { return -1; }
+    private static String inputVarForIndex(int index, int n) {
+        if (index < 0) return null;
+        return index < n ? PLPolyhedron.li(index) : PLPolyhedron.si(index - n);
+    }
+
+    /**
+     * Maps an alias {@code Var} name ({@code "l"+k} or {@code "s"+k}) to its
+     * flat {@link AliasingState} index (locals first, then stack). Returns -1
+     * when the name is not a local/stack variable in range.
+     */
+    private static int aliasIndex(String name, int n, int mIn) {
+        if (name == null || name.length() < 2) return -1;
+        char c = name.charAt(0);
+        try {
+            int k = Integer.parseInt(name.substring(1));
+            if (c == 'l') return (k >= 0 && k < n) ? k : -1;
+            if (c == 's') return (k >= 0 && k < mIn) ? n + k : -1;
+        } catch (NumberFormatException ignored) {}
+        return -1;
     }
 }

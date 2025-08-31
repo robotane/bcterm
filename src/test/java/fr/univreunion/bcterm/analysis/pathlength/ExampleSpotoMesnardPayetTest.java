@@ -29,21 +29,23 @@ public class ExampleSpotoMesnardPayetTest {
     // -----------------------------------------------------------------------
 
     /**
-     * {@code new κ}: fresh object has path length 0.
-     * For frame (n=1, m=0) → (n=1, m=1): {@code so_0 = 0}.
+     * {@code new κ}: a freshly allocated object has path length 1 (Def 24/37:
+     * {@code len = 1 + max(∅) = 1}).  For frame (n=1, m=0) → (n=1, m=1): {@code so_0 = 1}.
      */
     @Test
-    public void testNew_freshObjectZero() throws ApronException {
+    public void testNew_freshObjectOne() throws ApronException {
         PLPolyhedron p = PathLengthDenotation.denotNew(1, 0, null);
         Environment env = p.getEnvironment();
 
-        // so_0 >= 0 must be satisfied
-        Lincons1 geZero = makeGeqZero(env, "so0");
-        assertTrue("so_0 >= 0", p.satisfies(geZero));
-
-        // so_0 <= 0 must be satisfied (so_0 = 0)
-        Lincons1 leZero = makeLeqZero(env, "so0");
-        assertTrue("so_0 <= 0", p.satisfies(leZero));
+        // so_0 = 1  (so_0 >= 1 AND so_0 <= 1)
+        Lincons1 ge1 = new Lincons1(Lincons1.SUPEQ,
+                new Linexpr1(env, new Linterm1[]{new Linterm1("so0", new MpqScalar(1))},
+                        new MpqScalar(-1)));
+        Lincons1 le1 = new Lincons1(Lincons1.SUPEQ,
+                new Linexpr1(env, new Linterm1[]{new Linterm1("so0", new MpqScalar(-1))},
+                        new MpqScalar(1)));
+        assertTrue("so_0 >= 1", p.satisfies(ge1));
+        assertTrue("so_0 <= 1", p.satisfies(le1));
 
         // local lo_0 = li_0 (unchanged)
         assertTrue("lo_0 = li_0", p.satisfies(makeEq(env, "lo0", "li0")));
