@@ -1,0 +1,586 @@
+package fr.univreunion.bcterm.clp;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
+import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.NC;
+import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
+import fr.univreunion.bcterm.analysis.pathlength.PathLengthDenotation;
+import fr.univreunion.bcterm.analysis.pathlength.Unchanged;
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
+import fr.univreunion.bcterm.analysis.sharing.Sh;
+import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
+import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.Ty;
+import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.TypeFrame;
+import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTarget;
+import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTargetResolver;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.program.Method;
+import fr.univreunion.bcterm.program.Program;
+
+/**
+ * Builds the CLP(PL) relations of one method from the <em>polyhedral</em>,
+ * paper-faithful path-length denotations (Spoto-Mesnard-Payet TOPLAS 2010).
+ *
+ * <p>Def 53: for each block {@code b}, the constraint
+ * {@code c = [[ins1]] ;^PL … ;^PL [[insw]]} is one {@link PLPolyhedron} relating
+ * the block's input variables to its outputs; the block clauses are
+ * {@code b(v̌) :- c, b_succ(v̂)} (clause 5), plus, for a call-starting block, a
+ * divergent-call clause {@code b(v̌) :- c_pre, b_callee(args)} (clause 6).
+ *
+ * <p>Variable convention (Fig 15): distinct input/output names
+ * {@code LI/SI} (the {@code ľ/š} of the head) and {@code LO/SO}
+ * (the {@code l̂/ŝ} flowing to a successor), related by {@code c}.
+ *
+ * <p>Local count is fixed to the method's max-locals across all blocks, so
+ * every block predicate (and {@code m_method}) has the same locals arity; this
+ * keeps caller→callee predicate arities consistent.  Calls are handled by CLP
+ * delegation (a call to {@code m_callee} + the divergent clause 6) rather than
+ * by composing a polyhedral callee summary — the latter needs the Def 51
+ * fixpoint (deferred; see the path-length fidelity-debt note).
+ */
+public final class PolyClpRelationBuilder {
+
+    private PolyClpRelationBuilder() {}
+
+    // =========================================================================
+    // Entry point
+    // =========================================================================
+
+    public static List<ClpPlClause> build(Method method, int initLocals,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            ClpPlContext context,
+            CallTargetResolver callResolver,
+            Program program) {
+
+        List<ClpPlClause> result = new ArrayList<ClpPlClause>();
+        String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
+        CFG cfg = method.getCfg();
+        List<BasicBlock> blocks = cfg.getBlocks();
+        if (blocks.isEmpty()) return result;
+
+        int n = maxLocals(method, initLocals);
+        BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
+
+        // Entry-stack depth per block (locals fixed at n).
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+
+        // Method-entry clause: m_<name>(L...) :- b_<name>_entry(L...).
+        List<String> mArgs = names("LI", n);
+        String entryAtom = ClpPlRelationBuilder.blockFunctor(mName, entry, context)
+                + "(" + join(mArgs) + ")";
+        result.add(new ClpPlClause(methodFunctor(mName, context), mArgs,
+                new ArrayList<String>(), one(entryAtom)));
+
+        for (BasicBlock block : blocks) {
+            Integer mIn = stackAt.get(block);
+            if (mIn == null) continue;
+            buildBlock(result, program, method, mName, block, cfg, n, mIn.intValue(),
+                    stackAt, cyclicity, sharing, aliasing, typing, context, callResolver);
+        }
+        return result;
+    }
+
+    // =========================================================================
+    // Per-block clause generation
+    // =========================================================================
+
+    private static void buildBlock(List<ClpPlClause> result, Program program,
+            Method method, String mName, BasicBlock block, CFG cfg,
+            int n, int mIn, Map<BasicBlock, Integer> stackAt,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            ClpPlContext context, CallTargetResolver callResolver) {
+
+        String functor = ClpPlRelationBuilder.blockFunctor(mName, block, context);
+        List<BytecodeInstruction> instrs = block.getInstructions();
+        int[] fresh = {0};
+
+        int callIdx = -1;
+        for (int i = 0; i < instrs.size(); i++) {
+            if (instrs.get(i) instanceof CallInstruction) { callIdx = i; break; }
+        }
+
+        if (callIdx < 0) {
+            PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
+                    cyclicity, sharing, aliasing, typing);
+            int mOut = c.getSo();
+            List<String> head = headArgs(n, mIn);
+            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+            Set<BasicBlock> succs = cfg.successorsOf(block);
+            if (succs.isEmpty()) {
+                result.add(new ClpPlClause(functor, head, em.constraints, new ArrayList<String>()));
+            } else {
+                for (BasicBlock s : succs) {
+                    String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
+                            + "(" + join(succArgs(em, n, mOut)) + ")";
+                    result.add(new ClpPlClause(functor, head,
+                            new ArrayList<String>(em.constraints), one(body)));
+                }
+            }
+            return;
+        }
+
+        // --- call-starting / call-containing block ---
+        PLPolyhedron cPre = compose(block, n, mIn, 0, callIdx,
+                cyclicity, sharing, aliasing, typing);
+        int mPre = cPre.getSo();
+        CallInstruction call = (CallInstruction) instrs.get(callIdx);
+        int p = call.getParameterCount();
+        int argBase = mPre - (p + 1);
+
+        List<String> head = headArgs(n, mIn);
+        PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
+
+        // Actual-argument variables (top p+1 of the pre-call output stack),
+        // compacted to their representatives.
+        List<String> calleeArgs = new ArrayList<String>();
+        for (int k = 0; k <= p; k++) calleeArgs.add(emPre.repr("SO" + (argBase + k)));
+        int calleeN = calleeMaxLocals(program, call);
+        // Uninitialised callee locals (beyond the p+1 actuals) are bound to 0,
+        // NOT free variables: cTI's specialised CLP(PL) semantics forbids free
+        // variables in a predicate call. These slots are overwritten before use
+        // in valid bytecode, so binding them to 0 is sound.
+        for (int k = p + 1; k < calleeN; k++) calleeArgs.add("0");
+
+        // Context detection (acyclic specialisation) keys off the cyclicity status
+        // of the actual arguments, named by stack position so the resolver's
+        // cyclicity-name mapping ("S<pos>" -> "s<pos>") matches the NC set.
+        List<String> resolverArgs = new ArrayList<String>();
+        for (int k = 0; k <= p; k++) resolverArgs.add("S" + (argBase + k));
+        CallTarget target = callResolver.resolve(method, call, resolverArgs,
+                cyclicity.before(block, callIdx));
+
+        // Clause 6 — divergent call: enter the callee's first block directly.
+        result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
+                one(target.firstBlockFunctor != null
+                        ? prefixFunctor(target) + "(" + join(calleeArgs) + ")"
+                        : "true")));
+
+        // Clause 5 — complete call: run m_callee, continue through a fallthrough.
+        Set<BasicBlock> succs = cfg.successorsOf(block);
+        boolean nonVoid = !"void".equals(call.getReturnType());
+        int mPost = (mPre - (p + 1)) + (nonVoid ? 1 : 0);
+
+        // Which caller vars survive unchanged across the call (extend US/UL):
+        // a var is unchanged iff it cannot share with any modified parameter.
+        Set<Integer> modParams = modifiedParams(program, call, p);
+        Sh shAtCall = sharing.before(block, callIdx);
+
+        String calleeAtom = methodPrefix(target) + "(" + join(calleeArgs) + ")";
+
+        // Fallthrough predicate carries the post-call frame.
+        String ftFunctor = functor + "_ft";
+        List<String> ftActual = new ArrayList<String>();      // args passed in clause 5
+        for (int j = 0; j < n; j++) {
+            ftActual.add(localUnchanged(j, modParams, shAtCall, argBase, p)
+                    ? emPre.repr("LO" + j) : "T" + (fresh[0]++));
+        }
+        for (int k = 0; k < mPre - (p + 1); k++) {
+            ftActual.add(stackUnchanged(k, modParams, shAtCall, argBase, p)
+                    ? emPre.repr("SO" + k) : "T" + (fresh[0]++));
+        }
+        if (nonVoid) ftActual.add("T" + (fresh[0]++));        // return value path length
+
+        if (succs.isEmpty()) {
+            // No follower: the complete-call clause is a fact through m_callee.
+            result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
+                    one(calleeAtom)));
+        } else {
+            List<String> body5 = new ArrayList<String>();
+            body5.add(calleeAtom);
+            body5.add(ftFunctor + "(" + join(ftActual) + ")");
+            result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints), body5));
+
+            // Fallthrough clause(s): compose the tail and branch to successors.
+            PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
+                    cyclicity, sharing, aliasing, typing);
+            int mOut = cTail.getSo();
+            List<String> ftHead = headArgs(n, mPost);
+            PolyToClp.Emitted emTail = PolyToClp.emit(cTail, "LI", "SI", "LO", "SO");
+            for (BasicBlock s : succs) {
+                String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
+                        + "(" + join(succArgs(emTail, n, mOut)) + ")";
+                result.add(new ClpPlClause(ftFunctor, ftHead,
+                        new ArrayList<String>(emTail.constraints), one(body)));
+            }
+        }
+    }
+
+    /** Successor-atom arguments built from compacted output representatives. */
+    private static List<String> succArgs(PolyToClp.Emitted em, int n, int m) {
+        List<String> a = new ArrayList<String>();
+        for (int j = 0; j < n; j++) a.add(em.repr("LO" + j));
+        for (int k = 0; k < m; k++) a.add(em.repr("SO" + k));
+        return a;
+    }
+
+    // =========================================================================
+    // Composition of a run of (non-call) instructions into one polyhedron
+    // =========================================================================
+
+    private static PLPolyhedron compose(BasicBlock block, int n, int mIn,
+            int from, int to,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing) {
+
+        TypeFrame tf = typing != null ? typing.before(block, from) : null;
+        // NOTE: definite-aliasing equalities (Def 36) are a precision-only feature
+        // and are intentionally NOT injected here. Our aliasing analysis over-reports
+        // at loop heads (e.g. reports cursor≡this on every iteration), which would
+        // pin a loop-carried ranking variable to a constant and defeat the
+        // termination proof. Re-enable once aliasing is sound at join points.
+        AliasingState al = null;
+        PLPolyhedron c = identity(n, mIn, tf, al);
+        int m = mIn;
+        for (int i = from; i < to; i++) {
+            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, cyclicity, sharing, typing);
+            c = c.seqCompose(d);
+            m = d.getSo();
+        }
+        return c;
+    }
+
+    /**
+     * Composes the post-call tail. The post-call input frame's variable types
+     * are not tracked precisely (delegation), so the entry identity carries no
+     * non-negativity here; the per-instruction denotations still apply.
+     */
+    private static PLPolyhedron composeTail(BasicBlock block, int n, int mPost,
+            int from, int to,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing) {
+        PLPolyhedron c = identity(n, mPost, null, null);
+        int m = mPost;
+        for (int i = from; i < to; i++) {
+            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, cyclicity, sharing, typing);
+            c = c.seqCompose(d);
+            m = d.getSo();
+        }
+        return c;
+    }
+
+    /** Identity denotation over (n, m), injecting Def 36 ≥0 for reference inputs. */
+    private static PLPolyhedron identity(int n, int m, TypeFrame tf, AliasingState al) {
+        boolean[] refL = refLocals(tf, n);
+        boolean[] refS = refStack(tf, m);
+        return Unchanged.of(n, m, m, java.util.Collections.<Integer>emptySet(),
+                java.util.Collections.<Integer>emptySet(), refL, refS, al);
+    }
+
+    // =========================================================================
+    // Per-instruction denotation dispatch (Def 37)
+    // =========================================================================
+
+    private static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
+            int idx, int n, int m,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeTypeAnalysis.Result typing) {
+
+        if (instr instanceof LoadInstruction) {
+            return PathLengthDenotation.denotLoad(n, m, ((LoadInstruction) instr).getIndex(), null);
+        }
+        if (instr instanceof StoreInstruction) {
+            return PathLengthDenotation.denotStore(n, m, ((StoreInstruction) instr).getIndex(), null);
+        }
+        if (instr instanceof ConstInstruction) {
+            ConstInstruction c = (ConstInstruction) instr;
+            return PathLengthDenotation.denotConst(n, m, c.isNull() ? 0 : c.getIntValue(),
+                    c.isNull(), null, null, null);
+        }
+        if (instr instanceof NewInstruction) {
+            return PathLengthDenotation.denotNew(n, m, null, null, null);
+        }
+        if (instr instanceof DupInstruction) {
+            return PathLengthDenotation.denotDup(n, m, null);
+        }
+        if (instr instanceof AddInstruction) {
+            return PathLengthDenotation.denotAdd(n, m, null);
+        }
+        if (instr instanceof IncInstruction) {
+            IncInstruction inc = (IncInstruction) instr;
+            return PathLengthDenotation.denotInc(n, m, inc.getIndex(), inc.getIncrement(), null);
+        }
+        if (instr instanceof GetFieldInstruction) {
+            GetFieldInstruction gf = (GetFieldInstruction) instr;
+            NC nc = cyclicity != null ? cyclicity.before(block, idx) : null;
+            // Identify the receiver by the cyclicity analysis's OWN stack naming
+            // (l/s/t value names), not by stack position — the two do not align.
+            String receiver = cyclicity != null ? top(cyclicity.stackBefore(block, idx)) : null;
+            // NC.contains(v) == "v is non-cyclic". Receiver might be cyclic iff
+            // cyclicity is unknown OR the receiver is NOT in the non-cyclic set.
+            boolean recCyclic = nc == null || receiver == null || !nc.contains(receiver);
+            return PathLengthDenotation.denotGetfield(n, m, gf.isPrimitiveField(), recCyclic,
+                    null, null, null);
+        }
+        if (instr instanceof PutFieldInstruction) {
+            return putfield(block, idx, n, m, sharing, typing);
+        }
+        if (instr instanceof IfEqOfTypeInstruction) {
+            return PathLengthDenotation.denotIfeq(n, m, null, null, null);
+        }
+        if (instr instanceof IfNeOfTypeInstruction) {
+            TypeFrame tf = typing != null ? typing.before(block, idx) : null;
+            boolean topRef = tf != null && tf.stack(m - 1) == Ty.REF;
+            return PathLengthDenotation.denotIfne(n, m, topRef, null, null, null);
+        }
+        if (instr instanceof IfCmpInstruction) {
+            // pops two operands, no path-length constraint
+            return Unchanged.of(n, m, m - 2, java.util.Collections.<Integer>emptySet(),
+                    java.util.Collections.<Integer>emptySet(), null, null, null);
+        }
+        // Unknown instruction: identity (sound).
+        return identity(n, m, null, null);
+    }
+
+    private static PLPolyhedron putfield(BasicBlock block, int idx, int n, int m,
+            BytecodeSharingAnalysis.Result sharing, BytecodeTypeAnalysis.Result typing) {
+        TypeFrame tf = typing != null ? typing.before(block, idx) : null;
+        Ty valTy = tf != null ? tf.stack(m - 1) : Ty.UNKNOWN;
+        Sh sh = sharing != null ? sharing.before(block, idx) : null;
+
+        if (valTy == Ty.INT) {
+            // integer field: no heap-shape change
+            return PathLengthDenotation.denotPutfield(n, m, true, false, null, null, null, null, null);
+        }
+        // value is a reference (REF) or unknown.
+        String receiver = "s" + (m - 2);
+        String value = "s" + (m - 1);
+        boolean recvShareVal = (valTy == Ty.UNKNOWN)
+                || (sh != null && BytecodeSharingAnalysis.shares(sh, receiver, value));
+        Set<Integer> L = new LinkedHashSet<Integer>();
+        for (int j = 0; j < n; j++) {
+            if (sh != null && !BytecodeSharingAnalysis.shares(sh, "l" + j, receiver)) L.add(j);
+        }
+        Set<Integer> S = new LinkedHashSet<Integer>();
+        for (int k = 0; k < m - 2; k++) {
+            if (sh != null && !BytecodeSharingAnalysis.shares(sh, "s" + k, receiver)) S.add(k);
+        }
+        return PathLengthDenotation.denotPutfield(n, m, false, recvShareVal, L, S, null, null, null);
+    }
+
+    // =========================================================================
+    // Call-effect helpers (extend US/UL via sharing)
+    // =========================================================================
+
+    private static boolean localUnchanged(int j, Set<Integer> modParams, Sh sh,
+            int argBase, int p) {
+        if (sh == null) return false;  // unknown sharing → conservatively changed
+        for (int k : modParams) {
+            if (BytecodeSharingAnalysis.shares(sh, "l" + j, "s" + (argBase + k))) return false;
+        }
+        return true;
+    }
+
+    private static boolean stackUnchanged(int k, Set<Integer> modParams, Sh sh,
+            int argBase, int p) {
+        if (sh == null) return false;
+        for (int mp : modParams) {
+            if (BytecodeSharingAnalysis.shares(sh, "s" + k, "s" + (argBase + mp))) return false;
+        }
+        return true;
+    }
+
+    private static Set<Integer> modifiedParams(Program program, CallInstruction call, int p) {
+        Set<Integer> modified = new LinkedHashSet<Integer>();
+        Method callee = lookup(program, call);
+        if (callee == null) {
+            for (int k = 0; k <= p; k++) modified.add(k);  // unknown callee: all modified
+            return modified;
+        }
+        for (BasicBlock b : callee.getCfg().getBlocks()) {
+            for (BytecodeInstruction in : b.getInstructions()) {
+                if (in instanceof StoreInstruction) {
+                    int i = ((StoreInstruction) in).getIndex();
+                    if (i >= 0 && i <= p) modified.add(i);
+                }
+            }
+        }
+        return modified;
+    }
+
+    // =========================================================================
+    // Frames and locals
+    // =========================================================================
+
+    private static int maxLocals(Method method, int initLocals) {
+        int max = initLocals;
+        for (BasicBlock b : method.getCfg().getBlocks()) {
+            for (BytecodeInstruction in : b.getInstructions()) {
+                if (in instanceof LoadInstruction) max = Math.max(max, ((LoadInstruction) in).getIndex() + 1);
+                else if (in instanceof StoreInstruction) max = Math.max(max, ((StoreInstruction) in).getIndex() + 1);
+                else if (in instanceof IncInstruction) max = Math.max(max, ((IncInstruction) in).getIndex() + 1);
+            }
+        }
+        return max;
+    }
+
+    private static int calleeMaxLocals(Program program, CallInstruction call) {
+        Method callee = lookup(program, call);
+        if (callee == null) return call.getParameterCount() + 1;
+        return maxLocals(callee, initLocalsGuess(callee, call.getParameterCount() + 1));
+    }
+
+    private static int initLocalsGuess(Method callee, int virtualGuess) {
+        // Callee arity = receiver?+params. We approximate via the call's p+1 unless
+        // the callee clearly grows locals; maxLocals() then lifts to the real count.
+        return virtualGuess;
+    }
+
+    private static Method lookup(Program program, CallInstruction call) {
+        if (program == null) return null;
+        try { return program.getMethod(call.getMethodName()); }
+        catch (IllegalArgumentException e) { return null; }
+    }
+
+    /** Entry-stack depth per block (locals fixed); BFS over the CFG. */
+    private static Map<BasicBlock, Integer> stackDepths(CFG cfg, BasicBlock entry) {
+        Map<BasicBlock, Integer> depth = new LinkedHashMap<BasicBlock, Integer>();
+        if (entry == null) return depth;
+        depth.put(entry, 0);
+        Deque<BasicBlock> q = new ArrayDeque<BasicBlock>();
+        Set<BasicBlock> seen = new HashSet<BasicBlock>();
+        q.add(entry); seen.add(entry);
+        while (!q.isEmpty()) {
+            BasicBlock b = q.poll();
+            int exit = exitStack(b.getInstructions(), depth.get(b).intValue());
+            for (BasicBlock s : cfg.successorsOf(b)) {
+                if (!depth.containsKey(s)) depth.put(s, exit);
+                if (seen.add(s)) q.add(s);
+            }
+        }
+        return depth;
+    }
+
+    private static int exitStack(List<BytecodeInstruction> instrs, int m) {
+        for (BytecodeInstruction in : instrs) {
+            if (in instanceof LoadInstruction || in instanceof ConstInstruction
+                    || in instanceof NewInstruction || in instanceof DupInstruction) m++;
+            else if (in instanceof StoreInstruction || in instanceof AddInstruction
+                    || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
+            else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
+            else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
+            else if (in instanceof GetFieldInstruction || in instanceof IncInstruction) { /* net 0 */ }
+            else if (in instanceof CallInstruction) {
+                CallInstruction c = (CallInstruction) in;
+                m = Math.max(0, m - (c.getParameterCount() + 1));
+                if (!"void".equals(c.getReturnType())) m++;
+            }
+        }
+        return m;
+    }
+
+    private static BytecodeInstruction instrAt(BasicBlock block, int i) {
+        return block.getInstructions().get(i);
+    }
+
+    /** Top (last) element of the analysis's value-named stack, or null if empty. */
+    private static String top(List<String> stack) {
+        return (stack == null || stack.isEmpty()) ? null : stack.get(stack.size() - 1);
+    }
+
+    /** Element {@code fromTop} positions below the top (0 = top), or null. */
+    private static String fromTop(List<String> stack, int fromTop) {
+        if (stack == null) return null;
+        int idx = stack.size() - 1 - fromTop;
+        return (idx >= 0 && idx < stack.size()) ? stack.get(idx) : null;
+    }
+
+    private static boolean[] refLocals(TypeFrame tf, int n) {
+        boolean[] r = new boolean[n];
+        if (tf == null) return r;
+        for (int j = 0; j < n; j++) r[j] = tf.local(j) == Ty.REF;
+        return r;
+    }
+
+    private static boolean[] refStack(TypeFrame tf, int m) {
+        boolean[] r = new boolean[m];
+        if (tf == null) return r;
+        for (int k = 0; k < m; k++) r[k] = tf.stack(k) == Ty.REF;
+        return r;
+    }
+
+    // =========================================================================
+    // Naming
+    // =========================================================================
+
+    private static String methodFunctor(String mName, ClpPlContext context) {
+        return "m_" + mName + context.suffix();
+    }
+
+    private static String methodPrefix(CallTarget target) {
+        return target.methodFunctor;
+    }
+
+    private static String prefixFunctor(CallTarget target) {
+        return target.firstBlockFunctor;
+    }
+
+    private static List<String> headArgs(int n, int m) {
+        List<String> a = names("LI", n);
+        a.addAll(names("SI", m));
+        return a;
+    }
+
+    private static List<String> outArgs(int n, int m) {
+        List<String> a = names("LO", n);
+        a.addAll(names("SO", m));
+        return a;
+    }
+
+    private static List<String> names(String prefix, int count) {
+        List<String> a = new ArrayList<String>();
+        for (int i = 0; i < count; i++) a.add(prefix + i);
+        return a;
+    }
+
+    private static List<String> one(String s) {
+        List<String> l = new ArrayList<String>();
+        l.add(s);
+        return l;
+    }
+
+    private static String join(List<String> args) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(args.get(i));
+        }
+        return sb.toString();
+    }
+}

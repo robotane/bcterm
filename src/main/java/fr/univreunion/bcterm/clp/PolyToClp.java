@@ -1,7 +1,11 @@
 package fr.univreunion.bcterm.clp;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import apron.Coeff;
 import apron.Lincons1;
@@ -53,38 +57,185 @@ public final class PolyToClp {
         return out;
     }
 
+    /**
+     * Compacted rendering: output variables that the polyhedron equates to an
+     * input variable or a constant are eliminated (the equality is dropped and
+     * the output is represented by that input/constant), exactly as a
+     * value-threaded encoding would.  This keeps the emitted constraint set small
+     * — important because cTI's boolean term-condition computation blows up on
+     * verbose programs full of {@code LOk = LIk} identities.
+     */
+    public static final class Emitted {
+        /** Compacted linear constraints. */
+        public final List<String> constraints;
+        /** Representative to use for each output variable in a successor atom
+         *  ({@code "LO0" -> "LI0"} / {@code "1"} / {@code "LO0"}). */
+        public final Map<String, String> outRepr;
+
+        Emitted(List<String> constraints, Map<String, String> outRepr) {
+            this.constraints = constraints;
+            this.outRepr = outRepr;
+        }
+
+        /** Representative for an output var name, defaulting to itself. */
+        public String repr(String outVar) {
+            String r = outRepr.get(outVar);
+            return r != null ? r : outVar;
+        }
+    }
+
+    /** Compacts {@code c} into constraints + output-variable representatives. */
+    public static Emitted emit(PLPolyhedron c,
+            String inLoc, String inStk, String outLoc, String outStk) {
+        Lincons1[] cons = c.toLincons();
+
+        // Pass 1: find output-variable definitions (Ovar = Ivar  or  Ovar = const).
+        Map<String, String> repr = new HashMap<String, String>();
+        Set<Integer> defining = new HashSet<Integer>();   // indices of dropped EQ defs
+        for (int ci = 0; ci < cons.length; ci++) {
+            Lincons1 lc = cons[ci];
+            if (lc.getKind() != Lincons1.EQ) continue;
+            String[] def = asOutputDefinition(lc, inLoc, inStk, outLoc, outStk);
+            if (def != null && !repr.containsKey(def[0])) {
+                repr.put(def[0], def[1]);
+                defining.add(ci);
+            }
+        }
+        // Resolve chains (Ovar -> Ovar' -> Ivar).
+        for (String k : new ArrayList<String>(repr.keySet())) {
+            String v = repr.get(k);
+            int guard = 0;
+            while (repr.containsKey(v) && guard++ < 16) v = repr.get(v);
+            repr.put(k, v);
+        }
+
+        // Pass 2: render remaining constraints, substituting output reprs.
+        List<String> out = new ArrayList<String>();
+        for (int ci = 0; ci < cons.length; ci++) {
+            if (defining.contains(ci)) continue;
+            String s = render(cons[ci], inLoc, inStk, outLoc, outStk, repr);
+            if (s != null) out.add(s);
+        }
+        return new Emitted(out, repr);
+    }
+
+    /**
+     * If {@code lc} is {@code Ovar = Ivar} or {@code Ovar = const} with {@code Ovar}
+     * an output variable and the right-hand side an input variable or constant,
+     * returns {@code [Ovar, repr]}; else {@code null}.
+     */
+    private static String[] asOutputDefinition(Lincons1 lc,
+            String inLoc, String inStk, String outLoc, String outStk) {
+        Linterm1[] terms = lc.getLinterms();
+        long cst = scalarToLong(lc.getCst());
+        List<String> names = new ArrayList<String>();
+        List<Long> coeffs = new ArrayList<Long>();
+        for (Linterm1 t : terms) {
+            long co = scalarToLong(t.getCoefficient());
+            if (co == 0) continue;
+            names.add(t.getVariable().toString());
+            coeffs.add(co);
+        }
+        if (names.size() == 1) {
+            // Ovar*co + cst = 0  → Ovar = -cst/co
+            if (Math.abs(coeffs.get(0)) != 1) return null;
+            String raw = names.get(0);
+            if (!isOutput(raw)) return null;
+            long val = -cst / coeffs.get(0);
+            return new String[]{mapVar(raw, inLoc, inStk, outLoc, outStk), Long.toString(val)};
+        }
+        if (names.size() == 2 && cst == 0) {
+            // a*x + b*y = 0 with {a,b} = {+1,-1}  → x = y
+            long c0 = coeffs.get(0), c1 = coeffs.get(1);
+            if (Math.abs(c0) != 1 || Math.abs(c1) != 1 || c0 == c1) return null;
+            String r0 = names.get(0), r1 = names.get(1);
+            // pick the output as the defined var, the other as representative
+            if (isOutput(r0) && !isOutput(r1)) {
+                return new String[]{mapVar(r0, inLoc, inStk, outLoc, outStk),
+                        mapVar(r1, inLoc, inStk, outLoc, outStk)};
+            }
+            if (isOutput(r1) && !isOutput(r0)) {
+                return new String[]{mapVar(r1, inLoc, inStk, outLoc, outStk),
+                        mapVar(r0, inLoc, inStk, outLoc, outStk)};
+            }
+        }
+        return null;
+    }
+
+    private static boolean isOutput(String rawName) {
+        return rawName.startsWith("lo") || rawName.startsWith("so");
+    }
+
     // =========================================================================
     // Rendering
     // =========================================================================
 
     private static String render(Lincons1 lc, String inLoc, String inStk,
                                  String outLoc, String outStk) {
+        return render(lc, inLoc, inStk, outLoc, outStk, java.util.Collections.<String, String>emptyMap());
+    }
+
+    /**
+     * Renders a constraint, substituting output variables by their representative
+     * (from {@code repr}) and folding any resulting integer constants.
+     */
+    private static String render(Lincons1 lc, String inLoc, String inStk,
+                                 String outLoc, String outStk, Map<String, String> repr) {
         Linterm1[] terms = lc.getLinterms();
         long cst = scalarToLong(lc.getCst());
+
+        // Accumulate coefficients per CLP variable name (after mapping + repr),
+        // folding integer-constant representatives into cst.
+        Map<String, Long> acc = new java.util.LinkedHashMap<String, Long>();
+        for (Linterm1 t : terms) {
+            long co = scalarToLong(t.getCoefficient());
+            if (co == 0) continue;
+            String name = mapVar(t.getVariable().toString(), inLoc, inStk, outLoc, outStk);
+            String r = repr.get(name);
+            if (r != null) name = r;
+            if (isInteger(name)) {
+                cst += co * Long.parseLong(name);
+            } else {
+                Long prev = acc.get(name);
+                acc.put(name, (prev == null ? 0L : prev) + co);
+            }
+        }
 
         StringBuilder lhs = new StringBuilder();
         boolean first = true;
         boolean any = false;
-        for (Linterm1 t : terms) {
-            long co = scalarToLong(t.getCoefficient());
-            if (co == 0) continue;
+        for (Map.Entry<String, Long> e : acc.entrySet()) {
+            if (e.getValue() == 0) continue;
             any = true;
-            String name = mapVar(t.getVariable().toString(), inLoc, inStk, outLoc, outStk);
-            appendTerm(lhs, first, co, name);
+            appendTerm(lhs, first, e.getValue(), e.getKey());
             first = false;
         }
         if (cst != 0 || !any) {
             appendConst(lhs, first, cst);
             first = false;
         }
-        if (lhs.length() == 0) {
-            // 0 OP 0 — tautology/contradiction; keep only contradictions visible
-            lhs.append('0');
-        }
+        if (lhs.length() == 0) lhs.append('0');
 
         String op = opOf(lc.getKind());
         if (op == null) return null; // skip EQMOD/DISEQ (not produced by our polyhedra)
+        // Drop trivially-true constraints (e.g. "0 >= 0", "0 = 0").
+        if (!any && isTriviallyTrue(cst, lc.getKind())) return null;
         return lhs + " " + op + " 0";
+    }
+
+    private static boolean isInteger(String s) {
+        if (s.isEmpty()) return false;
+        int i = (s.charAt(0) == '-') ? 1 : 0;
+        if (i == s.length()) return false;
+        for (; i < s.length(); i++) if (!Character.isDigit(s.charAt(i))) return false;
+        return true;
+    }
+
+    private static boolean isTriviallyTrue(long cst, int kind) {
+        if (kind == Lincons1.EQ)    return cst == 0;
+        if (kind == Lincons1.SUPEQ) return cst >= 0;
+        if (kind == Lincons1.SUP)   return cst > 0;
+        return false;
     }
 
     private static void appendTerm(StringBuilder sb, boolean first, long co, String name) {

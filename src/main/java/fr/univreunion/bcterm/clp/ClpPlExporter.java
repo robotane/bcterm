@@ -83,6 +83,15 @@ public final class ClpPlExporter {
                                 method, locals, context.nonCyclicInputs(), sharing);
                 BytecodeAliasingAnalysis.Result aliasing =
                         BytecodeAliasingAnalysis.analyze(method, locals);
+                // NOTE: the polyhedral, paper-faithful builder (PolyClpRelationBuilder)
+                // is wired and produces correct verdicts intraprocedurally (main_term
+                // TERMINATES via the faithful strict-decrease), but currently reports
+                // main_cycle as TERMINATES — cTI ranks the cyclic-context expand loop
+                // because, after dropping the (unsound) definite-alias pin, the loop's
+                // path-length constraints are non-strict-but-bounded and cTI leaves the
+                // loop-head term condition unbound (read as "terminates"). Until that
+                // soundness gap is closed, the legacy builder B stays the default.
+                // See pathlength_fidelity_debt memory.
                 List<ClpPlClause> clauses = ClpPlRelationBuilder.build(
                         method, locals, cyclicity, sharing, aliasing, context, resolver);
                 for (ClpPlClause clause : clauses) {

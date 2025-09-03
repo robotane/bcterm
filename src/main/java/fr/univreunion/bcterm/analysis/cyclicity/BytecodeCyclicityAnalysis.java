@@ -98,18 +98,22 @@ public final class BytecodeCyclicityAnalysis {
 
         Map<BasicBlock, List<NC>> before = new LinkedHashMap<BasicBlock, List<NC>>();
         Map<BasicBlock, List<NC>> after = new LinkedHashMap<BasicBlock, List<NC>>();
+        Map<BasicBlock, List<List<String>>> stackBefore =
+                new LinkedHashMap<BasicBlock, List<List<String>>>();
         for (BasicBlock block : blocks) {
             NC in = entry.get(block);
             int[] frame = frameAt.get(block);
             if (in == null || frame == null) continue;
             List<NC> states = new ArrayList<NC>();
             List<NC> afterStates = new ArrayList<NC>();
+            List<List<String>> stacks = new ArrayList<List<String>>();
             transfer(block, block.getInstructions(), frame[0], frame[1],
-                    in, sharing, states, afterStates);
+                    in, sharing, states, afterStates, stacks);
             before.put(block, Collections.unmodifiableList(states));
             after.put(block, Collections.unmodifiableList(afterStates));
+            stackBefore.put(block, Collections.unmodifiableList(stacks));
         }
-        return new Result(entry, before, after);
+        return new Result(entry, before, after, stackBefore);
     }
 
     private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
@@ -181,12 +185,21 @@ public final class BytecodeCyclicityAnalysis {
                                      int nLocals, int mStack,
                                      NC in, BytecodeSharingAnalysis.Result sharing,
                                      List<NC> before, List<NC> after) {
+        return transfer(block, instrs, nLocals, mStack, in, sharing, before, after, null);
+    }
+
+    private static Transfer transfer(BasicBlock block, List<BytecodeInstruction> instrs,
+                                     int nLocals, int mStack,
+                                     NC in, BytecodeSharingAnalysis.Result sharing,
+                                     List<NC> before, List<NC> after,
+                                     List<List<String>> stackBefore) {
         Frame frame = new Frame(nLocals, mStack);
         NC nc = in;
 
         for (int i = 0; i < instrs.size(); i++) {
             BytecodeInstruction instr = instrs.get(i);
             if (before != null) before.add(nc);
+            if (stackBefore != null) stackBefore.add(new ArrayList<String>(frame.stack));
             nc = apply(instr, frame, nc, sharing.before(block, i));
             if (after != null) after.add(nc);
         }
@@ -355,20 +368,39 @@ public final class BytecodeCyclicityAnalysis {
         private final Map<BasicBlock, NC> entryNC;
         private final Map<BasicBlock, List<NC>> beforeInstruction;
         private final Map<BasicBlock, List<NC>> afterInstruction;
+        private final Map<BasicBlock, List<List<String>>> stackBefore;
 
         private Result(Map<BasicBlock, NC> entryNC, Map<BasicBlock, List<NC>> beforeInstruction,
-                       Map<BasicBlock, List<NC>> afterInstruction) {
+                       Map<BasicBlock, List<NC>> afterInstruction,
+                       Map<BasicBlock, List<List<String>>> stackBefore) {
             this.entryNC = Collections.unmodifiableMap(new LinkedHashMap<BasicBlock, NC>(entryNC));
             this.beforeInstruction = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, List<NC>>(beforeInstruction));
             this.afterInstruction = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, List<NC>>(afterInstruction));
+            this.stackBefore = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, List<List<String>>>(stackBefore));
         }
 
         static Result empty() {
             return new Result(Collections.<BasicBlock, NC>emptyMap(),
                     Collections.<BasicBlock, List<NC>>emptyMap(),
-                    Collections.<BasicBlock, List<NC>>emptyMap());
+                    Collections.<BasicBlock, List<NC>>emptyMap(),
+                    Collections.<BasicBlock, List<List<String>>>emptyMap());
+        }
+
+        /**
+         * The analysis's own value-named operand stack just before instruction
+         * {@code i} of {@code block} (index 0 = base).  Lets clients identify the
+         * receiver/value of a getfield/putfield by the analysis's variable names,
+         * so {@link #before} membership tests refer to the right value.
+         */
+        public List<String> stackBefore(BasicBlock block, int instructionIndex) {
+            List<List<String>> states = stackBefore.get(block);
+            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
+                return Collections.<String>emptyList();
+            }
+            return states.get(instructionIndex);
         }
 
         public NC entryNC(BasicBlock block) {
