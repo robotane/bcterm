@@ -14,7 +14,7 @@ analysed bytecode subset.
 | # | Page | Example (entry) | Article verdicts | BCTerm | Status |
 |---|------|-----------------|------------------|--------|--------|
 | 1 | 6 | `Sharing.main_term` — `sh1.expand(sh2)`, disjoint acyclic | all terminate | all terminate | ✅ |
-| 2 | 7 | `Sharing.main_expand_self` — `sh1.expand(sh1.next)`, sharing | main `[inherits]`, expand `[introduces]` | all terminate | ❌ |
+| 2 | 7 | `Sharing.main_expand_self` — `sh1.expand(sh1.next)`, sharing | main `[inherits]`, expand `[introduces]` | **identical** | ✅ |
 | 3 | 7–8 | `Sharing.main_cycle` — `sh1.next.next.next = sh1`, cyclic | main `[inherits]`, expand `[introduces]`, `<init>` terminates | **identical** | ✅ |
 | 4 | 8–9 | `ListEx.main` (Fig 2) — recursive list methods, cyclic arg | all terminate | append/iter/reverse/reverseAcc `[introduces]`, main `[inherits]`; `<init>`, alternate terminate | ⚠️ |
 | 5 | 9 | `Exc.main` (Fig 3) — integer loop with try/catch | terminates | — | ⛔ |
@@ -22,26 +22,42 @@ analysed bytecode subset.
 | 7 | 11 | `Init.main` — `new Init().m(); new Init().n();` | n terminates; m/main `[inherits]`, `A.<init>`/`A.<clinit>` `[introduces]` | — | ⛔ |
 | 8 | 11–12 | `Virtual.main` (Fig 5) — dynamic dispatch over a tree | Div.height `[introduces]`, Internal/Virtual.main `[inherits]` | — | ⛔ |
 
-## Exact reproductions (1 and 3)
+## Exact reproductions (1, 2 and 3)
 
-These are the core path-length + cyclicity examples and reproduce verbatim
-(modulo the entry being named `main_term`/`main_cycle` rather than `main`, and
-`String[]` vs `java.lang.String[]`):
+These are the core path-length examples and reproduce verbatim (modulo the entry
+being named `main_term`/`main_expand_self`/`main_cycle` rather than `main`, and
+`String[]` vs `java.lang.String[]`). Example 2's non-termination comes from
+*sharing* (`other` aliases part of `this`), Example 3's from *cyclicity*; both
+are now caught:
 
 ```
-# Example 1 — Sharing.main_term
+# Example 1 — Sharing.main_term  (disjoint acyclic args)
 All calls to these methods terminate:
   public static Sharing.main_term(String[]):void
   public Sharing.<init>(Sharing)
   public Sharing.expand(Sharing):void
 
-# Example 3 — Sharing.main_cycle
+# Example 2 — Sharing.main_expand_self  (sh1.expand(sh1.next): other shares with this)
+All calls to these methods terminate:
+  public Sharing.<init>(Sharing)
+Some calls to these methods might not terminate:
+  public static Sharing.main_expand_self(String[]):void  [inherits]
+  public Sharing.expand(Sharing):void                    [introduces]
+
+# Example 3 — Sharing.main_cycle  (cyclic argument)
 All calls to these methods terminate:
   public Sharing.<init>(Sharing)
 Some calls to these methods might not terminate:
   public static Sharing.main_cycle(String[]):void  [inherits]
   public Sharing.expand(Sharing):void              [introduces]
 ```
+
+Examples 1 and 2 share the *same* cyclicity context (`expand.__nc_l0_l1`) but
+differ in the *sharing* context: `main_term` proves its two arguments disjoint
+(`__sj_0_1`), so `expand` keeps the strict cursor decrease and terminates;
+`main_expand_self` cannot, so `expand` is analysed with `this`/`other` possibly
+sharing — the destructive `other.next = new …` then grows the list `cursor`
+walks and termination is (correctly) not proved.
 
 The classification is context-sensitive: `expand` is the same method in both
 runs but is reported as terminating under `main_term` (called on disjoint
@@ -52,16 +68,15 @@ context decides the bucket.
 
 ## Gaps surfaced by the comparison
 
-- **Example 2 — unsound (`❌`).** `sh1.expand(sh1.next)` does not terminate
-  (the destructive update `other.next = new …` keeps extending the very list
-  `cursor` walks, because `other` *shares* with `this`). cTI proves
-  `m_main_expand_self` terminating (`COND=1`) because expand is specialised
-  only on **cyclicity** (`__nc_…` contexts), not on **sharing**: with both
-  arguments acyclic we pick the optimistic strict-decrease context. Closing this
-  needs sharing to participate in context specialisation (or a worst-case
-  may-share default at method entry), which would in turn cost precision on
-  Example 1. This is the paper's motivating reason for a *sharing analysis*
-  feeding path-length, and it is the most important gap to close next.
+- **Example 2 — closed (`✅`).** Originally unsound: `sh1.expand(sh1.next)`
+  diverges (the destructive `other.next = new …` extends the list `cursor`
+  walks, since `other` shares with `this`), yet it was proved terminating
+  because context specialisation keyed only on cyclicity. Fixed by adding a
+  **sharing dimension** to the call context (`ClpPlContext` now records which
+  callee input pairs the caller proves disjoint). The callee's entry sharing
+  defaults to the sound worst case (all reference parameters may share) and is
+  refined to disjoint only where the caller proves it — so Example 1 keeps full
+  precision while Example 2 is correctly flagged.
 
 - **Example 4 — imprecise but sound (`⚠️`).** All `ListEx` methods terminate in
   the paper. We prove `alternate` (recursive) and `<init>`, but report

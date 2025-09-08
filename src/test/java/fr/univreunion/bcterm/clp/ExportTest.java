@@ -127,11 +127,12 @@ public class ExportTest {
 
     @Test
     public void test_fallthroughPredicate_cursorDecreases() {
-        // In the acyclic context [0, 1] the loop body's getfield
+        // In the acyclic, disjoint-arguments context the loop body's getfield
         // (cursor = cursor.next) strictly decreases the cursor path length.
         // The polyhedral builder emits this as "LIk - LOk - 1 >= 0"
         // (input length >= output length + 1).
-        String expandSection = extractMethodSection(clp, "% Method expand(Sharing):void context [0, 1]");
+        String expandSection = extractMethodSection(clp,
+                "% Method expand(Sharing):void context __nc_l0_l1__sj_0_1");
         assertTrue("expand body has strict path-length decrease (LIk - LOk - 1 >= 0)",
                 expandSection.matches("(?s).*LI\\d+ - LO\\d+ - 1 >= 0.*"));
     }

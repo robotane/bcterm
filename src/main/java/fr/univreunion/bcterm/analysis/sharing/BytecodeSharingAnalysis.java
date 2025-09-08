@@ -41,6 +41,19 @@ public final class BytecodeSharingAnalysis {
     private BytecodeSharingAnalysis() {}
 
     public static Result analyze(Method method, int initLocals) {
+        return analyze(method, initLocals, Collections.<Long>emptySet());
+    }
+
+    /**
+     * Sharing analysis with a caller-supplied <em>may-share</em> seed.
+     *
+     * @param maySharePairs unordered pairs {@code i*1000 + j} (i &lt; j) of input
+     *        local slots that <em>may</em> share at method entry. Reference
+     *        parameters not connected by such a pair are taken to be disjoint at
+     *        entry (the precise, call-context-specialised case); passing every
+     *        reference pair models the sound worst case for an unknown caller.
+     */
+    public static Result analyze(Method method, int initLocals, Set<Long> maySharePairs) {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
@@ -48,7 +61,7 @@ public final class BytecodeSharingAnalysis {
         Map<BasicBlock, int[]> frameAt = computeFrames(cfg, blocks.get(0), initLocals);
         Map<BasicBlock, Sh> entry = new LinkedHashMap<BasicBlock, Sh>();
         BasicBlock start = blocks.get(0);
-        entry.put(start, initialSharing(method, initLocals));
+        entry.put(start, initialSharing(method, initLocals, maySharePairs));
 
         boolean changed;
         int guard = 0;
@@ -118,14 +131,25 @@ public final class BytecodeSharingAnalysis {
         return frameAt;
     }
 
-    private static Sh initialSharing(Method method, int initLocals) {
+    private static Sh initialSharing(Method method, int initLocals, Set<Long> maySharePairs) {
         Sh sh = Sh.empty();
         List<String> types = initialLocalTypes(method, initLocals);
         for (int i = 0; i < initLocals; i++) {
             String type = i < types.size() ? types.get(i) : null;
-            if (isReferenceLike(type)) {
-                String v = "l" + i;
-                sh = sh.union(Sh.pair(v, v));
+            if (isReferenceLike(type)) sh = sh.union(Sh.pair("l" + i, "l" + i));
+        }
+        // Cross-parameter sharing for every reference pair the caller could not
+        // prove disjoint. Without this seed, distinct reference parameters are
+        // assumed independent, which is unsound when a caller passes aliasing
+        // arguments (e.g. sh1.expand(sh1.next)).
+        for (Long key : maySharePairs) {
+            long k = key.longValue();
+            int i = (int) (k / 1000L), j = (int) (k % 1000L);
+            if (i < 0 || j < 0 || i >= initLocals || j >= initLocals) continue;
+            String ti = i < types.size() ? types.get(i) : null;
+            String tj = j < types.size() ? types.get(j) : null;
+            if (isReferenceLike(ti) && isReferenceLike(tj)) {
+                sh = sh.union(Sh.pair("l" + i, "l" + j));
             }
         }
         return sh;
@@ -305,6 +329,19 @@ public final class BytecodeSharingAnalysis {
 
     public static boolean shares(Sh sh, String a, String b) {
         return varsSharingWith(sh, a).contains(b);
+    }
+
+    /**
+     * Whether {@code v} is a tracked reference in {@code sh} (it occurs in some
+     * sharing pair — at least its self-pair). Untracked names must be treated as
+     * <em>possibly sharing</em>, never as proven disjoint.
+     */
+    public static boolean isTracked(Sh sh, String v) {
+        if (sh == null) return false;
+        for (SharingPair p : sh.getPairs()) {
+            if (p.a.equals(v) || p.b.equals(v)) return true;
+        }
+        return false;
     }
 
     private static Sh remap(Transfer out, int succLocals, int succStack) {

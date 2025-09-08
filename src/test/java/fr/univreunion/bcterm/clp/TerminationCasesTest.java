@@ -132,13 +132,13 @@ public class TerminationCasesTest {
     @Test
     public void structural_copyUntilNull_loopCursorDecrease() {
         // cyclic context [1]: non-strict cursor (LI2 - LO2 >= 0), no strict form.
-        String cyclic = constraintBlockOf("b_copyUntilNull_4__nc_l1_ft(");
+        String cyclic = constraintBlockOf("b_copyUntilNull_4__nc_l1__sj_0_1_ft(");
         assertTrue("cyclic copyUntilNull keeps a non-strict cursor bound",
                 cyclic.contains("LI2 - LO2 >= 0"));
         assertFalse("cyclic copyUntilNull must NOT have a strict cursor decrease",
                 cyclic.contains("LI2 - LO2 - 1 >= 0"));
         // acyclic context [0, 1]: strict cursor decrease (LI2 - LO2 - 1 >= 0).
-        String acyclic = constraintBlockOf("b_copyUntilNull_4__nc_l0_l1_ft(");
+        String acyclic = constraintBlockOf("b_copyUntilNull_4__nc_l0_l1__sj_0_1_ft(");
         assertTrue("acyclic copyUntilNull has a strict cursor decrease",
                 acyclic.contains("LI2 - LO2 - 1 >= 0"));
     }
@@ -149,9 +149,9 @@ public class TerminationCasesTest {
         // post-call value) must be suppressed: its constraint block references
         // only locals/outputs, never an input-stack SI value.
         assertFalse("cyclic copyUntilNull loop tail must drop the free-value growth bound",
-                constraintBlockOf("b_copyUntilNull_4__nc_l1_ft(").contains("SI"));
+                constraintBlockOf("b_copyUntilNull_4__nc_l1__sj_0_1_ft(").contains("SI"));
         assertFalse("acyclic copyUntilNull loop tail must drop the free-value growth bound",
-                constraintBlockOf("b_copyUntilNull_4__nc_l0_l1_ft(").contains("SI"));
+                constraintBlockOf("b_copyUntilNull_4__nc_l0_l1__sj_0_1_ft(").contains("SI"));
     }
 
     @Test

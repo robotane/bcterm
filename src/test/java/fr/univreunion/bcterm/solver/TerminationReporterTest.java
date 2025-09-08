@@ -74,13 +74,28 @@ public class TerminationReporterTest {
     }
 
     @Test
+    public void example2_sharingArgument_expandIntroducesMainInherits() {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        // sh1.expand(sh1.next): the argument SHARES with the receiver, so the
+        // destructive update inside expand keeps extending the iterated list.
+        // Non-termination here comes from sharing, not cyclicity — it is caught
+        // by the disjointness dimension of the call context.
+        String report = TerminationReporter.report(program, plFile, new BinTermProver(), "main_expand_self");
+        assertTrue("divergence section present", report.contains("might not terminate"));
+        assertTrue("expand introduces non-termination",
+                line(report, "Sharing.expand(").contains("[introduces]"));
+        assertTrue("main_expand_self inherits non-termination",
+                line(report, "main_expand_self").contains("[inherits]"));
+    }
+
+    @Test
     public void example3_cyclicArgument_expandIntroducesMainInherits() {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
         String report = TerminationReporter.report(program, plFile, new BinTermProver(), "main_cycle");
         assertTrue("divergence section present", report.contains("might not terminate"));
         // expand owns the loop -> introduces; main only calls it -> inherits.
         assertTrue("expand introduces non-termination",
-                line(report, "expand").contains("[introduces]"));
+                line(report, "Sharing.expand(").contains("[introduces]"));
         assertTrue("main_cycle inherits non-termination",
                 line(report, "main_cycle").contains("[inherits]"));
         // The constructor always terminates.

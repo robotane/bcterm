@@ -14,6 +14,7 @@ import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
+import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
@@ -73,12 +74,12 @@ public final class ClpPlExporter {
                 sb.append("% Method ").append(method.getName())
                   .append(method.getSignature());
                 if (context != ClpPlContext.DEFAULT) {
-                    sb.append(" context ").append(context);
+                    sb.append(" context ").append(context.suffix());
                 }
                 sb.append('\n');
 
                 BytecodeSharingAnalysis.Result sharing =
-                        BytecodeSharingAnalysis.analyze(method, locals);
+                        BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
                 BytecodeCyclicityAnalysis.Result cyclicity =
                         BytecodeCyclicityAnalysis.analyze(
                                 method, locals, context.nonCyclicInputs(), sharing);
@@ -149,13 +150,13 @@ public final class ClpPlExporter {
         return new ClpPlRelationBuilder.CallTargetResolver() {
             @Override
             public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
-                                                           List<String> callArgs, NC ncBefore) {
+                                                           List<String> callArgs, NC ncBefore, Sh shBefore) {
                 String calleeName = ClpPlRelationBuilder.sanitizeMethodName(call.getMethodName());
                 ClpPlContext context = ClpPlContext.DEFAULT;
                 try {
                     Method callee = program.getMethod(call.getMethodName());
                     Integer locals = initLocals.get(callee);
-                    if (locals != null) context = contextForCall(callArgs, ncBefore, locals.intValue());
+                    if (locals != null) context = contextForCall(callArgs, ncBefore, shBefore, locals.intValue());
                     String methodFunctor = "m_" + calleeName + context.suffix();
                     String firstBlock = callee.getStartBlock() == null
                             ? "b_" + calleeName + "_1" + context.suffix()
@@ -174,7 +175,7 @@ public final class ClpPlExporter {
             Method method, int locals, ClpPlContext context) {
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
         BytecodeSharingAnalysis.Result sharing =
-                BytecodeSharingAnalysis.analyze(method, locals);
+                BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
         BytecodeCyclicityAnalysis.Result cyclicity =
                 BytecodeCyclicityAnalysis.analyze(
                         method, locals, context.nonCyclicInputs(), sharing);
@@ -195,7 +196,8 @@ public final class ClpPlExporter {
                         if (calleeLocals != null) {
                             List<String> callArgs = callArgs(sim, call);
                             ClpPlContext calleeContext = contextForCall(
-                                    callArgs, cyclicity.before(block, i), calleeLocals.intValue());
+                                    callArgs, cyclicity.before(block, i), sharing.before(block, i),
+                                    calleeLocals.intValue());
                             result.add(new MethodContext(callee, calleeContext));
                         }
                     } catch (IllegalArgumentException ignored) {}
@@ -206,13 +208,55 @@ public final class ClpPlExporter {
         return result;
     }
 
-    private static ClpPlContext contextForCall(List<String> callArgs, NC ncBefore, int calleeLocals) {
+    private static ClpPlContext contextForCall(List<String> callArgs, NC ncBefore,
+            Sh shBefore, int calleeLocals) {
         Set<Integer> nc = new LinkedHashSet<Integer>();
         int limit = Math.min(callArgs.size(), calleeLocals);
         for (int i = 0; i < limit; i++) {
             if (isNonCyclic(callArgs.get(i), ncBefore)) nc.add(Integer.valueOf(i));
         }
-        return ClpPlContext.of(nc);
+        // Callee input pairs the caller proves disjoint (not sharing) at this site.
+        Set<Long> disjoint = new LinkedHashSet<Long>();
+        for (int i = 0; i < limit; i++) {
+            for (int j = i + 1; j < limit; j++) {
+                if (provenDisjoint(shBefore, callArgs.get(i), callArgs.get(j))) {
+                    disjoint.add(Long.valueOf(ClpPlContext.pairKey(i, j)));
+                }
+            }
+        }
+        return ClpPlContext.of(nc, disjoint);
+    }
+
+    /**
+     * Whether the sharing state proves the two actual arguments disjoint. Both
+     * must be tracked references that do not share; an untracked name (e.g. a
+     * mid-block value the positional naming does not capture) is conservatively
+     * treated as possibly sharing, so it is never reported disjoint.
+     */
+    private static boolean provenDisjoint(Sh sh, String clpA, String clpB) {
+        if (sh == null) return false;
+        String a = toCyclicityName(clpA), b = toCyclicityName(clpB);
+        if (a == null || b == null) return false;
+        if (!BytecodeSharingAnalysis.isTracked(sh, a) || !BytecodeSharingAnalysis.isTracked(sh, b)) {
+            return false;
+        }
+        return !BytecodeSharingAnalysis.shares(sh, a, b);
+    }
+
+    /**
+     * The may-share seed for analysing {@code method} in {@code context}: every
+     * pair of input locals except those the context records as disjoint. The
+     * default context (no disjoint pair) yields the sound worst case — all pairs
+     * may share.
+     */
+    private static Set<Long> maySharePairs(int initLocals, ClpPlContext context) {
+        Set<Long> may = new LinkedHashSet<Long>();
+        for (int i = 0; i < initLocals; i++) {
+            for (int j = i + 1; j < initLocals; j++) {
+                if (!context.disjoint(i, j)) may.add(Long.valueOf(ClpPlContext.pairKey(i, j)));
+            }
+        }
+        return may;
     }
 
     private static boolean isNonCyclic(String clpVar, NC nc) {

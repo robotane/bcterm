@@ -53,7 +53,8 @@ public final class ClpPlRelationBuilder {
     private ClpPlRelationBuilder() {}
 
     public interface CallTargetResolver {
-        CallTarget resolve(Method caller, CallInstruction call, List<String> callArgs, NC ncBefore);
+        CallTarget resolve(Method caller, CallInstruction call, List<String> callArgs,
+                           NC ncBefore, Sh shBefore);
     }
 
     public static final class CallTarget {
@@ -110,7 +111,7 @@ public final class ClpPlRelationBuilder {
                 new CallTargetResolver() {
                     @Override
                     public CallTarget resolve(Method caller, CallInstruction call,
-                                              List<String> callArgs, NC ncBefore) {
+                                              List<String> callArgs, NC ncBefore, Sh shBefore) {
                         String calleeName = sanitize(call.getMethodName());
                         return new CallTarget("m_" + calleeName,
                                 resolveCalleeFirstBlock(calleeName, caller, call, ClpPlContext.DEFAULT));
@@ -305,7 +306,8 @@ public final class ClpPlRelationBuilder {
         for (int i = Math.max(0, base); i < sq; i++) callArgs.add(stackArr[i]);
 
         NC ncAtCall = cyclicity.before(block, callIdx);
-        CallTarget target = callResolver.resolve(method, call, callArgs, ncAtCall);
+        CallTarget target = callResolver.resolve(method, call, callArgs, ncAtCall,
+                sharing.before(block, callIdx));
         CallEffectData callEffects = callEffectData(method, call,
                 sharing.before(block, callIdx), aliasing.before(block, callIdx),
                 simBefore.locals.size(), simBefore.stack.size());

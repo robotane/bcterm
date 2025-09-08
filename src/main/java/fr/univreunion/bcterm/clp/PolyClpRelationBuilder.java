@@ -201,13 +201,14 @@ public final class PolyClpRelationBuilder {
         // in valid bytecode, so binding them to 0 is sound.
         for (int k = p + 1; k < calleeN; k++) calleeArgs.add("0");
 
-        // Context detection (acyclic specialisation) keys off the cyclicity status
-        // of the actual arguments, named by stack position so the resolver's
-        // cyclicity-name mapping ("S<pos>" -> "s<pos>") matches the NC set.
+        // Context detection (acyclic + disjointness specialisation) keys off the
+        // cyclicity status and pairwise sharing of the actual arguments, named by
+        // stack position so the resolver's name mapping ("S<pos>" -> "s<pos>")
+        // matches the NC set and the sharing state's canonical block-entry names.
         List<String> resolverArgs = new ArrayList<String>();
         for (int k = 0; k <= p; k++) resolverArgs.add("S" + (argBase + k));
         CallTarget target = callResolver.resolve(method, call, resolverArgs,
-                cyclicity.before(block, callIdx));
+                cyclicity.before(block, callIdx), sharing.before(block, callIdx));
 
         // Clause 6 — divergent call: enter the callee's first block directly.
         result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
