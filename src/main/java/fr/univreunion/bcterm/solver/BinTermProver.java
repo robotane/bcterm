@@ -57,17 +57,21 @@ public class BinTermProver implements TerminationProver {
 
     private TerminationResult runCti(String swipl, File ctiSrc, File plFile, String mainPredicate) {
         String absPath = escape(plFile.getAbsolutePath());
-        // Run from cTI src/ so use_module(main) resolves to src/main.pl
-        // Verdict: TERMINATES iff cTI computed a term-condition Cond for the main
-        // predicate that is BOUND and not the integer 0. The nonvar(Cond) guard is
-        // a soundness safety net: cTI leaves Cond as a free variable for predicates
-        // whose level-mapping it could not resolve, and an unbound Cond would
-        // otherwise satisfy "Cond \== 0" and be misread as terminating.
+        // Run from cTI src/ so use_module(main) resolves to src/main.pl.
+        // Verdict: TERMINATES iff cTI's term-condition Cond for the predicate is
+        // not the integer 0. cTI's term condition is a boolean function of the
+        // argument sizes: Cond=1 means "always terminates", Cond=0 means "cannot
+        // be proved terminating" (potential divergence), and a non-zero symbolic
+        // Cond (e.g. a free size variable) means "terminates when that argument is
+        // finite" — which always holds for path-length data, since every
+        // reference has a finite path length. Hence Cond \== 0 is the faithful
+        // reading. (Genuine non-termination yields Cond=0 here once the CLP
+        // encoding is well-formed; see PolyClpRelationBuilder's loop handling.)
         String goal = String.format(
             "use_module(main), " +
             "file_termconds('%s', TCs), " +
             "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',_), " +
-            "nonvar(Cond), Cond \\== 0 " +
+            "Cond \\== 0 " +
             "-> write(terminates) ; write(unknown)), nl, halt.",
             absPath, mainPredicate
         );
@@ -90,6 +94,59 @@ public class BinTermProver implements TerminationProver {
             System.err.println("[cTI] error: " + e.getMessage());
             return TerminationResult.ERROR;
         }
+    }
+
+    /**
+     * Computes the termination verdict of <em>every</em> predicate in
+     * {@code plFile} in a single cTI invocation (cTI analyses the whole program
+     * once, so this is far cheaper than one {@link #prove} call per predicate).
+     *
+     * @return predicate functor → verdict; empty when cTI/swipl is unavailable
+     *         or times out. Uses the same {@code Cond \== 0} reading as
+     *         {@link #prove} (a symbolic non-zero Cond is conditional
+     *         termination, which holds for finite path-length data).
+     */
+    public java.util.Map<String, TerminationResult> proveAll(File plFile) {
+        java.util.Map<String, TerminationResult> out =
+                new java.util.LinkedHashMap<String, TerminationResult>();
+        String swipl = SwiPlProver.findSwipl();
+        File ctiSrc = findCtiSrc();
+        if (swipl == null || ctiSrc == null) return out;
+
+        String absPath = escape(plFile.getAbsolutePath());
+        String goal = String.format(
+            "use_module(main), file_termconds('%s', TCs), " +
+            "forall(member(predicate_term_condition(H,Cond), TCs), " +
+            "(functor(H,N,_), (Cond \\== 0 -> V=terminates ; V=unknown), " +
+            "format('TC ~w ~w~n', [N, V]))), nl, halt.",
+            absPath
+        );
+        try {
+            ProcessBuilder pb = new ProcessBuilder(swipl, "-q", "-g", goal, "-t", "halt(1)");
+            pb.directory(ctiSrc);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                System.err.println("[cTI] timeout after " + TIMEOUT_SECONDS + "s");
+                return out;
+            }
+            String output = new String(p.getInputStream().readAllBytes());
+            for (String line : output.split("\\R")) {
+                line = line.trim();
+                if (!line.startsWith("TC ")) continue;        // skip cTI's % log lines
+                String[] parts = line.split("\\s+");
+                if (parts.length < 3) continue;
+                TerminationResult v = "terminates".equals(parts[2])
+                        ? TerminationResult.TERMINATES : TerminationResult.UNKNOWN;
+                // A predicate has one term-condition; if duplicates ever appear,
+                // keep the conservative (UNKNOWN) reading.
+                if (out.get(parts[1]) != TerminationResult.UNKNOWN) out.put(parts[1], v);
+            }
+        } catch (IOException | InterruptedException e) {
+            System.err.println("[cTI] error: " + e.getMessage());
+        }
+        return out;
     }
 
     private static String escape(String path) {

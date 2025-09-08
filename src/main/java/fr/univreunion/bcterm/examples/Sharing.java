@@ -33,4 +33,13 @@ public class Sharing {
 
         d.expand(c);
     }
+
+    // Paper Example 2 (p.7): sh1 is finite, but expand is called on a structure
+    // that SHARES with sh1 (other = sh1.next), so the destructive update inside
+    // expand keeps extending the list that cursor iterates — it does not
+    // terminate. Non-termination here comes from sharing, not from cyclicity.
+    public static void main_expand_self(String[] args) {
+        Sharing sh1 = new Sharing(new Sharing(new Sharing(null)));
+        sh1.expand(sh1.next);
+    }
 }

@@ -133,6 +133,7 @@ public final class ClassFileImporter {
                 String sig = buildSignature(mn.desc);
                 String returnType = parseReturnType(sig);
                 Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
+                method.setAccessFlags(mn.access);
                 program.addMethod(method);
             }
         } catch (Exception e) {

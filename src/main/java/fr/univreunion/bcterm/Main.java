@@ -10,6 +10,7 @@ import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
@@ -69,6 +70,22 @@ public final class Main {
             System.err.println("No methods matched" + (filterMethod != null ? " '" + filterMethod + "'" : ""));
             System.exit(1);
         }
+
+        // --- Article-style report (Spoto-Mesnard-Payet TOPLAS 2010, §2) ---
+        // For each chosen entry method, classify every reachable method as
+        // terminating / introducing / inheriting non-termination.
+        for (Method m : program.getMethods().values()) {
+            if (filterMethod != null && !m.getName().equals(filterMethod)) continue;
+            if (filterMethod == null && !isEntryMethod(m)) continue;
+            System.out.println();
+            System.out.println("=== Termination report from entry " + m.getName() + " ===");
+            System.out.print(TerminationReporter.report(program, plFile, prover, m.getName()));
+        }
+    }
+
+    /** Entry candidates for the report when no method is specified: {@code main}-style methods. */
+    private static boolean isEntryMethod(Method m) {
+        return m.isStatic() && m.getName().startsWith("main");
     }
 
     private static File plFileFor(File classFile) {

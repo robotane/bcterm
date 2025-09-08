@@ -25,6 +25,8 @@ public final class Method {
     private final TypeEnvironment inputTypes;
     private final String outputType;
     private Program program;
+    /** JVM access flags ({@link java.lang.reflect.Modifier}); -1 when unknown. */
+    private int accessFlags = -1;
 
     public Method(String name, String signature, CFG cfg,
                   TypeEnvironment inputTypes, String outputType) {
@@ -61,6 +63,31 @@ public final class Method {
 
     public void setProgram(Program program) {
         this.program = program;
+    }
+
+    public int getAccessFlags() {
+        return accessFlags;
+    }
+
+    public void setAccessFlags(int accessFlags) {
+        this.accessFlags = accessFlags;
+    }
+
+    public boolean isStatic() {
+        return accessFlags >= 0 && java.lang.reflect.Modifier.isStatic(accessFlags);
+    }
+
+    /**
+     * Java-source visibility keyword for this method's access flags
+     * ({@code "public"}, {@code "protected"}, {@code "private"}, or
+     * {@code "package"} for default access). Empty when flags are unknown.
+     */
+    public String visibility() {
+        if (accessFlags < 0) return "";
+        if (java.lang.reflect.Modifier.isPublic(accessFlags)) return "public";
+        if (java.lang.reflect.Modifier.isProtected(accessFlags)) return "protected";
+        if (java.lang.reflect.Modifier.isPrivate(accessFlags)) return "private";
+        return "package";
     }
 
     public BasicBlock getStartBlock() {
