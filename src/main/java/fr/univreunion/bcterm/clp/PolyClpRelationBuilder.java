@@ -100,13 +100,41 @@ public final class PolyClpRelationBuilder {
         result.add(new ClpPlClause(methodFunctor(mName, context), mArgs,
                 new ArrayList<String>(), one(entryAtom)));
 
+        Set<BasicBlock> looping = blocksOnCycle(cfg);
         for (BasicBlock block : blocks) {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
             buildBlock(result, program, method, mName, block, cfg, n, mIn.intValue(),
-                    stackAt, cyclicity, sharing, aliasing, typing, context, callResolver);
+                    stackAt, looping.contains(block),
+                    cyclicity, sharing, aliasing, typing, context, callResolver);
         }
         return result;
+    }
+
+    /**
+     * Blocks that lie on a CFG cycle (a block that can reach itself through
+     * successor edges). Used to decide whether a call block's post-call tail
+     * belongs to a loop: only then is a putfield growth bound over an
+     * unknown-length value suppressed (see {@link #composeTail}).
+     */
+    private static Set<BasicBlock> blocksOnCycle(CFG cfg) {
+        Set<BasicBlock> onCycle = new LinkedHashSet<BasicBlock>();
+        for (BasicBlock b : cfg.getBlocks()) {
+            if (reaches(cfg, b, b)) onCycle.add(b);
+        }
+        return onCycle;
+    }
+
+    /** True iff {@code target} is reachable from a successor of {@code start}. */
+    private static boolean reaches(CFG cfg, BasicBlock start, BasicBlock target) {
+        Deque<BasicBlock> q = new ArrayDeque<BasicBlock>(cfg.successorsOf(start));
+        Set<BasicBlock> seen = new HashSet<BasicBlock>();
+        while (!q.isEmpty()) {
+            BasicBlock b = q.poll();
+            if (b == target) return true;
+            if (seen.add(b)) q.addAll(cfg.successorsOf(b));
+        }
+        return false;
     }
 
     // =========================================================================
@@ -115,7 +143,7 @@ public final class PolyClpRelationBuilder {
 
     private static void buildBlock(List<ClpPlClause> result, Program program,
             Method method, String mName, BasicBlock block, CFG cfg,
-            int n, int mIn, Map<BasicBlock, Integer> stackAt,
+            int n, int mIn, Map<BasicBlock, Integer> stackAt, boolean blockInLoop,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
@@ -224,7 +252,7 @@ public final class PolyClpRelationBuilder {
 
             // Fallthrough clause(s): compose the tail and branch to successors.
             PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
-                    cyclicity, sharing, aliasing, typing);
+                    blockInLoop, cyclicity, sharing, aliasing, typing);
             int mOut = cTail.getSo();
             List<String> ftHead = headArgs(n, mPost);
             PolyToClp.Emitted emTail = PolyToClp.emit(cTail, "LI", "SI", "LO", "SO");
@@ -266,7 +294,8 @@ public final class PolyClpRelationBuilder {
         PLPolyhedron c = identity(n, mIn, tf, al);
         int m = mIn;
         for (int i = from; i < to; i++) {
-            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, cyclicity, sharing, typing);
+            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, true,
+                    cyclicity, sharing, typing);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -277,9 +306,25 @@ public final class PolyClpRelationBuilder {
      * Composes the post-call tail. The post-call input frame's variable types
      * are not tracked precisely (delegation), so the entry identity carries no
      * non-negativity here; the per-instruction denotations still apply.
+     *
+     * <p><b>Value-length unknown across the call, inside a loop.</b> A
+     * {@code putfield} in the post-call tail stores a value whose path length is
+     * a post-call survivor (e.g. a freshly-constructed node whose {@code <init>}
+     * we modelled by CLP delegation, not by a Def 51 callee summary). Its path
+     * length is therefore <em>unknown</em> here, so the Def 37 growth bound
+     * {@code li_i + si_value ≥ lo_i} references a free variable. In straight-line
+     * code cTI handles that fine (the caller pins {@code si_value} to a constant
+     * and the bound stays useful), but when the call block lies on a CFG cycle
+     * the {@code _ft} predicate is recursive and the free {@code si_value}
+     * derails cTI's level-mapping into a spurious ranking (the unbounded
+     * term-condition is read as "terminates"). We therefore pass
+     * {@code valueKnown = !blockInLoop}: only inside a loop is the growth bound
+     * dropped. Dropping an upper bound only <em>enlarges</em> the polyhedron, so
+     * this is a sound over-approximation; the precise bound returns once the
+     * Def 51 callee summary threads the value's length through the call.
      */
     private static PLPolyhedron composeTail(BasicBlock block, int n, int mPost,
-            int from, int to,
+            int from, int to, boolean blockInLoop,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
@@ -287,7 +332,8 @@ public final class PolyClpRelationBuilder {
         PLPolyhedron c = identity(n, mPost, null, null);
         int m = mPost;
         for (int i = from; i < to; i++) {
-            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, cyclicity, sharing, typing);
+            PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, !blockInLoop,
+                    cyclicity, sharing, typing);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -307,7 +353,7 @@ public final class PolyClpRelationBuilder {
     // =========================================================================
 
     private static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
-            int idx, int n, int m,
+            int idx, int n, int m, boolean valueKnown,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeTypeAnalysis.Result typing) {
@@ -349,7 +395,7 @@ public final class PolyClpRelationBuilder {
                     null, null, null);
         }
         if (instr instanceof PutFieldInstruction) {
-            return putfield(block, idx, n, m, sharing, typing);
+            return putfield(block, idx, n, m, valueKnown, sharing, typing);
         }
         if (instr instanceof IfEqOfTypeInstruction) {
             return PathLengthDenotation.denotIfeq(n, m, null, null, null);
@@ -369,6 +415,7 @@ public final class PolyClpRelationBuilder {
     }
 
     private static PLPolyhedron putfield(BasicBlock block, int idx, int n, int m,
+            boolean valueKnown,
             BytecodeSharingAnalysis.Result sharing, BytecodeTypeAnalysis.Result typing) {
         TypeFrame tf = typing != null ? typing.before(block, idx) : null;
         Ty valTy = tf != null ? tf.stack(m - 1) : Ty.UNKNOWN;
@@ -381,7 +428,12 @@ public final class PolyClpRelationBuilder {
         // value is a reference (REF) or unknown.
         String receiver = "s" + (m - 2);
         String value = "s" + (m - 1);
-        boolean recvShareVal = (valTy == Ty.UNKNOWN)
+        // When the stored value's path length is unknown (a post-call survivor,
+        // see composeTail), the growth bound li_i + si_value ≥ lo_i references a
+        // free unbounded variable that derails cTI's ranking; suppress it by
+        // taking the no-growth branch (sound: it only drops an upper bound).
+        boolean recvShareVal = !valueKnown
+                || (valTy == Ty.UNKNOWN)
                 || (sh != null && BytecodeSharingAnalysis.shares(sh, receiver, value));
         Set<Integer> L = new LinkedHashSet<Integer>();
         for (int j = 0; j < n; j++) {

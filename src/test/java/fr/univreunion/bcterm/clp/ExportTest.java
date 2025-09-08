@@ -106,18 +106,19 @@ public class ExportTest {
 
     @Test
     public void test_clause4_ifNeConstraint_cursorNonNull() {
-        // expand's IfNe (cursor != null) branch: top of stack >= 1
+        // expand's IfNe (cursor != null) branch: a non-null reference has
+        // path length >= 1, which the polyhedral builder emits as "SI0 - 1 >= 0".
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand loop branch has S >= 1 (cursor non-null)",
-                expandSection.contains("S0 >= 1") || expandSection.contains(">= 1"));
+        assertTrue("expand loop branch has cursor path-length >= 1 (SI0 - 1 >= 0)",
+                expandSection.contains("SI0 - 1 >= 0"));
     }
 
     @Test
     public void test_clause4_ifEqConstraint_cursorNull() {
         // expand's IfEq (cursor == null) branch: top of stack = 0
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand exit branch has S = 0 (cursor null)",
-                expandSection.contains("S0 = 0"));
+        assertTrue("expand exit branch has cursor null (SI0 = 0)",
+                expandSection.contains("SI0 = 0"));
     }
 
     // -----------------------------------------------------------------------
@@ -126,13 +127,13 @@ public class ExportTest {
 
     @Test
     public void test_fallthroughPredicate_cursorDecreases() {
-        // The expand loop body calls getfield (cursor = cursor.next)
-        // Constraint: old_cursor >= new_cursor + 1  (i.e., L >= T + 1)
+        // In the acyclic context [0, 1] the loop body's getfield
+        // (cursor = cursor.next) strictly decreases the cursor path length.
+        // The polyhedral builder emits this as "LIk - LOk - 1 >= 0"
+        // (input length >= output length + 1).
         String expandSection = extractMethodSection(clp, "% Method expand(Sharing):void context [0, 1]");
-        // At least one decreasing constraint of the form X >= Y + 1
-        assertTrue("expand fallthrough has decreasing path-length constraint",
-                expandSection.contains(">= T0 + 1") || expandSection.contains(">= T1 + 1")
-                || expandSection.matches("(?s).*[A-Z]\\w* >= \\w+ \\+ 1.*"));
+        assertTrue("expand body has strict path-length decrease (LIk - LOk - 1 >= 0)",
+                expandSection.matches("(?s).*LI\\d+ - LO\\d+ - 1 >= 0.*"));
     }
 
     // -----------------------------------------------------------------------

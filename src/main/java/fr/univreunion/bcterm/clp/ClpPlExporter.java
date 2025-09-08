@@ -14,6 +14,7 @@ import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
+import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -38,8 +39,8 @@ import fr.univreunion.bcterm.program.Program;
  *
  * <p>Def 53 of Spoto-Mesnard-Payet TOPLAS 2010, p.43: six families of
  * clauses per block, including the <em>divergent call</em> (clause #6)
- * that was absent from the legacy system and whose absence caused
- * {@code main_cycle} to be wrongly reported as TERMINATES.
+ * that was absent from the legacy system and whose absence caused cyclic
+ * entry points to be wrongly reported as TERMINATES.
  *
  * <p>The emitted Prolog file can be fed directly to cTI or BinTerm via
  * {@link fr.univreunion.bcterm.solver.BinTermProver}.
@@ -83,17 +84,17 @@ public final class ClpPlExporter {
                                 method, locals, context.nonCyclicInputs(), sharing);
                 BytecodeAliasingAnalysis.Result aliasing =
                         BytecodeAliasingAnalysis.analyze(method, locals);
-                // NOTE: the polyhedral, paper-faithful builder (PolyClpRelationBuilder)
-                // is wired and produces correct verdicts intraprocedurally (main_term
-                // TERMINATES via the faithful strict-decrease), but currently reports
-                // main_cycle as TERMINATES — cTI ranks the cyclic-context expand loop
-                // because, after dropping the (unsound) definite-alias pin, the loop's
-                // path-length constraints are non-strict-but-bounded and cTI leaves the
-                // loop-head term condition unbound (read as "terminates"). Until that
-                // soundness gap is closed, the legacy builder B stays the default.
-                // See pathlength_fidelity_debt memory.
-                List<ClpPlClause> clauses = ClpPlRelationBuilder.build(
-                        method, locals, cyclicity, sharing, aliasing, context, resolver);
+                BytecodeTypeAnalysis.Result typing =
+                        BytecodeTypeAnalysis.analyze(method, locals);
+                // Default builder: the polyhedral, paper-faithful PolyClpRelationBuilder
+                // (Def 36/37/53, Spoto-Mesnard-Payet TOPLAS 2010). It composes the
+                // per-instruction path-length denotations into one polyhedron per block
+                // and emits Def 53 clauses (5)/(6) with the faithful strict/non-strict
+                // getfield decrease. The legacy symbolic builder B
+                // (ClpPlRelationBuilder) is retained for comparison/regression only.
+                List<ClpPlClause> clauses = PolyClpRelationBuilder.build(
+                        method, locals, cyclicity, sharing, aliasing, typing, context,
+                        resolver, program);
                 for (ClpPlClause clause : clauses) {
                     sb.append(clause).append('\n');
                 }

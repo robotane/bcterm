@@ -58,10 +58,16 @@ public class BinTermProver implements TerminationProver {
     private TerminationResult runCti(String swipl, File ctiSrc, File plFile, String mainPredicate) {
         String absPath = escape(plFile.getAbsolutePath());
         // Run from cTI src/ so use_module(main) resolves to src/main.pl
+        // Verdict: TERMINATES iff cTI computed a term-condition Cond for the main
+        // predicate that is BOUND and not the integer 0. The nonvar(Cond) guard is
+        // a soundness safety net: cTI leaves Cond as a free variable for predicates
+        // whose level-mapping it could not resolve, and an unbound Cond would
+        // otherwise satisfy "Cond \== 0" and be misread as terminating.
         String goal = String.format(
             "use_module(main), " +
             "file_termconds('%s', TCs), " +
-            "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',_), Cond \\== 0 " +
+            "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',_), " +
+            "nonvar(Cond), Cond \\== 0 " +
             "-> write(terminates) ; write(unknown)), nl, halt.",
             absPath, mainPredicate
         );
