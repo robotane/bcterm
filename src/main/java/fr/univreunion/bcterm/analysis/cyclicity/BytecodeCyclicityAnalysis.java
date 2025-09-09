@@ -61,6 +61,18 @@ public final class BytecodeCyclicityAnalysis {
     public static Result analyze(Method method, int initLocals,
                                  Set<Integer> nonCyclicInputs,
                                  BytecodeSharingAnalysis.Result sharing) {
+        return analyze(method, initLocals, nonCyclicInputs, sharing, null);
+    }
+
+    /**
+     * @param calleeMutated interprocedural cyclicity summary (method name →
+     *        parameter slots it may turn cyclic, {@link CyclicityEffects}). When
+     *        {@code null}, a call conservatively makes every argument cyclic.
+     */
+    public static Result analyze(Method method, int initLocals,
+                                 Set<Integer> nonCyclicInputs,
+                                 BytecodeSharingAnalysis.Result sharing,
+                                 Map<String, Set<Integer>> calleeMutated) {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
@@ -81,7 +93,7 @@ public final class BytecodeCyclicityAnalysis {
                 if (in == null || frame == null) continue;
 
                 Transfer out = transfer(block, block.getInstructions(), frame[0], frame[1],
-                        in, sharing, null, null);
+                        in, sharing, calleeMutated, null, null);
                 for (BasicBlock succ : cfg.successorsOf(block)) {
                     int[] succFrame = frameAt.get(succ);
                     if (succFrame == null) continue;
@@ -108,7 +120,7 @@ public final class BytecodeCyclicityAnalysis {
             List<NC> afterStates = new ArrayList<NC>();
             List<List<String>> stacks = new ArrayList<List<String>>();
             transfer(block, block.getInstructions(), frame[0], frame[1],
-                    in, sharing, states, afterStates, stacks);
+                    in, sharing, calleeMutated, states, afterStates, stacks);
             before.put(block, Collections.unmodifiableList(states));
             after.put(block, Collections.unmodifiableList(afterStates));
             stackBefore.put(block, Collections.unmodifiableList(stacks));
@@ -184,13 +196,15 @@ public final class BytecodeCyclicityAnalysis {
     private static Transfer transfer(BasicBlock block, List<BytecodeInstruction> instrs,
                                      int nLocals, int mStack,
                                      NC in, BytecodeSharingAnalysis.Result sharing,
+                                     Map<String, Set<Integer>> calleeMutated,
                                      List<NC> before, List<NC> after) {
-        return transfer(block, instrs, nLocals, mStack, in, sharing, before, after, null);
+        return transfer(block, instrs, nLocals, mStack, in, sharing, calleeMutated, before, after, null);
     }
 
     private static Transfer transfer(BasicBlock block, List<BytecodeInstruction> instrs,
                                      int nLocals, int mStack,
                                      NC in, BytecodeSharingAnalysis.Result sharing,
+                                     Map<String, Set<Integer>> calleeMutated,
                                      List<NC> before, List<NC> after,
                                      List<List<String>> stackBefore) {
         Frame frame = new Frame(nLocals, mStack);
@@ -200,13 +214,14 @@ public final class BytecodeCyclicityAnalysis {
             BytecodeInstruction instr = instrs.get(i);
             if (before != null) before.add(nc);
             if (stackBefore != null) stackBefore.add(new ArrayList<String>(frame.stack));
-            nc = apply(instr, frame, nc, sharing.before(block, i));
+            nc = apply(instr, frame, nc, sharing.before(block, i), calleeMutated);
             if (after != null) after.add(nc);
         }
         return new Transfer(frame, nc);
     }
 
-    private static NC apply(BytecodeInstruction instr, Frame frame, NC nc, Sh sh) {
+    private static NC apply(BytecodeInstruction instr, Frame frame, NC nc, Sh sh,
+                            Map<String, Set<Integer>> calleeMutated) {
         if (instr instanceof LoadInstruction) {
             int idx = ((LoadInstruction) instr).getIndex();
             String var = idx < frame.locals.size() ? frame.locals.get(idx) : "l" + idx;
@@ -273,12 +288,13 @@ public final class BytecodeCyclicityAnalysis {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
 
         } else if (instr instanceof CallInstruction) {
-            nc = applyCall((CallInstruction) instr, frame, nc, sh);
+            nc = applyCall((CallInstruction) instr, frame, nc, sh, calleeMutated);
         }
         return nc;
     }
 
-    private static NC applyCall(CallInstruction call, Frame frame, NC nc, Sh sh) {
+    private static NC applyCall(CallInstruction call, Frame frame, NC nc, Sh sh,
+                                Map<String, Set<Integer>> calleeMutated) {
         int p = call.getParameterCount();
         List<String> args = new ArrayList<String>();
         for (int i = 0; i <= p; i++) {
@@ -294,9 +310,15 @@ public final class BytecodeCyclicityAnalysis {
                 }
             }
         } else {
+            // Only the callee's mutated parameters (and everything sharing with the
+            // corresponding actuals) may become cyclic. Without a summary, every
+            // argument is conservatively affected (sound worst case).
+            Set<Integer> mutated = calleeMutated == null ? null : calleeMutated.get(call.getMethodName());
             Set<String> affected = new LinkedHashSet<String>();
-            for (String arg : args) {
-                affected.addAll(BytecodeSharingAnalysis.varsSharingWith(sh, arg));
+            for (int i = 0; i < args.size(); i++) {
+                if (mutated == null || mutated.contains(Integer.valueOf(i))) {
+                    affected.addAll(BytecodeSharingAnalysis.varsSharingWith(sh, args.get(i)));
+                }
             }
             nc = nc.withoutAll(affected);
         }

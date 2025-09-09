@@ -12,6 +12,7 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
@@ -63,7 +64,9 @@ public final class ClpPlExporter {
         sb.append("% Clauses #1-#6 including divergent call (#6) for soundness.\n\n");
 
         Map<Method, Integer> initLocals = computeInitLocals(program);
-        Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals);
+        Map<String, Set<Integer>> cycEffects =
+                CyclicityEffects.compute(program, initLocalsByName(initLocals));
+        Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals, cycEffects);
         ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals);
 
         for (Method method : program.getMethods().values()) {
@@ -82,7 +85,7 @@ public final class ClpPlExporter {
                         BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
                 BytecodeCyclicityAnalysis.Result cyclicity =
                         BytecodeCyclicityAnalysis.analyze(
-                                method, locals, context.nonCyclicInputs(), sharing);
+                                method, locals, context.nonCyclicInputs(), sharing, cycEffects);
                 BytecodeAliasingAnalysis.Result aliasing =
                         BytecodeAliasingAnalysis.analyze(method, locals);
                 BytecodeTypeAnalysis.Result typing =
@@ -114,8 +117,17 @@ public final class ClpPlExporter {
         return result;
     }
 
+    private static Map<String, Integer> initLocalsByName(Map<Method, Integer> byMethod) {
+        Map<String, Integer> byName = new LinkedHashMap<String, Integer>();
+        for (Map.Entry<Method, Integer> e : byMethod.entrySet()) {
+            byName.put(e.getKey().getName(), e.getValue());
+        }
+        return byName;
+    }
+
     private static Map<Method, Set<ClpPlContext>> computeContexts(
-            Program program, Map<Method, Integer> initLocals) {
+            Program program, Map<Method, Integer> initLocals,
+            Map<String, Set<Integer>> cycEffects) {
         Map<Method, Set<ClpPlContext>> contexts =
                 new LinkedHashMap<Method, Set<ClpPlContext>>();
         Deque<MethodContext> work = new ArrayDeque<MethodContext>();
@@ -132,7 +144,7 @@ public final class ClpPlExporter {
             Integer locals = initLocals.get(current.method);
             if (locals == null) continue;
             Set<MethodContext> discovered = discoverCallContexts(
-                    program, initLocals, current.method, locals.intValue(), current.context);
+                    program, initLocals, current.method, locals.intValue(), current.context, cycEffects);
             for (MethodContext mc : discovered) {
                 Set<ClpPlContext> known = contexts.get(mc.method);
                 if (known == null) {
@@ -172,13 +184,14 @@ public final class ClpPlExporter {
 
     private static Set<MethodContext> discoverCallContexts(
             Program program, Map<Method, Integer> initLocals,
-            Method method, int locals, ClpPlContext context) {
+            Method method, int locals, ClpPlContext context,
+            Map<String, Set<Integer>> cycEffects) {
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
         BytecodeSharingAnalysis.Result sharing =
                 BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
         BytecodeCyclicityAnalysis.Result cyclicity =
                 BytecodeCyclicityAnalysis.analyze(
-                        method, locals, context.nonCyclicInputs(), sharing);
+                        method, locals, context.nonCyclicInputs(), sharing, cycEffects);
         Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
 
         for (BasicBlock block : method.getCfg().getBlocks()) {
