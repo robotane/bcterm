@@ -30,40 +30,54 @@ import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 
 /**
- * Interprocedural "cyclicity effect" summary: for each method, the set of entry
- * parameter slots whose heap structure the method might mutate — hence the only
- * arguments a call to it can turn cyclic.
+ * Interprocedural "cyclicity effect" summary for precise call handling in
+ * {@link BytecodeCyclicityAnalysis}. For each method it computes, by a
+ * <em>reaches-parameter</em> abstraction (each value is tagged with the entry
+ * parameters whose heap structure it may reach):
  *
- * <p>The conservative call rule of {@link BytecodeCyclicityAnalysis} marks
- * <em>every</em> argument of a call as possibly cyclic. That is sound but loses
- * the precision the paper relies on: a method such as
- * {@code List.append(other)} only ever writes freshly allocated nodes, so it
- * cannot make its receiver or {@code other} cyclic, and a caller's acyclic list
- * stays acyclic across the call (Spoto-Mesnard-Payet TOPLAS 2010, Fig 2
- * example). This summary recovers that: only parameters the callee actually
- * writes into are turned cyclic by a call.
+ * <ul>
+ *   <li>{@link Summary#mutated} — parameters the method may turn cyclic (the
+ *       only arguments a call to it can make cyclic). A {@code putfield} mutates
+ *       every parameter its receiver reaches; a call propagates the callee's
+ *       mutated parameters back through the matching actuals.</li>
+ *   <li>{@link Summary#returnReaches} — parameters the method's return value may
+ *       reach. Since methods build their results from freshly allocated nodes,
+ *       a returned value is acyclic exactly when the parameters it reaches are
+ *       acyclic at the call site; this lets a chained call such as
+ *       {@code tail.reverse().append(…)} stay in the acyclic context.</li>
+ * </ul>
  *
- * <p>Soundness rests on a <em>reaches-parameter</em> abstraction: each value is
- * tagged with the set of entry parameters whose structure it may reach. A
- * {@code putfield} on a receiver mutates every parameter the receiver reaches; a
- * call mutates, in the caller, every parameter reaching an argument the callee
- * mutates; and a return value conservatively reaches the union of the call's
- * arguments. A fixpoint over the call graph handles recursion.
+ * <p>A fixpoint over the call graph handles recursion. The conservative
+ * fallback (no summary, or an unknown callee) makes every argument cyclic and
+ * every return value reach every argument.
  */
 public final class CyclicityEffects {
 
     private CyclicityEffects() {}
 
-    /**
-     * @param initLocals number of entry locals (receiver + params) per method
-     * @return method name → mutated parameter slots (entry-local indices)
-     */
-    public static Map<String, Set<Integer>> compute(Program program,
-            Map<String, Integer> initLocals) {
+    /** Per-program summary: {@code mutated} and {@code returnReaches} keyed by method name. */
+    public static final class Summary {
+        public final Map<String, Set<Integer>> mutated;
+        public final Map<String, Set<Integer>> returnReaches;
+
+        Summary(Map<String, Set<Integer>> mutated, Map<String, Set<Integer>> returnReaches) {
+            this.mutated = mutated;
+            this.returnReaches = returnReaches;
+        }
+
+        Set<Integer> mutatedOf(String name) { return mutated.get(name); }
+        Set<Integer> returnReachesOf(String name) { return returnReaches.get(name); }
+    }
+
+    public static Summary compute(Program program, Map<String, Integer> initLocals) {
         Map<String, Set<Integer>> mutated = new LinkedHashMap<String, Set<Integer>>();
+        Map<String, Set<Integer>> returnReaches = new LinkedHashMap<String, Set<Integer>>();
         for (String name : program.getMethodNames()) {
             mutated.put(name, new LinkedHashSet<Integer>());
+            returnReaches.put(name, new LinkedHashSet<Integer>());
         }
+        Summary summary = new Summary(mutated, returnReaches);
+
         boolean changed = true;
         int guard = 0;
         while (changed && guard++ < 64) {
@@ -71,30 +85,31 @@ public final class CyclicityEffects {
             for (Method m : program.getMethods().values()) {
                 Integer n = initLocals.get(m.getName());
                 if (n == null) continue;
-                Set<Integer> before = mutated.get(m.getName());
-                Set<Integer> after = analyseMethod(m, n.intValue(), program, mutated);
-                if (after.size() != before.size() || !before.containsAll(after)) {
-                    before.addAll(after);
-                    changed = true;
-                }
+                boolean nonVoid = !"void".equals(m.getOutputType());
+                Set<Integer> mutBefore = mutated.get(m.getName());
+                Set<Integer> retBefore = returnReaches.get(m.getName());
+                Set<Integer> mutAfter = new LinkedHashSet<Integer>();
+                Set<Integer> retAfter = new LinkedHashSet<Integer>();
+                analyseMethod(m, n.intValue(), nonVoid, summary, mutAfter, retAfter);
+                if (mutBefore.addAll(mutAfter)) changed = true;
+                if (retBefore.addAll(retAfter)) changed = true;
             }
         }
-        return mutated;
+        return summary;
     }
 
-    /** One intraprocedural pass: the parameters {@code m} mutates given current callee summaries. */
-    private static Set<Integer> analyseMethod(Method m, int n, Program program,
-            Map<String, Set<Integer>> mutated) {
+    /** One intraprocedural pass; accumulates {@code mutatedOut} and {@code returnOut}. */
+    private static void analyseMethod(Method m, int n, boolean nonVoid, Summary summary,
+            Set<Integer> mutatedOut, Set<Integer> returnOut) {
         CFG cfg = m.getCfg();
         BasicBlock entry = m.getStartBlock();
-        if (entry == null) return new LinkedHashSet<Integer>();
+        if (entry == null) return;
 
         Map<BasicBlock, int[]> frameAt = frames(cfg, entry, n);
         Map<BasicBlock, List<Set<Integer>>> entryState =
                 new LinkedHashMap<BasicBlock, List<Set<Integer>>>();
         entryState.put(entry, initialState(n, frameAt.get(entry)));
 
-        Set<Integer> result = new LinkedHashSet<Integer>();
         Deque<BasicBlock> work = new ArrayDeque<BasicBlock>();
         work.add(entry);
         Set<BasicBlock> queued = new HashSet<BasicBlock>();
@@ -107,23 +122,24 @@ public final class CyclicityEffects {
             if (in == null) continue;
             int[] bf = frameAt.get(b);
             int bLocals = bf == null ? in.size() : bf[0];
-            List<Set<Integer>> out = transfer(b, copy(in), bLocals, program, mutated, result);
-            for (BasicBlock s : cfg.successorsOf(b)) {
-                int[] sf = frameAt.get(s);
-                List<Set<Integer>> sIn = stateFor(s, sf, out);
-                if (join(entryState, s, sIn)) {
-                    if (queued.add(s)) work.add(s);
-                }
+            List<Set<Integer>> out = transfer(b, copy(in), bLocals, summary, mutatedOut);
+
+            Set<BasicBlock> succs = cfg.successorsOf(b);
+            if (succs.isEmpty()) {
+                if (nonVoid && out.size() > bLocals) returnOut.addAll(out.get(out.size() - 1));
+                continue;
+            }
+            for (BasicBlock s : succs) {
+                List<Set<Integer>> sIn = stateFor(frameAt.get(s), out);
+                if (join(entryState, s, sIn) && queued.add(s)) work.add(s);
             }
         }
-        return result;
     }
 
-    /** Simulates one block; returns the exit slot-state. Accumulates mutated params into {@code result}. */
+    /** Simulates one block; returns the exit slot-state. Accumulates mutated params. */
     private static List<Set<Integer>> transfer(BasicBlock b, List<Set<Integer>> state,
-            int nLocals, Program program, Map<String, Set<Integer>> mutated, Set<Integer> result) {
+            int nLocals, Summary summary, Set<Integer> mutatedOut) {
         Deque<Set<Integer>> stack = new ArrayDeque<Set<Integer>>();
-        // state is [locals(0..nLocals-1), stack-bottom..top].
         int split = Math.min(nLocals, state.size());
         List<Set<Integer>> locals = new ArrayList<Set<Integer>>(state.subList(0, split));
         for (int i = split; i < state.size(); i++) stack.addLast(state.get(i));
@@ -144,17 +160,15 @@ public final class CyclicityEffects {
                 Set<Integer> top = stack.isEmpty() ? new LinkedHashSet<Integer>() : stack.peekLast();
                 stack.addLast(new LinkedHashSet<Integer>(top));
             } else if (instr instanceof GetFieldInstruction) {
-                Set<Integer> recv = pop(stack);
-                stack.addLast(new LinkedHashSet<Integer>(recv)); // field reaches what receiver reaches
+                stack.addLast(new LinkedHashSet<Integer>(pop(stack))); // field reaches receiver's params
             } else if (instr instanceof PutFieldInstruction) {
-                Set<Integer> value = pop(stack);
-                Set<Integer> recv = pop(stack);
-                result.addAll(recv);            // writing into recv mutates every param recv reaches
+                pop(stack);                        // value
+                mutatedOut.addAll(pop(stack));     // writing into receiver mutates its params
             } else if (instr instanceof AddInstruction) {
                 pop(stack); pop(stack);
                 stack.addLast(new LinkedHashSet<Integer>());
             } else if (instr instanceof IncInstruction) {
-                // operates on an int local; no reference effect
+                // int local, no reference effect
             } else if (instr instanceof IfEqOfTypeInstruction
                     || instr instanceof IfNeOfTypeInstruction) {
                 pop(stack);
@@ -165,16 +179,20 @@ public final class CyclicityEffects {
                 int p = call.getParameterCount();
                 List<Set<Integer>> args = new ArrayList<Set<Integer>>();
                 for (int i = 0; i <= p; i++) args.add(0, pop(stack));
-                Set<Integer> calleeMut = mutated.get(call.getMethodName());
+                Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
                 if (calleeMut != null) {
-                    for (int j : calleeMut) if (j < args.size()) result.addAll(args.get(j));
+                    for (int j : calleeMut) if (j < args.size()) mutatedOut.addAll(args.get(j));
                 } else {
-                    // unknown callee: conservatively, every argument may be mutated
-                    for (Set<Integer> a : args) result.addAll(a);
+                    for (Set<Integer> a : args) mutatedOut.addAll(a);  // unknown callee
                 }
                 if (!"void".equals(call.getReturnType())) {
-                    Set<Integer> res = new LinkedHashSet<Integer>(); // return may reach any argument
-                    for (Set<Integer> a : args) res.addAll(a);
+                    Set<Integer> res = new LinkedHashSet<Integer>();
+                    Set<Integer> calleeRet = summary.returnReachesOf(call.getMethodName());
+                    if (calleeRet != null) {
+                        for (int j : calleeRet) if (j < args.size()) res.addAll(args.get(j));
+                    } else {
+                        for (Set<Integer> a : args) res.addAll(a);     // unknown callee
+                    }
                     stack.addLast(res);
                 }
             }
@@ -196,23 +214,18 @@ public final class CyclicityEffects {
             if (i < n) s.add(Integer.valueOf(i));   // entry param i reaches itself
             st.add(s);
         }
-        // entry stack is empty
         return st;
     }
 
-    private static List<Set<Integer>> stateFor(BasicBlock s, int[] frame, List<Set<Integer>> exit) {
-        // The successor's entry state = the producer block's exit, re-sized to the
-        // successor frame (locals + stack). Reaches-sets carry over by position.
-        int locals = frame == null ? exit.size() : frame[0];
-        int stack = frame == null ? 0 : frame[1];
+    private static List<Set<Integer>> stateFor(int[] frame, List<Set<Integer>> exit) {
+        int slots = frame == null ? exit.size() : frame[0] + frame[1];
         List<Set<Integer>> st = new ArrayList<Set<Integer>>();
-        for (int i = 0; i < locals + stack; i++) {
+        for (int i = 0; i < slots; i++) {
             st.add(i < exit.size() ? new LinkedHashSet<Integer>(exit.get(i)) : new LinkedHashSet<Integer>());
         }
         return st;
     }
 
-    /** Joins (union per slot) {@code in} into {@code entryState[s]}; true if it changed. */
     private static boolean join(Map<BasicBlock, List<Set<Integer>>> entryState,
             BasicBlock s, List<Set<Integer>> in) {
         List<Set<Integer>> cur = entryState.get(s);

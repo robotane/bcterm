@@ -64,7 +64,7 @@ public final class ClpPlExporter {
         sb.append("% Clauses #1-#6 including divergent call (#6) for soundness.\n\n");
 
         Map<Method, Integer> initLocals = computeInitLocals(program);
-        Map<String, Set<Integer>> cycEffects =
+        CyclicityEffects.Summary cycEffects =
                 CyclicityEffects.compute(program, initLocalsByName(initLocals));
         Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals, cycEffects);
         ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals);
@@ -127,7 +127,7 @@ public final class ClpPlExporter {
 
     private static Map<Method, Set<ClpPlContext>> computeContexts(
             Program program, Map<Method, Integer> initLocals,
-            Map<String, Set<Integer>> cycEffects) {
+            CyclicityEffects.Summary cycEffects) {
         Map<Method, Set<ClpPlContext>> contexts =
                 new LinkedHashMap<Method, Set<ClpPlContext>>();
         Deque<MethodContext> work = new ArrayDeque<MethodContext>();
@@ -185,7 +185,7 @@ public final class ClpPlExporter {
     private static Set<MethodContext> discoverCallContexts(
             Program program, Map<Method, Integer> initLocals,
             Method method, int locals, ClpPlContext context,
-            Map<String, Set<Integer>> cycEffects) {
+            CyclicityEffects.Summary cycEffects) {
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
         BytecodeSharingAnalysis.Result sharing =
                 BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));

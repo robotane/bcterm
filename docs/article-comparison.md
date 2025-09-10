@@ -16,7 +16,7 @@ analysed bytecode subset.
 | 1 | 6 | `Sharing.main_term` — `sh1.expand(sh2)`, disjoint acyclic | all terminate | all terminate | ✅ |
 | 2 | 7 | `Sharing.main_expand_self` — `sh1.expand(sh1.next)`, sharing | main `[inherits]`, expand `[introduces]` | **identical** | ✅ |
 | 3 | 7–8 | `Sharing.main_cycle` — `sh1.next.next.next = sh1`, cyclic | main `[inherits]`, expand `[introduces]`, `<init>` terminates | **identical** | ✅ |
-| 4 | 8–9 | `ListEx.main` (Fig 2) — recursive list methods, cyclic arg | all terminate | append/iter/reverse/reverseAcc `[introduces]`, main `[inherits]`; `<init>`, alternate terminate | ⚠️ |
+| 4 | 8–9 | `ListEx.main` (Fig 2) — recursive list methods, cyclic arg | all terminate | `<init>`, alternate, iter, reverseAcc, append terminate; reverse `[introduces]`, main `[inherits]` | ⚠️ |
 | 5 | 9 | `Exc.main` (Fig 3) — integer loop with try/catch | terminates | — | ⛔ |
 | 6 | 10 | `Init`/`A` — library mode | m/n `[inherits]`, `A.<init>`/`A.<clinit>` `[introduces]` | — | ⛔ |
 | 7 | 11 | `Init.main` — `new Init().m(); new Init().n();` | n terminates; m/main `[inherits]`, `A.<init>`/`A.<clinit>` `[introduces]` | — | ⛔ |
@@ -78,13 +78,20 @@ context decides the bucket.
   refined to disjoint only where the caller proves it — so Example 1 keeps full
   precision while Example 2 is correctly flagged.
 
-- **Example 4 — imprecise but sound (`⚠️`).** All `ListEx` methods terminate in
-  the paper. We prove `alternate` (recursive) and `<init>`, but report
-  `append`, `iter`, `reverse`, `reverseAcc` as introducing non-termination.
-  These recurse on `this.tail`; their proof needs the receiver's path length to
-  strictly decrease across the *recursive* call, which our delegation-based call
-  encoding does not always expose (the Def 51 polyhedral callee summary would).
-  Sound: `[introduces]` over-approximates a terminating method.
+- **Example 4 — mostly closed, one residual (`⚠️`).** All `ListEx` methods
+  terminate in the paper. After adding the interprocedural cyclicity-effect
+  summary (`CyclicityEffects`: which parameters a call may turn cyclic, and which
+  parameters a return value reaches), we now prove `<init>`, `alternate`, `iter`,
+  `reverseAcc` and `append` terminating — previously only `alternate`/`<init>`.
+  The two enablers: (i) a call no longer marks acyclic arguments cyclic unless
+  the callee actually writes into them, so `l1` stays acyclic across
+  `l1.alternate(l2)`; (ii) a call's return value is acyclic when the arguments it
+  reaches are, so `tail.reverse().append(…)` calls `append` on an acyclic
+  receiver. The residual is `reverse`: it is *non-tail* recursive
+  (`tail.reverse().append(…)`), and our delegation encoding does not thread the
+  recursive call's return path length back, so cTI cannot rank it (the Def 51
+  polyhedral callee summary would). Sound: `[introduces]` over-approximates a
+  terminating method.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
   deliberately omits the bytecodes/semantics these rely on: exception handlers
