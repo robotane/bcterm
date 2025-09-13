@@ -93,11 +93,20 @@ public final class PolyClpRelationBuilder {
         // Entry-stack depth per block (locals fixed at n).
         Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
 
-        // Method-entry clause: m_<name>(L...) :- b_<name>_entry(L...).
+        // A value-returning method threads its return value's path length as a
+        // trailing output argument RET of every block predicate, bound at the
+        // exit blocks to the returned value's path length. This lets cTI relate
+        // a call's result to the callee's inputs, so a caller that traverses the
+        // result (e.g. tail.reverse().append(…)) can be ranked. Void methods are
+        // unaffected. (See the Def 51 callee-summary discussion in the docs.)
+        boolean methodNonVoid = !"void".equals(method.getOutputType());
+
+        // Method-entry clause: m_<name>(L..., [RET]) :- b_<name>_entry(L..., [RET]).
         List<String> mArgs = names("LI", n);
+        List<String> mHead = withRet(mArgs, methodNonVoid);
         String entryAtom = ClpPlRelationBuilder.blockFunctor(mName, entry, context)
-                + "(" + join(mArgs) + ")";
-        result.add(new ClpPlClause(methodFunctor(mName, context), mArgs,
+                + "(" + join(mHead) + ")";
+        result.add(new ClpPlClause(methodFunctor(mName, context), mHead,
                 new ArrayList<String>(), one(entryAtom)));
 
         Set<BasicBlock> looping = blocksOnCycle(cfg);
@@ -105,10 +114,21 @@ public final class PolyClpRelationBuilder {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
             buildBlock(result, program, method, mName, block, cfg, n, mIn.intValue(),
-                    stackAt, looping.contains(block),
+                    stackAt, looping.contains(block), methodNonVoid,
                     cyclicity, sharing, aliasing, typing, context, callResolver);
         }
         return result;
+    }
+
+    /** {@code RET} is the path length of a non-void method's return value. */
+    private static final String RET = "RET";
+
+    /** Appends the method's return-output variable to an argument list when non-void. */
+    private static List<String> withRet(List<String> args, boolean nonVoid) {
+        if (!nonVoid) return args;
+        List<String> a = new ArrayList<String>(args);
+        a.add(RET);
+        return a;
     }
 
     /**
@@ -144,6 +164,7 @@ public final class PolyClpRelationBuilder {
     private static void buildBlock(List<ClpPlClause> result, Program program,
             Method method, String mName, BasicBlock block, CFG cfg,
             int n, int mIn, Map<BasicBlock, Integer> stackAt, boolean blockInLoop,
+            boolean methodNonVoid,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
@@ -163,15 +184,18 @@ public final class PolyClpRelationBuilder {
             PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing);
             int mOut = c.getSo();
-            List<String> head = headArgs(n, mIn);
+            List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
             PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
             Set<BasicBlock> succs = cfg.successorsOf(block);
             if (succs.isEmpty()) {
-                result.add(new ClpPlClause(functor, head, em.constraints, new ArrayList<String>()));
+                // Exit block: bind RET to the returned value (top of output stack).
+                List<String> cons = new ArrayList<String>(em.constraints);
+                if (methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+                result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
             } else {
                 for (BasicBlock s : succs) {
                     String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
-                            + "(" + join(succArgs(em, n, mOut)) + ")";
+                            + "(" + join(withRet(succArgs(em, n, mOut), methodNonVoid)) + ")";
                     result.add(new ClpPlClause(functor, head,
                             new ArrayList<String>(em.constraints), one(body)));
                 }
@@ -187,8 +211,9 @@ public final class PolyClpRelationBuilder {
         int p = call.getParameterCount();
         int argBase = mPre - (p + 1);
 
-        List<String> head = headArgs(n, mIn);
+        List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
         PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
+        boolean calleeNonVoid = !"void".equals(call.getReturnType());
 
         // Actual-argument variables (top p+1 of the pre-call output stack),
         // compacted to their representatives.
@@ -210,23 +235,30 @@ public final class PolyClpRelationBuilder {
         CallTarget target = callResolver.resolve(method, call, resolverArgs,
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx));
 
-        // Clause 6 — divergent call: enter the callee's first block directly.
+        // Clause 6 — divergent call: enter the callee's first block directly. A
+        // value-returning callee carries a return-output slot, bound by the
+        // callee (the divergent path never uses it).
+        List<String> divArgs = calleeNonVoid
+                ? appended(calleeArgs, "T" + (fresh[0]++)) : calleeArgs;
         result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
                 one(target.firstBlockFunctor != null
-                        ? prefixFunctor(target) + "(" + join(calleeArgs) + ")"
+                        ? prefixFunctor(target) + "(" + join(divArgs) + ")"
                         : "true")));
 
         // Clause 5 — complete call: run m_callee, continue through a fallthrough.
         Set<BasicBlock> succs = cfg.successorsOf(block);
-        boolean nonVoid = !"void".equals(call.getReturnType());
-        int mPost = (mPre - (p + 1)) + (nonVoid ? 1 : 0);
+        int mPost = (mPre - (p + 1)) + (calleeNonVoid ? 1 : 0);
 
         // Which caller vars survive unchanged across the call (extend US/UL):
         // a var is unchanged iff it cannot share with any modified parameter.
         Set<Integer> modParams = modifiedParams(program, call, p);
         Sh shAtCall = sharing.before(block, callIdx);
 
-        String calleeAtom = methodPrefix(target) + "(" + join(calleeArgs) + ")";
+        // The callee's return path length (its RET output), used as the path
+        // length of the call's result so the caller can relate it to the inputs.
+        String retCallee = calleeNonVoid ? "T" + (fresh[0]++) : null;
+        List<String> calleeCall = calleeNonVoid ? appended(calleeArgs, retCallee) : calleeArgs;
+        String calleeAtom = methodPrefix(target) + "(" + join(calleeCall) + ")";
 
         // Fallthrough predicate carries the post-call frame.
         String ftFunctor = functor + "_ft";
@@ -239,31 +271,40 @@ public final class PolyClpRelationBuilder {
             ftActual.add(stackUnchanged(k, modParams, shAtCall, argBase, p)
                     ? emPre.repr("SO" + k) : "T" + (fresh[0]++));
         }
-        if (nonVoid) ftActual.add("T" + (fresh[0]++));        // return value path length
+        if (calleeNonVoid) ftActual.add(retCallee);           // result path length = callee RET
 
         if (succs.isEmpty()) {
             // No follower: the complete-call clause is a fact through m_callee.
-            result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
-                    one(calleeAtom)));
+            // If this method returns the call's result, bind RET to it.
+            List<String> cons = new ArrayList<String>(emPre.constraints);
+            if (methodNonVoid && calleeNonVoid) cons.add(RET + " = " + retCallee);
+            result.add(new ClpPlClause(functor, head, cons, one(calleeAtom)));
         } else {
             List<String> body5 = new ArrayList<String>();
             body5.add(calleeAtom);
-            body5.add(ftFunctor + "(" + join(ftActual) + ")");
+            body5.add(ftFunctor + "(" + join(withRet(ftActual, methodNonVoid)) + ")");
             result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints), body5));
 
             // Fallthrough clause(s): compose the tail and branch to successors.
             PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
                     blockInLoop, cyclicity, sharing, aliasing, typing);
             int mOut = cTail.getSo();
-            List<String> ftHead = headArgs(n, mPost);
+            List<String> ftHead = withRet(headArgs(n, mPost), methodNonVoid);
             PolyToClp.Emitted emTail = PolyToClp.emit(cTail, "LI", "SI", "LO", "SO");
             for (BasicBlock s : succs) {
                 String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
-                        + "(" + join(succArgs(emTail, n, mOut)) + ")";
+                        + "(" + join(withRet(succArgs(emTail, n, mOut), methodNonVoid)) + ")";
                 result.add(new ClpPlClause(ftFunctor, ftHead,
                         new ArrayList<String>(emTail.constraints), one(body)));
             }
         }
+    }
+
+    /** Returns a copy of {@code args} with {@code extra} appended. */
+    private static List<String> appended(List<String> args, String extra) {
+        List<String> a = new ArrayList<String>(args);
+        a.add(extra);
+        return a;
     }
 
     /** Successor-atom arguments built from compacted output representatives. */

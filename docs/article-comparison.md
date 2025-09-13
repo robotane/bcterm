@@ -87,10 +87,16 @@ context decides the bucket.
   the callee actually writes into them, so `l1` stays acyclic across
   `l1.alternate(l2)`; (ii) a call's return value is acyclic when the arguments it
   reaches are, so `tail.reverse().append(…)` calls `append` on an acyclic
-  receiver. The residual is `reverse`: it is *non-tail* recursive
-  (`tail.reverse().append(…)`), and our delegation encoding does not thread the
-  recursive call's return path length back, so cTI cannot rank it (the Def 51
-  polyhedral callee summary would). Sound: `[introduces]` over-approximates a
+  receiver. A third enabler closes the remaining non-recursive return cases: a
+  value-returning method now threads its result's path length as a trailing
+  output `RET`, bound at each exit block to the returned value, so a caller that
+  *traverses* a call's result can be ranked (see `ReturnValueCases.useGetTail`).
+  The residual is `reverse`: it is *recursive and its result is traversed*
+  (`tail.reverse().append(…)`). For a non-recursive callee the exit-block
+  polyhedron gives the exact `RET <= f(inputs)` bound; for a recursive one cTI
+  does not derive the inductive return bound — that needs the **Def 51
+  polyhedral callee summary** (compute the input→return relation by a fixpoint
+  with widening and inject it). Sound: `[introduces]` over-approximates a
   terminating method.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
