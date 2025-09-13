@@ -92,12 +92,31 @@ context decides the bucket.
   output `RET`, bound at each exit block to the returned value, so a caller that
   *traverses* a call's result can be ranked (see `ReturnValueCases.useGetTail`).
   The residual is `reverse`: it is *recursive and its result is traversed*
-  (`tail.reverse().append(…)`). For a non-recursive callee the exit-block
-  polyhedron gives the exact `RET <= f(inputs)` bound; for a recursive one cTI
-  does not derive the inductive return bound — that needs the **Def 51
-  polyhedral callee summary** (compute the input→return relation by a fixpoint
-  with widening and inject it). Sound: `[introduces]` over-approximates a
-  terminating method.
+  (`tail.reverse().append(…)`).
+
+  The **Def 50/51 polyhedral callee return summary** is now implemented
+  (`clp/ReturnSummaries`): per `(method, context)` it computes the input→return
+  path-length relation as a least fixpoint with widening (forward analysis of the
+  body, `extend^PL` at calls), and `PolyClpRelationBuilder` injects
+  `RET ≤ summary(actual inputs)` on the complete-call clause. This supplies the
+  inductive bound cTI cannot derive across a recursive callee. It closes the
+  general case of *traversing a recursive method's result when the result is an
+  existing sub-structure* — e.g. `RecReturnTraversal.main_walk` (a `while` loop
+  over the result of a recursive `drop()`) is now proved terminating, with the
+  cyclic entry kept correctly unprovable; the summaries are exact there
+  (`drop`: `RET ≤ len(this)`, `getTail`/`lastTail` likewise).
+
+  `reverse`/`append`/`reverseAcc` are **not yet closed**, for a precise reason:
+  each returns a *freshly constructed* node (`new ListEx(…)`). Propagating a
+  constructor's heap-growth effect onto the new node's path length requires the
+  aliasing-precise `extend^PL` (Def 44 MSA + the modified-parameter output
+  propagation, so the caller's surviving `new` slot inherits the constructor's
+  output receiver length). The current `ExtendPL` implements only the
+  conservative case and the project's sound-aliasing-at-join-points work is
+  deferred, so the summary for these methods is `⊤` (no bound) — which the
+  builder declines to inject (it never injects `false`). Hence no regression and
+  no spurious proof; `reverse` stays `[introduces]`. Sound: `[introduces]`
+  over-approximates a terminating method.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
   deliberately omits the bytecodes/semantics these rely on: exception handlers

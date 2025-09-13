@@ -68,6 +68,11 @@ public final class ClpPlExporter {
                 CyclicityEffects.compute(program, initLocalsByName(initLocals));
         Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals, cycEffects);
         ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals);
+        // Def 50/51 callee return summaries: per (method, context), the polyhedral
+        // input→return path-length relation, injected at call sites so a caller
+        // that traverses a recursive call's result can be ranked.
+        Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries =
+                ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
 
         for (Method method : program.getMethods().values()) {
             List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
@@ -98,7 +103,7 @@ public final class ClpPlExporter {
                 // (ClpPlRelationBuilder) is retained for comparison/regression only.
                 List<ClpPlClause> clauses = PolyClpRelationBuilder.build(
                         method, locals, cyclicity, sharing, aliasing, typing, context,
-                        resolver, program);
+                        resolver, program, returnSummaries);
                 for (ClpPlClause clause : clauses) {
                     sb.append(clause).append('\n');
                 }

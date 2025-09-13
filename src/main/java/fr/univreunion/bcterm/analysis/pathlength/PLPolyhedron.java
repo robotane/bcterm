@@ -200,6 +200,54 @@ public final class PLPolyhedron {
     }
 
     // =========================================================================
+    // Whole-method summary support (Def 50/51 callee return relation)
+    // =========================================================================
+
+    /**
+     * Entry relation of a method body: {@code PL_{argc, 0 → n, 0}} with
+     * {@code lo_k = li_k} for the {@code argc} parameters and the remaining
+     * {@code n - argc} locals left unconstrained (uninitialised, overwritten
+     * before use in valid bytecode). The starting point of the forward
+     * path-length fixpoint that computes a method's input→return summary.
+     */
+    public static PLPolyhedron entryRelation(int argc, int n) {
+        try {
+            Environment env = buildEnv(argc, 0, n, 0);
+            List<Lincons1> cs = new ArrayList<Lincons1>();
+            for (int k = 0; k < argc && k < n; k++) {
+                cs.add(Unchanged.makeEq(env, lo(k), li(k)));
+            }
+            Abstract1 a = new Abstract1(MGR, env)
+                    .meetCopy(MGR, cs.toArray(new Lincons1[0]));
+            return new PLPolyhedron(argc, 0, n, 0, a);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Projects a state {@code PL_{argc, 0 → n, m}} onto the relation between the
+     * method inputs and the returned value's path length: keeps {@code li_*} and
+     * {@code so_retIdx}, renames {@code so_retIdx → so0}, drops everything else.
+     *
+     * @param retIdx output-stack index of the returned value (top of stack)
+     * @return {@code PL_{argc, 0 → 0, 1}} ({@code so0} = returned path length)
+     */
+    public PLPolyhedron projectToReturn(int retIdx) {
+        try {
+            List<String> keep = new ArrayList<String>();
+            for (int k = 0; k < li; k++) keep.add("li" + k);
+            keep.add("so" + retIdx);
+            Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
+            Abstract1 a = abs.changeEnvironmentCopy(MGR, ke, true);
+            if (retIdx != 0) {
+                a = a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"});
+            }
+            Environment renv = buildEnv(li, 0, 0, 1);
+            Abstract1 r = a.changeEnvironmentCopy(MGR, renv, false);
+            return new PLPolyhedron(li, 0, 0, 1, r);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    // =========================================================================
     // Dimension accessors
     // =========================================================================
 

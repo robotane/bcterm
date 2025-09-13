@@ -166,6 +166,58 @@ public final class PolyToClp {
         return rawName.startsWith("lo") || rawName.startsWith("so");
     }
 
+    /**
+     * Renders the constraints of {@code c} mapping each internal variable name
+     * ({@code "li"+k}, {@code "so"+k}, …) directly to a caller-supplied CLP term
+     * via {@code nameMap}. An unmapped variable is dropped (its column is treated
+     * as existentially projected — sound for an injected upper bound because we
+     * only emit constraints over the mapped dimensions). Mapped terms that are
+     * integer literals are folded into the constant.
+     *
+     * <p>Used to inject a Def 51 callee return summary {@code PL_{argc,0→0,1}}
+     * at a call site: {@code li_k → actual arg path length}, {@code so0 → RET}.
+     */
+    public static List<String> constraintsMapped(PLPolyhedron c, Map<String, String> nameMap) {
+        List<String> out = new ArrayList<String>();
+        for (Lincons1 lc : c.toLincons()) {
+            String s = renderMapped(lc, nameMap);
+            if (s != null) out.add(s);
+        }
+        return out;
+    }
+
+    private static String renderMapped(Lincons1 lc, Map<String, String> nameMap) {
+        Linterm1[] terms = lc.getLinterms();
+        long cst = scalarToLong(lc.getCst());
+        Map<String, Long> acc = new java.util.LinkedHashMap<String, Long>();
+        for (Linterm1 t : terms) {
+            long co = scalarToLong(t.getCoefficient());
+            if (co == 0) continue;
+            String mapped = nameMap.get(t.getVariable().toString());
+            if (mapped == null) return null;   // constraint touches an unmapped var: skip
+            if (isInteger(mapped)) {
+                cst += co * Long.parseLong(mapped);
+            } else {
+                Long prev = acc.get(mapped);
+                acc.put(mapped, (prev == null ? 0L : prev) + co);
+            }
+        }
+        StringBuilder lhs = new StringBuilder();
+        boolean first = true, any = false;
+        for (Map.Entry<String, Long> e : acc.entrySet()) {
+            if (e.getValue() == 0) continue;
+            any = true;
+            appendTerm(lhs, first, e.getValue(), e.getKey());
+            first = false;
+        }
+        if (cst != 0 || !any) { appendConst(lhs, first, cst); first = false; }
+        if (lhs.length() == 0) lhs.append('0');
+        String op = opOf(lc.getKind());
+        if (op == null) return null;
+        if (!any && isTriviallyTrue(cst, lc.getKind())) return null;
+        return lhs + " " + op + " 0";
+    }
+
     // =========================================================================
     // Rendering
     // =========================================================================

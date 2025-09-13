@@ -79,7 +79,8 @@ public final class PolyClpRelationBuilder {
             BytecodeTypeAnalysis.Result typing,
             ClpPlContext context,
             CallTargetResolver callResolver,
-            Program program) {
+            Program program,
+            Map<String, PLPolyhedron> returnSummaries) {
 
         List<ClpPlClause> result = new ArrayList<ClpPlClause>();
         String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
@@ -115,7 +116,8 @@ public final class PolyClpRelationBuilder {
             if (mIn == null) continue;
             buildBlock(result, program, method, mName, block, cfg, n, mIn.intValue(),
                     stackAt, looping.contains(block), methodNonVoid,
-                    cyclicity, sharing, aliasing, typing, context, callResolver);
+                    cyclicity, sharing, aliasing, typing, context, callResolver,
+                    returnSummaries);
         }
         return result;
     }
@@ -137,7 +139,7 @@ public final class PolyClpRelationBuilder {
      * belongs to a loop: only then is a putfield growth bound over an
      * unknown-length value suppressed (see {@link #composeTail}).
      */
-    private static Set<BasicBlock> blocksOnCycle(CFG cfg) {
+    static Set<BasicBlock> blocksOnCycle(CFG cfg) {
         Set<BasicBlock> onCycle = new LinkedHashSet<BasicBlock>();
         for (BasicBlock b : cfg.getBlocks()) {
             if (reaches(cfg, b, b)) onCycle.add(b);
@@ -169,7 +171,8 @@ public final class PolyClpRelationBuilder {
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
-            ClpPlContext context, CallTargetResolver callResolver) {
+            ClpPlContext context, CallTargetResolver callResolver,
+            Map<String, PLPolyhedron> returnSummaries) {
 
         String functor = ClpPlRelationBuilder.blockFunctor(mName, block, context);
         List<BytecodeInstruction> instrs = block.getInstructions();
@@ -260,6 +263,26 @@ public final class PolyClpRelationBuilder {
         List<String> calleeCall = calleeNonVoid ? appended(calleeArgs, retCallee) : calleeArgs;
         String calleeAtom = methodPrefix(target) + "(" + join(calleeCall) + ")";
 
+        // Def 51 callee return summary: bound the call's result path length by the
+        // callee's input→return relation, instantiated with the actual arguments
+        // (li_k → actual arg, so0 → retCallee). This supplies the inductive
+        // `RET ≤ f(inputs)` that cTI cannot derive across a recursive callee, so a
+        // caller that traverses a recursive call's result (e.g.
+        // `tail.reverse().append(…)`) becomes rankable. Only injected when the
+        // summary is a genuine bounded relation (neither ⊤ nor ⊥) and its arity
+        // matches the actuals — never injects `false`.
+        List<String> retBound = new ArrayList<String>();
+        if (calleeNonVoid && retCallee != null && returnSummaries != null) {
+            PLPolyhedron sum = returnSummaries.get(target.methodFunctor);
+            if (sum != null && !sum.isTop() && !sum.isBottom()
+                    && sum.getLi() == p + 1 && sum.getSo() == 1) {
+                Map<String, String> nm = new LinkedHashMap<String, String>();
+                for (int k = 0; k <= p; k++) nm.put("li" + k, calleeArgs.get(k));
+                nm.put("so0", retCallee);
+                retBound = PolyToClp.constraintsMapped(sum, nm);
+            }
+        }
+
         // Fallthrough predicate carries the post-call frame.
         String ftFunctor = functor + "_ft";
         List<String> ftActual = new ArrayList<String>();      // args passed in clause 5
@@ -277,13 +300,16 @@ public final class PolyClpRelationBuilder {
             // No follower: the complete-call clause is a fact through m_callee.
             // If this method returns the call's result, bind RET to it.
             List<String> cons = new ArrayList<String>(emPre.constraints);
+            cons.addAll(retBound);
             if (methodNonVoid && calleeNonVoid) cons.add(RET + " = " + retCallee);
             result.add(new ClpPlClause(functor, head, cons, one(calleeAtom)));
         } else {
             List<String> body5 = new ArrayList<String>();
             body5.add(calleeAtom);
             body5.add(ftFunctor + "(" + join(withRet(ftActual, methodNonVoid)) + ")");
-            result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints), body5));
+            List<String> cons5 = new ArrayList<String>(emPre.constraints);
+            cons5.addAll(retBound);
+            result.add(new ClpPlClause(functor, head, cons5, body5));
 
             // Fallthrough clause(s): compose the tail and branch to successors.
             PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
@@ -394,7 +420,7 @@ public final class PolyClpRelationBuilder {
     // Per-instruction denotation dispatch (Def 37)
     // =========================================================================
 
-    private static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
+    static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
             int idx, int n, int m, boolean valueKnown,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
@@ -532,7 +558,7 @@ public final class PolyClpRelationBuilder {
     // Frames and locals
     // =========================================================================
 
-    private static int maxLocals(Method method, int initLocals) {
+    static int maxLocals(Method method, int initLocals) {
         int max = initLocals;
         for (BasicBlock b : method.getCfg().getBlocks()) {
             for (BytecodeInstruction in : b.getInstructions()) {
@@ -563,7 +589,7 @@ public final class PolyClpRelationBuilder {
     }
 
     /** Entry-stack depth per block (locals fixed); BFS over the CFG. */
-    private static Map<BasicBlock, Integer> stackDepths(CFG cfg, BasicBlock entry) {
+    static Map<BasicBlock, Integer> stackDepths(CFG cfg, BasicBlock entry) {
         Map<BasicBlock, Integer> depth = new LinkedHashMap<BasicBlock, Integer>();
         if (entry == null) return depth;
         depth.put(entry, 0);
@@ -599,7 +625,7 @@ public final class PolyClpRelationBuilder {
         return m;
     }
 
-    private static BytecodeInstruction instrAt(BasicBlock block, int i) {
+    static BytecodeInstruction instrAt(BasicBlock block, int i) {
         return block.getInstructions().get(i);
     }
 
