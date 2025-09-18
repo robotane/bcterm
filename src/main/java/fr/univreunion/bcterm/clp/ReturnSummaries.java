@@ -267,13 +267,21 @@ public final class ReturnSummaries {
                 if (calleeSum != null && calleeSum.getLi() == p + 1 && calleeSum.getSo() == csc) {
                     // Precise extend with the callee body summary. Definite aliases
                     // (value numbering) let a modified param's growth reach the
-                    // caller; sharing is taken as the sound worst case (all may
-                    // share → US/UL do not fire, leaving survivors unconstrained).
+                    // caller. A callee that mutates NO parameter
+                    // ({@code mutated = ∅}) changes no caller-reachable heap, so
+                    // every caller variable is preserved (US/UL fire fully — this is
+                    // what keeps a surviving `new` reference's length across an inner
+                    // call like `tail.append(other)`). When it does mutate params we
+                    // take the sound worst case (all caller slots may share them, so
+                    // US/UL are skipped) and rely on MSA-out/MLA-out for the
+                    // definite aliases.
                     Set<Integer> modified = modifiedParams(cycEffects, call.getMethodName(), p);
                     Map<Integer, Integer> stackAliases = vn.stackAliases(x, p);
                     Map<Integer, Integer> localAliases = vn.localAliases(x, p);
+                    Set<Integer> stackShares = modified.isEmpty() ? NONE : allBelow(x);
+                    Set<Integer> localShares = modified.isEmpty() ? NONE : allBelow(u.n);
                     PLPolyhedron callT = ExtendPL.of(u.n, x, p, calleeSum, modified,
-                            allBelow(x), allBelow(u.n), stackAliases, localAliases);
+                            stackShares, localShares, stackAliases, localAliases);
                     state = state.seqCompose(callT);
                 } else {
                     // Unknown callee: conservative extend (result unconstrained).
@@ -352,6 +360,8 @@ public final class ReturnSummaries {
         }
         return mutated;
     }
+
+    private static final Set<Integer> NONE = java.util.Collections.<Integer>emptySet();
 
     /** {@code {0, 1, …, hi-1}} — the conservative "may share a modified param" set. */
     private static Set<Integer> allBelow(int hi) {

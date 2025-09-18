@@ -115,15 +115,29 @@ context decides the bucket.
   tail)` correctly gets length `1 + len(tail)` and `append`'s **base case**
   derives `RET ≤ len(this) + len(other)`.
 
-  `reverse` is nonetheless **still `[introduces]`**, and the diagnosis shows this
-  is *not* a Def 51 problem: (i) `reverse`'s recursion is already rankable on its
-  own — `b_reverse_3` establishes the spine decrease `SO0 ≤ LI0 − 1` and passes it
-  to the recursive `b_reverse_4`, so a return-length bound is not what is missing;
-  (ii) the residual is a cTI/encoding interaction with the *nested* call on the
-  recursion result (`tail.reverse().append(…)`) — the post-call `_ft` tail and the
-  unconstrained result of the inner call defeat cTI's term-condition. Closing it
-  needs work on that nested-call encoding, not a callee return summary. Sound:
-  `[introduces]` over-approximates a terminating method.
+  `reverse` is nonetheless **still `[introduces]`**, and the residual is now
+  pinned down precisely (by surgically editing `reverse`'s CLP and re-running cTI):
+
+  - The recursion itself ranks fine — `b_reverse_3` establishes the spine decrease
+    `SO0 ≤ LI0 − 1` and passes it to the recursive `b_reverse_4`. The blocker is
+    that the post-call `_ft` tail calls `append`, whose termination cTI states
+    *conditionally* (on its `this` being finite); imposed on `reverse`'s
+    **unbounded recursive output `T1`** (the result of `tail.reverse()`), cTI
+    cannot discharge it and collapses `reverse`'s term-condition to `0`.
+  - Injecting the sound bound `T1 ≤ SI0` (reverse preserves path-length) makes cTI
+    prove it — but that bound is **not derivable** by the faithful summary:
+    `append`'s return path-length is not linearly bounded in the convex
+    abstraction (`putfield` growth is sum-not-max, so the `head` payload
+    accumulates down the recursion and widening sends `so0 → ⊤`).
+  - The sound encoding decoupling (splitting `H :- recursion, _ft_tail` into
+    `H :- recursion.` + `H :- _ft_tail.`) does **not** satisfy cTI either — the
+    conditional term-condition of `append` still reaches the recursive predicate.
+    Only *dropping* the tail (unsound) or injecting the underivable bound works.
+
+  So closing `reverse` needs either a more precise (non-convex, max-not-sum) field
+  growth, or a prover that does not propagate a callee's finiteness condition onto
+  an unbounded output — both out of band. `[introduces]` is a sound
+  over-approximation of a terminating method.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
   deliberately omits the bytecodes/semantics these rely on: exception handlers
