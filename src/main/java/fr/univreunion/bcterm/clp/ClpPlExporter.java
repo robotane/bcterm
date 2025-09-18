@@ -399,20 +399,12 @@ public final class ClpPlExporter {
             }
         }
 
-        // Heuristic: static if name starts with known static prefix or contains
-        // "static" in some descriptor.  For simplicity: if method name starts with
-        // "main" and has an array parameter, treat as static (1 param, no this).
-        // Otherwise treat as virtual (add 1 for this).
-        boolean isStatic = isStaticMethod(method.getName(), sig);
-        return isStatic ? paramCount : paramCount + 1;
-    }
-
-    private static boolean isStaticMethod(String name, String sig) {
-        // main-style static methods (static void main / static void main_*)
-        if (name.startsWith("main")) return true;
-        // No reliable way to detect static without the access flags.
-        // Default: virtual (include this at slot 0).
-        return false;
+        // A static method has no receiver (initLocals = p); an instance method
+        // (incl. constructors) reserves slot 0 for `this` (initLocals = p + 1).
+        // Read from the JVM access flags (ACC_STATIC) the importer records; when
+        // flags are unavailable (Method.isStatic() is false for unset flags) we
+        // default to the virtual convention.
+        return method.isStatic() ? paramCount : paramCount + 1;
     }
 
     private static final class MethodContext {
