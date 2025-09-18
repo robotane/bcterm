@@ -134,10 +134,15 @@ context decides the bucket.
     conditional term-condition of `append` still reaches the recursive predicate.
     Only *dropping* the tail (unsound) or injecting the underivable bound works.
 
-  So closing `reverse` needs either a more precise (non-convex, max-not-sum) field
-  growth, or a prover that does not propagate a callee's finiteness condition onto
-  an unbounded output — both out of band. `[introduces]` is a sound
-  over-approximation of a terminating method.
+  This is a limitation of the **prover**, not of our analysis/encoding. We use
+  **cTI** (the `BinTermProver` class is a misnomer — it shells out to cTI in
+  `solvers/cti/src`), whose *necessary-condition* method conflates the `append`
+  SCC's condition into `reverse`'s. The paper uses **BinTerm** (binary unfoldings
+  with per-SCC ranking), which proves `append` independently and would rank
+  `reverse` — but BinTerm is not available to us. Raising cTI's precision
+  (`nb_ite_clpn`, 4 → 200) does **not** help, confirming it is intrinsic to cTI's
+  method rather than a tuning issue. So under cTI, `reverse` `[introduces]` is a
+  sound over-approximation of a terminating method, attributable to the prover.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
   deliberately omits the bytecodes/semantics these rely on: exception handlers
