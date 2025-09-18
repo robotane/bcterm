@@ -224,6 +224,34 @@ public final class PLPolyhedron {
     }
 
     /**
+     * Projects a method-exit state {@code PL_{argc, 0 → n, m}} onto a callee body
+     * summary suitable for {@code extend^PL} ({@link fr.univreunion.bcterm.analysis.pathlength.ExtendPL}):
+     * keeps all {@code n} output locals {@code lo_*} (so a modified parameter's
+     * final length survives) and, for a non-void method, the returned value as
+     * {@code so0} ({@code so_retIdx → so0}); the other stack slots are dropped.
+     *
+     * @param retIdx     output-stack index of the returned value (ignored when void)
+     * @param keepReturn whether the method returns a value (keep {@code so0})
+     * @return {@code PL_{argc, 0 → n, keepReturn?1:0}}
+     */
+    public PLPolyhedron projectToBody(int retIdx, boolean keepReturn) {
+        try {
+            List<String> keep = new ArrayList<String>();
+            for (int k = 0; k < li; k++) keep.add("li" + k);
+            for (int k = 0; k < lo; k++) keep.add("lo" + k);
+            if (keepReturn) keep.add("so" + retIdx);
+            Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
+            Abstract1 a = abs.changeEnvironmentCopy(MGR, ke, true);
+            if (keepReturn && retIdx != 0) {
+                a = a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"});
+            }
+            Environment renv = buildEnv(li, 0, lo, keepReturn ? 1 : 0);
+            Abstract1 r = a.changeEnvironmentCopy(MGR, renv, false);
+            return new PLPolyhedron(li, 0, lo, keepReturn ? 1 : 0, r);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * Projects a state {@code PL_{argc, 0 → n, m}} onto the relation between the
      * method inputs and the returned value's path length: keeps {@code li_*} and
      * {@code so_retIdx}, renames {@code so_retIdx → so0}, drops everything else.

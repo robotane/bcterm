@@ -106,17 +106,24 @@ context decides the bucket.
   cyclic entry kept correctly unprovable; the summaries are exact there
   (`drop`: `RET ≤ len(this)`, `getTail`/`lastTail` likewise).
 
-  `reverse`/`append`/`reverseAcc` are **not yet closed**, for a precise reason:
-  each returns a *freshly constructed* node (`new ListEx(…)`). Propagating a
-  constructor's heap-growth effect onto the new node's path length requires the
-  aliasing-precise `extend^PL` (Def 44 MSA + the modified-parameter output
-  propagation, so the caller's surviving `new` slot inherits the constructor's
-  output receiver length). The current `ExtendPL` implements only the
-  conservative case and the project's sound-aliasing-at-join-points work is
-  deferred, so the summary for these methods is `⊤` (no bound) — which the
-  builder declines to inject (it never injects `false`). Hence no regression and
-  no spurious proof; `reverse` stays `[introduces]`. Sound: `[introduces]`
-  over-approximates a terminating method.
+  The constructor heap-growth effect is now propagated (`ExtendPL` gained the
+  MSA-out/MLA-out groups: a caller variable that is a definite alias of a
+  *modified* callee parameter inherits that parameter's output length; the
+  `new X(…); <init>` alias is found by value numbering threaded across
+  single-predecessor edges, and `putfield` now identifies its receiver by the
+  analysis's stack value names rather than positionally). So `new ListEx(head,
+  tail)` correctly gets length `1 + len(tail)` and `append`'s **base case**
+  derives `RET ≤ len(this) + len(other)`.
+
+  `reverse` is nonetheless **still `[introduces]`**, and the diagnosis shows this
+  is *not* a Def 51 problem: (i) `reverse`'s recursion is already rankable on its
+  own — `b_reverse_3` establishes the spine decrease `SO0 ≤ LI0 − 1` and passes it
+  to the recursive `b_reverse_4`, so a return-length bound is not what is missing;
+  (ii) the residual is a cTI/encoding interaction with the *nested* call on the
+  recursion result (`tail.reverse().append(…)`) — the post-call `_ft` tail and the
+  unconstrained result of the inner call defeat cTI's term-condition. Closing it
+  needs work on that nested-call encoding, not a callee return summary. Sound:
+  `[introduces]` over-approximates a terminating method.
 
 - **Examples 5–8 — out of the analysed subset (`⛔`).** Our reduced pipeline
   deliberately omits the bytecodes/semantics these rely on: exception handlers

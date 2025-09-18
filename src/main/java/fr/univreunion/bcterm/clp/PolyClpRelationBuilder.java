@@ -274,12 +274,16 @@ public final class PolyClpRelationBuilder {
         List<String> retBound = new ArrayList<String>();
         if (calleeNonVoid && retCallee != null && returnSummaries != null) {
             PLPolyhedron sum = returnSummaries.get(target.methodFunctor);
-            if (sum != null && !sum.isTop() && !sum.isBottom()
-                    && sum.getLi() == p + 1 && sum.getSo() == 1) {
-                Map<String, String> nm = new LinkedHashMap<String, String>();
-                for (int k = 0; k <= p; k++) nm.put("li" + k, calleeArgs.get(k));
-                nm.put("so0", retCallee);
-                retBound = PolyToClp.constraintsMapped(sum, nm);
+            if (sum != null && !sum.isBottom() && sum.getLi() == p + 1 && sum.getSo() == 1) {
+                // Project the full body summary PL_{argc,0→n,1} onto the input→return
+                // relation, then instantiate li_k → actual arg, so0 → retCallee.
+                PLPolyhedron rel = sum.projectToReturn(0);
+                if (!rel.isTop() && !rel.isBottom()) {
+                    Map<String, String> nm = new LinkedHashMap<String, String>();
+                    for (int k = 0; k <= p; k++) nm.put("li" + k, calleeArgs.get(k));
+                    nm.put("so0", retCallee);
+                    retBound = PolyToClp.constraintsMapped(rel, nm);
+                }
             }
         }
 
@@ -463,7 +467,7 @@ public final class PolyClpRelationBuilder {
                     null, null, null);
         }
         if (instr instanceof PutFieldInstruction) {
-            return putfield(block, idx, n, m, valueKnown, sharing, typing);
+            return putfield(block, idx, n, m, valueKnown, cyclicity, sharing, typing);
         }
         if (instr instanceof IfEqOfTypeInstruction) {
             return PathLengthDenotation.denotIfeq(n, m, null, null, null);
@@ -483,7 +487,7 @@ public final class PolyClpRelationBuilder {
     }
 
     private static PLPolyhedron putfield(BasicBlock block, int idx, int n, int m,
-            boolean valueKnown,
+            boolean valueKnown, BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing, BytecodeTypeAnalysis.Result typing) {
         TypeFrame tf = typing != null ? typing.before(block, idx) : null;
         Ty valTy = tf != null ? tf.stack(m - 1) : Ty.UNKNOWN;
@@ -493,9 +497,14 @@ public final class PolyClpRelationBuilder {
             // integer field: no heap-shape change
             return PathLengthDenotation.denotPutfield(n, m, true, false, null, null, null, null, null);
         }
-        // value is a reference (REF) or unknown.
-        String receiver = "s" + (m - 2);
-        String value = "s" + (m - 1);
+        // Identify the receiver/value (and the surviving stack slots) by the
+        // analyses' OWN stack value names — stack position and value name do not
+        // align (see denotGetfield), so positional "s_k" names would miss that
+        // e.g. the receiver IS `this`, dropping the growth on `this`. The receiver
+        // is second-from-top, the value the top.
+        List<String> stk = cyclicity != null ? cyclicity.stackBefore(block, idx) : null;
+        String receiver = stackName(stk, m, m - 2);
+        String value = stackName(stk, m, m - 1);
         // When the stored value's path length is unknown (a post-call survivor,
         // see composeTail), the growth bound li_i + si_value ≥ lo_i references a
         // free unbounded variable that derails cTI's ranking; suppress it by
@@ -509,9 +518,22 @@ public final class PolyClpRelationBuilder {
         }
         Set<Integer> S = new LinkedHashSet<Integer>();
         for (int k = 0; k < m - 2; k++) {
-            if (sh != null && !BytecodeSharingAnalysis.shares(sh, "s" + k, receiver)) S.add(k);
+            if (sh != null && !BytecodeSharingAnalysis.shares(sh, stackName(stk, m, k), receiver)) S.add(k);
         }
         return PathLengthDenotation.denotPutfield(n, m, false, recvShareVal, L, S, null, null, null);
+    }
+
+    /**
+     * Value name of stack position {@code pos} (0 = bottom) from the analysis's
+     * stack list, aligning the list's top with position {@code m-1}; falls back to
+     * the positional name {@code "s"+pos} when unavailable.
+     */
+    private static String stackName(List<String> stk, int m, int pos) {
+        if (stk != null) {
+            int i = pos + (stk.size() - m);
+            if (i >= 0 && i < stk.size()) return stk.get(i);
+        }
+        return "s" + pos;
     }
 
     // =========================================================================

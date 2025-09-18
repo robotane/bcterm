@@ -145,6 +145,30 @@ public final class ExtendPL {
                 }
             }
 
+            // Modified-param alias OUTPUT (MSA-out / MLA-out): a caller variable
+            // that is a definite alias of a MODIFIED callee param k still points to
+            // that object after the call, so its NEW path length equals the param's
+            // OUTPUT length T^k (= lo_k of the callee). This is what carries a
+            // constructor's heap growth onto the surviving `new` reference of the
+            // `new X(…); <init>` idiom (and any in-place mutation of an aliased
+            // argument). It complements MSA/MLA, which cover only UNMODIFIED params,
+            // and only fires when modified aliases are supplied — existing callers
+            // (modifiedParams = ∅ on their aliases) are unaffected.
+            for (Map.Entry<Integer, Integer> e : stackAliases.entrySet()) {
+                int i = e.getKey();
+                int k = e.getValue();
+                if (i >= 0 && i < x && k >= 0 && k <= p && modifiedParams.contains(k)) {
+                    auxCs.add(Unchanged.makeEq(jenv, "so" + i, "Tl" + k));
+                }
+            }
+            for (Map.Entry<Integer, Integer> e : localAliases.entrySet()) {
+                int i = e.getKey();
+                int k = e.getValue();
+                if (i >= 0 && i < lq && k >= 0 && k <= p && modifiedParams.contains(k)) {
+                    auxCs.add(Unchanged.makeEq(jenv, "lo" + i, "Tl" + k));
+                }
+            }
+
             // Meet transformed pl with auxiliary constraints
             if (!auxCs.isEmpty()) {
                 Abstract1 auxA = new Abstract1(PLPolyhedron.MGR, jenv);

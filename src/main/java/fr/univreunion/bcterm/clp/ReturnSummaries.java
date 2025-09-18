@@ -3,6 +3,8 @@ package fr.univreunion.bcterm.clp;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -15,8 +17,20 @@ import fr.univreunion.bcterm.analysis.pathlength.ExtendPL;
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
+import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTarget;
 import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTargetResolver;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -25,11 +39,12 @@ import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 
 /**
- * Def 50/51 polyhedral callee return summaries (Spoto-Mesnard-Payet TOPLAS 2010,
+ * Def 50/51 polyhedral callee summaries (Spoto-Mesnard-Payet TOPLAS 2010,
  * pp.41-42). Computes, per {@code (method, call context)}, the relation between
- * the method's input path lengths and the path length of its returned value, as
- * a single {@link PLPolyhedron} {@code PL_{argc, 0 → 0, 1}} ({@code so0} = the
- * returned value's path length).
+ * the method's input path lengths and its <em>output frame</em> — the final
+ * length of every local (so a modified parameter's growth is visible) plus, for
+ * a value-returning method, the returned value's length ({@code so0}). The
+ * summary is a single {@link PLPolyhedron} {@code PL_{argc, 0 → n, so_c}}.
  *
  * <p>The summary of a method is the least fixpoint of a forward path-length
  * analysis of its body: each block's transfer composes the per-instruction
@@ -37,23 +52,30 @@ import fr.univreunion.bcterm.program.Program;
  * instructions and {@code extend^PL} ({@link ExtendPL}, Def 44) with the current
  * callee summary for calls; control-flow joins use convex hull and loop heads use
  * widening (Bagnara 2005). An outer fixpoint over the {@code (method, context)}
- * call graph, again with widening, resolves (mutual) recursion. Void methods have
- * the trivial {@code ⊤} summary (no result); non-void methods start at {@code ⊥}
- * and grow.
+ * call graph, again with widening, resolves (mutual) recursion.
  *
- * <p>The result is keyed by the callee predicate functor ({@code m_<name><suffix>})
- * so {@link PolyClpRelationBuilder} can look the summary up directly at a call
- * site (the resolver yields exactly that functor) and inject
- * {@code RET ≤ summary(actual inputs)} on the complete-call clause. This supplies
- * the inductive return bound cTI cannot derive across a recursive callee — the
- * missing piece that lets a caller traversing a recursive call's result (e.g.
- * {@code tail.reverse().append(…)}) be ranked.
+ * <p><b>Constructor / mutation effects.</b> Keeping the output locals lets a
+ * callee's effect on a <em>modified</em> parameter flow back to the caller: at a
+ * call, a caller variable that is a definite alias of a modified callee parameter
+ * inherits that parameter's output length (the MSA-out/MLA-out groups of
+ * {@link ExtendPL}). Definite aliases are found by value numbering that threads
+ * names across <em>single-predecessor</em> edges (sound: no control-flow join is
+ * crossed), which captures the {@code new X(…); <init>} idiom even though javac
+ * splits the {@code new}/{@code dup} and the {@code invokespecial} into separate
+ * basic blocks — the surviving {@code new} reference still aliases the constructor
+ * receiver. This is what gives {@code new ListEx(head, tail)} the length
+ * {@code 1 + len(tail)} and so closes the recursive list builders.
+ *
+ * <p>Keyed by the callee predicate functor ({@code m_<name><suffix>}) so
+ * {@link PolyClpRelationBuilder} can look the summary up at a call site, project
+ * it to the input→return relation, and inject {@code RET ≤ summary(actual inputs)}
+ * on the complete-call clause.
  *
  * <p>Soundness: every transfer over-approximates the concrete path-length
  * semantics and the fixpoint uses widening, so each summary over-approximates the
- * true input→return relation; injecting its (valid) constraints can only remove
- * spurious models. The computation is defensive — any failure for a method leaves
- * its summary at {@code ⊤}/{@code ⊥}, which the builder declines to inject.
+ * true input→output relation; the builder injects only a genuinely bounded
+ * relation (never {@code ⊤}/{@code ⊥}). The computation is defensive — any failure
+ * leaves the summary at its current (uninjected) value.
  */
 public final class ReturnSummaries {
 
@@ -75,24 +97,25 @@ public final class ReturnSummaries {
         final BasicBlock entry;
         final Map<BasicBlock, Integer> stackAt;
         final Set<BasicBlock> loopHeads;
+        final Map<BasicBlock, Vn> entryVn;   // value names at each block's entry
 
         Unit(Method method, String functor, int argc, int n, boolean nonVoid,
                 BytecodeCyclicityAnalysis.Result cyclicity,
                 BytecodeSharingAnalysis.Result sharing,
                 BytecodeTypeAnalysis.Result typing,
                 BasicBlock entry, Map<BasicBlock, Integer> stackAt,
-                Set<BasicBlock> loopHeads) {
+                Set<BasicBlock> loopHeads, Map<BasicBlock, Vn> entryVn) {
             this.method = method; this.functor = functor; this.argc = argc; this.n = n;
             this.nonVoid = nonVoid; this.cyclicity = cyclicity; this.sharing = sharing;
             this.typing = typing; this.entry = entry; this.stackAt = stackAt;
-            this.loopHeads = loopHeads;
+            this.loopHeads = loopHeads; this.entryVn = entryVn;
         }
     }
 
     /**
-     * Computes the return summaries for every {@code (method, context)} pair.
+     * Computes the body summaries for every {@code (method, context)} pair.
      *
-     * @return functor → summary {@code PL_{argc,0→0,so_c}} (so_c = 1 non-void, 0 void)
+     * @return functor → summary {@code PL_{argc,0→n,so_c}} (so_c = 1 non-void, 0 void)
      */
     public static Map<String, PLPolyhedron> compute(Program program,
             Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects,
@@ -106,19 +129,16 @@ public final class ReturnSummaries {
             Integer argcI = initLocals.get(method);
             if (argcI == null) continue;
             int argc = argcI.intValue();
+            int n = PolyClpRelationBuilder.maxLocals(method, argc);
             boolean nonVoid = !"void".equals(method.getOutputType());
             int soc = nonVoid ? 1 : 0;
             for (ClpPlContext context : e.getValue()) {
                 String functor = "m_"
                         + ClpPlRelationBuilder.sanitizeMethodName(method.getName())
                         + context.suffix();
-                // void summary is the final ⊤ (no return value); non-void starts ⊥.
-                table.put(functor, nonVoid
-                        ? PLPolyhedron.bottom(argc, 0, 0, 1)
-                        : PLPolyhedron.top(argc, 0, 0, 0));
-                if (!nonVoid) continue;
-                Unit unit = buildUnit(program, method, argc, context, cycEffects,
-                        functor, resolver);
+                table.put(functor, PLPolyhedron.bottom(argc, 0, n, soc));
+                Unit unit = buildUnit(program, method, argc, n, nonVoid, context,
+                        cycEffects, functor, resolver);
                 if (unit != null) units.add(unit);
             }
         }
@@ -130,11 +150,10 @@ public final class ReturnSummaries {
                 PLPolyhedron old = table.get(unit.functor);
                 PLPolyhedron next;
                 try {
-                    PLPolyhedron computed = unitSummary(unit, table, resolver);
-                    PLPolyhedron joined = old.join(computed);
-                    next = old.widen(joined);
+                    PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
+                    next = old.widen(old.join(computed));
                 } catch (RuntimeException ex) {
-                    next = old;   // defensive: keep previous (⊥ never injected)
+                    next = old;   // defensive: keep previous
                 }
                 if (!next.leq(old)) {     // strictly grew
                     table.put(unit.functor, next);
@@ -150,15 +169,15 @@ public final class ReturnSummaries {
     // Per-unit forward path-length fixpoint
     // =========================================================================
 
-    private static Unit buildUnit(Program program, Method method, int argc,
-            ClpPlContext context, CyclicityEffects.Summary cycEffects,
+    private static Unit buildUnit(Program program, Method method, int argc, int n,
+            boolean nonVoid, ClpPlContext context, CyclicityEffects.Summary cycEffects,
             String functor, CallTargetResolver resolver) {
         try {
             CFG cfg = method.getCfg();
             BasicBlock entry = method.getStartBlock() != null
-                    ? method.getStartBlock() : (cfg.getBlocks().isEmpty() ? null : cfg.getBlocks().get(0));
+                    ? method.getStartBlock()
+                    : (cfg.getBlocks().isEmpty() ? null : cfg.getBlocks().get(0));
             if (entry == null) return null;
-            int n = PolyClpRelationBuilder.maxLocals(method, argc);
             BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(
                     method, argc, maySharePairs(argc, context));
             BytecodeCyclicityAnalysis.Result cyclicity = BytecodeCyclicityAnalysis.analyze(
@@ -166,16 +185,17 @@ public final class ReturnSummaries {
             BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, argc);
             Map<BasicBlock, Integer> stackAt = PolyClpRelationBuilder.stackDepths(cfg, entry);
             Set<BasicBlock> loopHeads = PolyClpRelationBuilder.blocksOnCycle(cfg);
-            return new Unit(method, functor, argc, n, true, cyclicity, sharing, typing,
-                    entry, stackAt, loopHeads);
+            Map<BasicBlock, Vn> entryVn = valueNumbering(cfg, entry, n, stackAt);
+            return new Unit(method, functor, argc, n, nonVoid, cyclicity, sharing, typing,
+                    entry, stackAt, loopHeads, entryVn);
         } catch (RuntimeException ex) {
             return null;
         }
     }
 
-    /** Forward fixpoint over the method body → summary {@code PL_{argc,0→0,1}}. */
+    /** Forward fixpoint over the method body → summary {@code PL_{argc,0→n,so_c}}. */
     private static PLPolyhedron unitSummary(Unit u, Map<String, PLPolyhedron> table,
-            CallTargetResolver resolver) {
+            CallTargetResolver resolver, CyclicityEffects.Summary cycEffects) {
         CFG cfg = u.method.getCfg();
         Map<BasicBlock, PLPolyhedron> in = new LinkedHashMap<BasicBlock, PLPolyhedron>();
         in.put(u.entry, PLPolyhedron.entryRelation(u.argc, u.n));
@@ -187,7 +207,7 @@ public final class ReturnSummaries {
             BasicBlock b = wl.poll();
             PLPolyhedron inB = in.get(b);
             if (inB == null || u.stackAt.get(b) == null) continue;
-            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver);
+            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects);
             for (BasicBlock s : cfg.successorsOf(b)) {
                 if (u.stackAt.get(s) == null) continue;
                 PLPolyhedron prev = in.get(s);
@@ -206,23 +226,27 @@ public final class ReturnSummaries {
             }
         }
 
-        // Summary = join over exit blocks of (input → returned value's length).
-        PLPolyhedron summary = PLPolyhedron.bottom(u.argc, 0, 0, 1);
+        // Summary = join over exit blocks of the body relation (Def 50).
+        PLPolyhedron summary = PLPolyhedron.bottom(u.argc, 0, u.n, u.nonVoid ? 1 : 0);
         for (BasicBlock b : cfg.getBlocks()) {
             if (!cfg.successorsOf(b).isEmpty()) continue;   // not an exit
             PLPolyhedron inB = in.get(b);
             if (inB == null) continue;
-            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver);
+            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects);
             int mExit = outB.getSo();
-            if (mExit >= 1) summary = summary.join(outB.projectToReturn(mExit - 1));
+            if (u.nonVoid && mExit < 1) continue;           // value-returning exit must push
+            summary = summary.join(outB.projectToBody(mExit - 1, u.nonVoid));
         }
         return summary;
     }
 
     /** Block transfer: compose denotations and {@code extend^PL} calls onto {@code state}. */
     private static PLPolyhedron applyBlock(Unit u, BasicBlock b, PLPolyhedron state,
-            Map<String, PLPolyhedron> table, CallTargetResolver resolver) {
+            Map<String, PLPolyhedron> table, CallTargetResolver resolver,
+            CyclicityEffects.Summary cycEffects) {
         int m = state.getSo();
+        Vn entry = u.entryVn.get(b);
+        Vn vn = entry != null ? entry.copy() : new Vn(u.n, m);
         List<BytecodeInstruction> instrs = b.getInstructions();
         for (int i = 0; i < instrs.size(); i++) {
             BytecodeInstruction instr = instrs.get(i);
@@ -238,16 +262,25 @@ public final class ReturnSummaries {
                 for (int k = 0; k <= p; k++) resolverArgs.add("S" + (x + k));
                 CallTarget target = resolver.resolve(u.method, call, resolverArgs,
                         u.cyclicity.before(b, i), u.sharing.before(b, i));
-
                 PLPolyhedron calleeSum = table.get(target.methodFunctor);
-                PLPolyhedron feed;
+
                 if (calleeSum != null && calleeSum.getLi() == p + 1 && calleeSum.getSo() == csc) {
-                    feed = calleeSum;     // matching summary (possibly ⊥ if unanalysed)
+                    // Precise extend with the callee body summary. Definite aliases
+                    // (value numbering) let a modified param's growth reach the
+                    // caller; sharing is taken as the sound worst case (all may
+                    // share → US/UL do not fire, leaving survivors unconstrained).
+                    Set<Integer> modified = modifiedParams(cycEffects, call.getMethodName(), p);
+                    Map<Integer, Integer> stackAliases = vn.stackAliases(x, p);
+                    Map<Integer, Integer> localAliases = vn.localAliases(x, p);
+                    PLPolyhedron callT = ExtendPL.of(u.n, x, p, calleeSum, modified,
+                            allBelow(x), allBelow(u.n), stackAliases, localAliases);
+                    state = state.seqCompose(callT);
                 } else {
-                    feed = PLPolyhedron.top(p + 1, 0, 0, csc);   // unknown callee: conservative
+                    // Unknown callee: conservative extend (result unconstrained).
+                    PLPolyhedron callT = ExtendPL.of(u.n, x, p,
+                            PLPolyhedron.top(p + 1, 0, 0, csc));
+                    state = state.seqCompose(callT);
                 }
-                PLPolyhedron callT = ExtendPL.of(u.n, x, p, feed);
-                state = state.seqCompose(callT);
                 m = x + csc;
             } else {
                 PLPolyhedron d = PolyClpRelationBuilder.denot(b, instr, i, u.n, m, true,
@@ -255,13 +288,77 @@ public final class ReturnSummaries {
                 state = state.seqCompose(d);
                 m = d.getSo();
             }
+            vn.apply(instr);
         }
         return state;
     }
 
     // =========================================================================
-    // Helpers (mirrors of the exporter's per-context analysis setup)
+    // Cross-block value numbering (definite aliases for extend^PL)
     // =========================================================================
+
+    /**
+     * Computes the value-name state at the entry of every block by a forward walk:
+     * names are threaded across an edge only when the successor has a <em>single
+     * predecessor</em> (no control-flow join is crossed, so equal names are
+     * definite aliases). At a join the successor's slots get fresh, distinct names.
+     */
+    private static Map<BasicBlock, Vn> valueNumbering(CFG cfg, BasicBlock entry,
+            int n, Map<BasicBlock, Integer> stackAt) {
+        Map<BasicBlock, Integer> predCount = new HashMap<BasicBlock, Integer>();
+        for (BasicBlock b : cfg.getBlocks()) {
+            for (BasicBlock s : cfg.successorsOf(b)) {
+                Integer c = predCount.get(s);
+                predCount.put(s, Integer.valueOf(c == null ? 1 : c + 1));
+            }
+        }
+        int[] counter = {0};
+        Map<BasicBlock, Vn> entryVn = new HashMap<BasicBlock, Vn>();
+        entryVn.put(entry, Vn.params(n, counter));
+
+        Deque<BasicBlock> q = new ArrayDeque<BasicBlock>();
+        Set<BasicBlock> seen = new HashSet<BasicBlock>();
+        q.add(entry); seen.add(entry);
+        while (!q.isEmpty()) {
+            BasicBlock b = q.poll();
+            Vn in = entryVn.get(b);
+            if (in == null) continue;
+            Vn exit = in.copy();
+            for (BytecodeInstruction instr : b.getInstructions()) exit.apply(instr);
+            for (BasicBlock s : cfg.successorsOf(b)) {
+                if (!entryVn.containsKey(s)) {
+                    int pc = predCount.containsKey(s) ? predCount.get(s).intValue() : 1;
+                    int sd = stackAt.containsKey(s) ? stackAt.get(s).intValue() : exit.stack.size();
+                    entryVn.put(s, pc == 1 ? exit.copy() : Vn.fresh(n, sd, counter));
+                }
+                if (seen.add(s)) q.add(s);
+            }
+        }
+        return entryVn;
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    /** Callee params the callee may mutate; {@code null} summary ⇒ conservatively all. */
+    private static Set<Integer> modifiedParams(CyclicityEffects.Summary cyc,
+            String calleeName, int p) {
+        Set<Integer> mutated = cyc != null ? cyc.mutated.get(calleeName) : null;
+        if (mutated == null) {
+            Set<Integer> all = new HashSet<Integer>();
+            for (int k = 0; k <= p; k++) all.add(Integer.valueOf(k));
+            return all;
+        }
+        return mutated;
+    }
+
+    /** {@code {0, 1, …, hi-1}} — the conservative "may share a modified param" set. */
+    private static Set<Integer> allBelow(int hi) {
+        Set<Integer> s = new HashSet<Integer>();
+        for (int i = 0; i < hi; i++) s.add(Integer.valueOf(i));
+        return s;
+    }
 
     /** May-share seed: all input-local pairs except those the context proves disjoint. */
     private static Set<Long> maySharePairs(int argc, ClpPlContext context) {
@@ -272,5 +369,117 @@ public final class ReturnSummaries {
             }
         }
         return may;
+    }
+
+    /**
+     * Value-numbering frame: a symbolic name per local and per stack slot, threaded
+     * through straight-line code so that two slots holding the same value share a
+     * name (a {@code dup}, a re-{@code load}). Two slots with equal names are
+     * definite aliases.
+     */
+    private static final class Vn {
+        final String[] locals;
+        final List<String> stack;
+        final int[] counter;
+
+        private Vn(String[] locals, List<String> stack, int[] counter) {
+            this.locals = locals; this.stack = stack; this.counter = counter;
+        }
+
+        /** Block-local fallback frame (no carried names): all slots distinct. */
+        Vn(int n, int m) {
+            this.counter = new int[]{0};
+            this.locals = new String[n];
+            for (int j = 0; j < n; j++) locals[j] = "z" + j;
+            this.stack = new ArrayList<String>();
+            for (int k = 0; k < m; k++) stack.add("y" + k);
+        }
+
+        static Vn params(int n, int[] counter) {
+            String[] l = new String[n];
+            for (int j = 0; j < n; j++) l[j] = "a" + j;
+            return new Vn(l, new ArrayList<String>(), counter);
+        }
+
+        static Vn fresh(int n, int m, int[] counter) {
+            String[] l = new String[n];
+            for (int j = 0; j < n; j++) l[j] = "v" + (counter[0]++);
+            List<String> s = new ArrayList<String>();
+            for (int k = 0; k < m; k++) s.add("v" + (counter[0]++));
+            return new Vn(l, s, counter);
+        }
+
+        Vn copy() {
+            return new Vn(locals.clone(), new ArrayList<String>(stack), counter);
+        }
+
+        private String fresh() { return "v" + (counter[0]++); }
+        private String pop() { return stack.isEmpty() ? fresh() : stack.remove(stack.size() - 1); }
+        private void push(String s) { stack.add(s); }
+        private String peek() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); }
+
+        /** caller stack index i (i &lt; x) → callee param k it definitely aliases. */
+        Map<Integer, Integer> stackAliases(int x, int p) {
+            Map<Integer, Integer> r = new LinkedHashMap<Integer, Integer>();
+            for (int i = 0; i < x && i < stack.size(); i++) {
+                for (int k = 0; k <= p; k++) {
+                    int ai = x + k;
+                    if (ai < stack.size() && stack.get(i).equals(stack.get(ai))) {
+                        r.put(Integer.valueOf(i), Integer.valueOf(k));
+                        break;
+                    }
+                }
+            }
+            return r;
+        }
+
+        /** caller local index i → callee param k it definitely aliases. */
+        Map<Integer, Integer> localAliases(int x, int p) {
+            Map<Integer, Integer> r = new LinkedHashMap<Integer, Integer>();
+            for (int i = 0; i < locals.length; i++) {
+                for (int k = 0; k <= p; k++) {
+                    int ai = x + k;
+                    if (ai < stack.size() && locals[i].equals(stack.get(ai))) {
+                        r.put(Integer.valueOf(i), Integer.valueOf(k));
+                        break;
+                    }
+                }
+            }
+            return r;
+        }
+
+        void apply(BytecodeInstruction instr) {
+            if (instr instanceof LoadInstruction) {
+                int idx = ((LoadInstruction) instr).getIndex();
+                push(idx >= 0 && idx < locals.length ? locals[idx] : fresh());
+            } else if (instr instanceof StoreInstruction) {
+                int idx = ((StoreInstruction) instr).getIndex();
+                String v = pop();
+                if (idx >= 0 && idx < locals.length) locals[idx] = v;
+            } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
+                push(fresh());
+            } else if (instr instanceof DupInstruction) {
+                String t = peek();
+                push(t != null ? t : fresh());
+            } else if (instr instanceof GetFieldInstruction) {
+                pop(); push(fresh());
+            } else if (instr instanceof PutFieldInstruction) {
+                pop(); pop();
+            } else if (instr instanceof AddInstruction) {
+                pop(); pop(); push(fresh());
+            } else if (instr instanceof IncInstruction) {
+                int idx = ((IncInstruction) instr).getIndex();
+                if (idx >= 0 && idx < locals.length) locals[idx] = fresh();
+            } else if (instr instanceof IfEqOfTypeInstruction
+                    || instr instanceof IfNeOfTypeInstruction) {
+                pop();
+            } else if (instr instanceof IfCmpInstruction) {
+                pop(); pop();
+            } else if (instr instanceof CallInstruction) {
+                CallInstruction call = (CallInstruction) instr;
+                for (int k = 0; k <= call.getParameterCount(); k++) pop();
+                if (!"void".equals(call.getReturnType())) push(fresh());
+            }
+        }
     }
 }
