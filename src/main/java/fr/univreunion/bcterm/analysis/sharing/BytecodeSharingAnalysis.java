@@ -157,7 +157,10 @@ public final class BytecodeSharingAnalysis {
 
     private static List<String> initialLocalTypes(Method method, int initLocals) {
         List<String> types = new ArrayList<String>();
-        boolean isStatic = method.getName().startsWith("main");
+        // Static detection via access flags (Method.isStatic), not a name
+        // heuristic: a non-"main" static method must not get a phantom receiver
+        // slot. Mirrors the ClpPlExporter.computeInitLocals fix.
+        boolean isStatic = method.isStatic();
         if (!isStatic) types.add(null);
 
         String sig = method.getSignature();
@@ -282,11 +285,47 @@ public final class BytecodeSharingAnalysis {
             }
         }
 
-        if (!"void".equals(call.getReturnType())) {
+        String ret = call.getReturnType();
+        if (!"void".equals(ret)) {
             String res = frame.fresh();
+            if (isReferenceLike(ret)) {
+                // Sound worst case for an unsummarised reference-returning callee
+                // (Secci-Spoto seCall, §5.3): the result may share with any
+                // reference actual — it can be the receiver's reachable
+                // structure, an argument itself, or a fresh object that captures
+                // an argument. Without this, res was a fresh DISJOINT name, so a
+                // later use of res as a putfield receiver / call argument would
+                // be wrongly proven non-sharing → unsound localUnchanged and
+                // suppressed field-write growth. Linking res to the reference
+                // actuals (and giving it a self-pair) keeps the downstream
+                // path-length reasoning conservative.
+                sh = sh.union(Sh.pair(res, res));
+                List<String> ptypes = parameterTypes(call);
+                for (int i = 0; i < args.size(); i++) {
+                    // args[0] = receiver (always a reference); args[k+1] = param k.
+                    boolean ref = (i == 0)
+                            || (i - 1 < ptypes.size() && isReferenceLike(ptypes.get(i - 1)));
+                    if (ref) sh = sh.union(Sh.pair(res, args.get(i)));
+                }
+            }
             frame.stack.addLast(res);
         }
         return sh;
+    }
+
+    /** Formal parameter types parsed from a call signature {@code (T1,...,Tn):R}. */
+    private static List<String> parameterTypes(CallInstruction call) {
+        List<String> types = new ArrayList<String>();
+        String sig = call.getSignature();
+        int open = sig == null ? -1 : sig.indexOf('(');
+        int close = sig == null ? -1 : sig.indexOf(')');
+        if (open >= 0 && close > open + 1) {
+            String params = sig.substring(open + 1, close).trim();
+            if (!params.isEmpty()) {
+                for (String p : params.split(",")) types.add(p.trim());
+            }
+        }
+        return types;
     }
 
     private static Sh fieldReadSharing(Sh sh, String receiver, String res) {
