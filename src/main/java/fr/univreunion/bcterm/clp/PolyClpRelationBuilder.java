@@ -357,11 +357,15 @@ public final class PolyClpRelationBuilder {
             BytecodeTypeAnalysis.Result typing) {
 
         TypeFrame tf = typing != null ? typing.before(block, from) : null;
-        // NOTE: definite-aliasing equalities (Def 36) are a precision-only feature
-        // and are intentionally NOT injected here. Our aliasing analysis over-reports
-        // at loop heads (e.g. reports cursor≡this on every iteration), which would
-        // pin a loop-carried ranking variable to a constant and defeat the
-        // termination proof. Re-enable once aliasing is sound at join points.
+        // Definite-aliasing equalities (Def 36) are NOT injected. The must-alias
+        // analysis is now sound at join points (see BytecodeAliasingAnalysis: the
+        // store/inc kill, so `cursor ≡ this` no longer survives `cursor = cursor.next`
+        // at a loop head), so injecting them WOULD be sound. But doing so is a net
+        // loss in this pipeline: it emits an l_j^i = l_k^i / s_j^i = s_k^i equality
+        // for every definite alias — including the many transient `dup` stack aliases
+        // — which bloats the CLP that PolyToClp's compaction works to keep small and
+        // makes cTI time out (e.g. ListEx.main 120s), with no verdict gain on the
+        // corpus. Left off pending a selective injection (loop-carried locals only).
         AliasingState al = null;
         PLPolyhedron c = identity(n, mIn, tf, al);
         int m = mIn;

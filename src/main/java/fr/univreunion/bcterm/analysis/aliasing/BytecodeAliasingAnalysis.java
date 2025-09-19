@@ -164,14 +164,26 @@ public final class BytecodeAliasingAnalysis {
             if (mStack > 0) {
                 int top = nLocals + mStack - 1;
                 String topName = "s" + (mStack - 1);
+                String destName = "l" + idx;
                 Set<AliasExpression> localAliases = new LinkedHashSet<AliasExpression>(
                         aliases.getAliases(top));
                 aliases = removeVarsAndFields(aliases,
                         Collections.singleton(topName), Collections.<String>emptySet());
                 aliases = aliases.retract();
                 mStack--;
+                // Kill the destination: storing into local idx overwrites it, so the
+                // variable l<idx> and every expression rooted at it (e.g. l<idx>.f)
+                // are stale and must leave ALL alias classes. Without this kill,
+                // l<idx> lingers in its previous class and normalize re-merges it
+                // through the shared variable — the must-alias unsoundness that made
+                // `cursor ≡ this` survive `cursor = cursor.next` at a loop head.
+                aliases = removeVarsAndFields(aliases,
+                        Collections.singleton(destName), Collections.<String>emptySet());
+                Set<String> stale = new LinkedHashSet<String>();
+                stale.add(topName);
+                stale.add(destName);
                 localAliases = filterValid(localAliases, variableNames(nLocals, mStack),
-                        Collections.singleton(topName), Collections.<String>emptySet());
+                        stale, Collections.<String>emptySet());
                 aliases = aliases.withAliases(idx, localAliases);
                 aliases = normalize(aliases, nLocals);
             }
@@ -251,6 +263,10 @@ public final class BytecodeAliasingAnalysis {
             Grow g = growLocals(aliases, nLocals, mStack, idx + 1);
             aliases = g.aliases;
             nLocals = g.nLocals;
+            // Reassigning local idx (to a fresh int): kill it everywhere first, as a
+            // store does, so it does not linger in its old class (must-alias kill).
+            aliases = removeVarsAndFields(aliases,
+                    Collections.singleton("l" + idx), Collections.<String>emptySet());
             aliases = aliases.withAliases(idx, Collections.<AliasExpression>emptySet());
             aliases = normalize(aliases, nLocals);
 
