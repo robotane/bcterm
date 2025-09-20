@@ -23,6 +23,7 @@ import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
@@ -578,6 +579,10 @@ public final class ClpPlRelationBuilder {
             String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.peekLast();
             stack.addLast(top);
 
+        } else if (instr instanceof PopInstruction) {
+            int cnt = ((PopInstruction) instr).getCount();
+            for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();
+
         } else if (instr instanceof GetFieldInstruction) {
             GetFieldInstruction gf = (GetFieldInstruction) instr;
             String receiver = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
@@ -767,6 +772,8 @@ public final class ClpPlRelationBuilder {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof PopInstruction) {
+                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof GetFieldInstruction) {
                 // pop 1, push 1 — stack depth unchanged
             } else if (instr instanceof PutFieldInstruction) {

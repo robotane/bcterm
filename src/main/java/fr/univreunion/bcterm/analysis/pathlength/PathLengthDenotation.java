@@ -86,6 +86,17 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code pop} / {@code pop2}: discard the top {@code count} stack slots.
+     * Input (n, m) → Output (n, m−count): the surviving stack and all locals are
+     * unchanged ({@code so_i = si_i} for {@code i < m−count}).
+     */
+    public static PLPolyhedron denotPop(int n, int m, int count, AliasingState aliases) {
+        int out = Math.max(0, m - count);
+        return Unchanged.of(n, m, out, Collections.<Integer>emptySet(),
+                Collections.<Integer>emptySet(), aliases);
+    }
+
+    /**
      * {@code new κ}: allocate fresh object. Def 37: {@code so_m = 1}.
      * Input (n, m) → Output (n, m+1).
      *

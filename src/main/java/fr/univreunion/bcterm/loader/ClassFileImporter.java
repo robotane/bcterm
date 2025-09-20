@@ -36,6 +36,7 @@ import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConditionalOperand;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -494,6 +495,10 @@ public final class ClassFileImporter {
                 return new NewInstruction(simpleClassName(((TypeInsnNode) insn).desc));
             case Opcodes.DUP:
                 return new DupInstruction();
+            case Opcodes.POP:
+                return new PopInstruction(1);
+            case Opcodes.POP2:
+                return new PopInstruction(2);
 
             case Opcodes.GETFIELD: {
                 FieldInsnNode f = (FieldInsnNode) insn;

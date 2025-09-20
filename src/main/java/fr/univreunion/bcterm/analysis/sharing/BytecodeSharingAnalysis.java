@@ -22,6 +22,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -235,6 +236,19 @@ public final class BytecodeSharingAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
+        } else if (instr instanceof PopInstruction) {
+            int cnt = ((PopInstruction) instr).getCount();
+            for (int c = 0; c < cnt && !frame.stack.isEmpty(); c++) {
+                String popped = frame.stack.pollLast();
+                // Discarding a value: if no live frame slot still names it, drop its
+                // sharing pairs. Keeping a dead value's pairs lets a transitive query
+                // route through it and spuriously link two disjoint live operands
+                // (e.g. a discarded `a.f(b)` result that shares with both a and b).
+                if (!frame.locals.contains(popped) && !frame.stack.contains(popped)) {
+                    sh = pruneVar(sh, popped);
+                }
+            }
+
         } else if (instr instanceof GetFieldInstruction) {
             String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
             String res = frame.fresh();
@@ -349,6 +363,15 @@ public final class BytecodeSharingAnalysis {
         return out;
     }
 
+    /** Removes every sharing pair mentioning {@code v} (used when {@code v} dies). */
+    private static Sh pruneVar(Sh sh, String v) {
+        Set<SharingPair> keep = new LinkedHashSet<SharingPair>();
+        for (SharingPair p : sh.getPairs()) {
+            if (!p.a.equals(v) && !p.b.equals(v)) keep.add(p);
+        }
+        return Sh.of(keep);
+    }
+
     public static Set<String> varsSharingWith(Sh sh, String v) {
         Set<String> vars = new LinkedHashSet<String>();
         Deque<String> todo = new ArrayDeque<String>();
@@ -422,6 +445,8 @@ public final class BytecodeSharingAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof PopInstruction) {
+                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
             } else if (instr instanceof AddInstruction) {

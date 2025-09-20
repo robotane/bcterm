@@ -15,6 +15,7 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -234,6 +235,15 @@ public final class BytecodeAliasingAnalysis {
                 aliases = aliases.extend();
                 mStack++;
             }
+
+        } else if (instr instanceof PopInstruction) {
+            int cnt = Math.min(((PopInstruction) instr).getCount(), mStack);
+            Set<String> removed = new LinkedHashSet<String>();
+            for (int c = 0; c < cnt; c++) removed.add("s" + (mStack - 1 - c));
+            aliases = removeVarsAndFields(aliases, removed, Collections.<String>emptySet());
+            aliases = aliases.retractTo(Math.max(nLocals, aliases.size() - cnt));
+            mStack -= cnt;
+            aliases = normalize(aliases, nLocals);
 
         } else if (instr instanceof PutFieldInstruction) {
             PutFieldInstruction pf = (PutFieldInstruction) instr;
@@ -458,6 +468,8 @@ public final class BytecodeAliasingAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof PopInstruction) {
+                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
             } else if (instr instanceof AddInstruction) {

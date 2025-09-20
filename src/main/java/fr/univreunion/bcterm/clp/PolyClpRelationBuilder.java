@@ -36,6 +36,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTarget;
@@ -648,6 +649,9 @@ public final class PolyClpRelationBuilder {
         if (instr instanceof DupInstruction) {
             return PathLengthDenotation.denotDup(n, m, null);
         }
+        if (instr instanceof PopInstruction) {
+            return PathLengthDenotation.denotPop(n, m, ((PopInstruction) instr).getCount(), null);
+        }
         if (instr instanceof AddInstruction) {
             return PathLengthDenotation.denotAdd(n, m, null);
         }
@@ -836,6 +840,7 @@ public final class PolyClpRelationBuilder {
                     || in instanceof NewInstruction || in instanceof DupInstruction) m++;
             else if (in instanceof StoreInstruction || in instanceof AddInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
+            else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
             else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
             else if (in instanceof GetFieldInstruction || in instanceof IncInstruction) { /* net 0 */ }

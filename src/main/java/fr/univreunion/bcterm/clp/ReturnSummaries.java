@@ -22,6 +22,7 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -471,6 +472,9 @@ public final class ReturnSummaries {
             } else if (instr instanceof DupInstruction) {
                 String t = peek();
                 push(t != null ? t : fresh());
+            } else if (instr instanceof PopInstruction) {
+                int cnt = ((PopInstruction) instr).getCount();
+                for (int c = 0; c < cnt; c++) pop();
             } else if (instr instanceof GetFieldInstruction) {
                 pop(); push(fresh());
             } else if (instr instanceof PutFieldInstruction) {

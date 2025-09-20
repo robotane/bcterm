@@ -22,6 +22,7 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -346,6 +347,9 @@ public final class ClpPlExporter {
             sim.stack.addLast(sim.fresh());
         } else if (instr instanceof DupInstruction) {
             sim.stack.addLast(sim.stack.isEmpty() ? sim.fresh() : sim.stack.peekLast());
+        } else if (instr instanceof PopInstruction) {
+            int cnt = ((PopInstruction) instr).getCount();
+            for (int c = 0; c < cnt && !sim.stack.isEmpty(); c++) sim.stack.pollLast();
         } else if (instr instanceof GetFieldInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             sim.stack.addLast(sim.fresh());

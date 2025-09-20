@@ -20,6 +20,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -214,6 +215,9 @@ public final class BytecodeTypeAnalysis {
             stack.addLast(Ty.REF);
         } else if (instr instanceof DupInstruction) {
             stack.addLast(stack.isEmpty() ? Ty.UNKNOWN : stack.peekLast());
+        } else if (instr instanceof PopInstruction) {
+            int cnt = ((PopInstruction) instr).getCount();
+            for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();
         } else if (instr instanceof GetFieldInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
             stack.addLast(((GetFieldInstruction) instr).isPrimitiveField() ? Ty.INT : Ty.REF);

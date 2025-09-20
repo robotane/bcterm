@@ -22,6 +22,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -159,6 +160,9 @@ public final class CyclicityEffects {
             } else if (instr instanceof DupInstruction) {
                 Set<Integer> top = stack.isEmpty() ? new LinkedHashSet<Integer>() : stack.peekLast();
                 stack.addLast(new LinkedHashSet<Integer>(top));
+            } else if (instr instanceof PopInstruction) {
+                int cnt = ((PopInstruction) instr).getCount();
+                for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();
             } else if (instr instanceof GetFieldInstruction) {
                 stack.addLast(new LinkedHashSet<Integer>(pop(stack))); // field reaches receiver's params
             } else if (instr instanceof PutFieldInstruction) {
@@ -269,6 +273,8 @@ public final class CyclicityEffects {
         for (BytecodeInstruction in : instrs) {
             if (in instanceof LoadInstruction || in instanceof NewInstruction
                     || in instanceof ConstInstruction || in instanceof DupInstruction) mStack++;
+            else if (in instanceof PopInstruction)
+                mStack = Math.max(0, mStack - ((PopInstruction) in).getCount());
             else if (in instanceof StoreInstruction) {
                 nLocals = Math.max(nLocals, ((StoreInstruction) in).getIndex() + 1);
                 mStack = Math.max(0, mStack - 1);

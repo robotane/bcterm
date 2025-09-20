@@ -17,6 +17,7 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -249,6 +250,10 @@ public final class BytecodeCyclicityAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
+        } else if (instr instanceof PopInstruction) {
+            int cnt = ((PopInstruction) instr).getCount();
+            for (int c = 0; c < cnt && !frame.stack.isEmpty(); c++) frame.stack.pollLast();
+
         } else if (instr instanceof GetFieldInstruction) {
             GetFieldInstruction gf = (GetFieldInstruction) instr;
             String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
@@ -379,6 +384,8 @@ public final class BytecodeCyclicityAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof PopInstruction) {
+                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
             } else if (instr instanceof AddInstruction) {
