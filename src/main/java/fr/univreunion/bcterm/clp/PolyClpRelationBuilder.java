@@ -127,6 +127,29 @@ public final class PolyClpRelationBuilder {
     /** {@code RET} is the path length of a non-void method's return value. */
     private static final String RET = "RET";
 
+    /**
+     * Opt-in (Def 50/51): encode a call by baking the callee's body summary into
+     * the block polyhedron via {@code extend^PL} ({@link #composeCall}) and
+     * emitting a single complete-call clause, instead of the CLP delegation
+     * (clause 5 {@code m_callee} + {@code _ft}). The divergent clause 6 still
+     * captures a non-terminating callee.
+     *
+     * <p><b>Soundness conditions</b> (both found necessary by the corpus
+     * measurement — without them cyclic non-terminating programs were wrongly
+     * proved TERMINATES): the opt-in fires only for a single-call block whose
+     * callee has a usable (bounded, arity-matched) summary AND whose actual
+     * arguments are provably acyclic ({@link #actualsAcyclic} — a finite-length
+     * summary is invalid for a cyclic input), and the post-call tail is composed
+     * with {@link #composeTail} so a loop's putfield growth over a free value
+     * stays suppressed. Everything else falls back to delegation.
+     *
+     * <p>Toggle with {@code -Dbcterm.extendPlCalls=true} or by setting
+     * {@link #extendPlCalls} in a test. Default off: when on it is sound across the
+     * corpus, but several structural tests still pin the delegation encoding —
+     * updating those is step 3 (the default switch + {@code _ft} removal).
+     */
+    static boolean extendPlCalls = Boolean.getBoolean("bcterm.extendPlCalls");
+
     /** Appends the method's return-output variable to an argument list when non-void. */
     private static List<String> withRet(List<String> args, boolean nonVoid) {
         if (!nonVoid) return args;
@@ -188,23 +211,9 @@ public final class PolyClpRelationBuilder {
         if (callIdx < 0) {
             PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing);
-            int mOut = c.getSo();
             List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
-            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
-            Set<BasicBlock> succs = cfg.successorsOf(block);
-            if (succs.isEmpty()) {
-                // Exit block: bind RET to the returned value (top of output stack).
-                List<String> cons = new ArrayList<String>(em.constraints);
-                if (methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
-                result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
-            } else {
-                for (BasicBlock s : succs) {
-                    String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
-                            + "(" + join(withRet(succArgs(em, n, mOut), methodNonVoid)) + ")";
-                    result.add(new ClpPlClause(functor, head,
-                            new ArrayList<String>(em.constraints), one(body)));
-                }
-            }
+            emitRelationClauses(result, functor, head, c, cfg.successorsOf(block),
+                    mName, n, methodNonVoid, context);
             return;
         }
 
@@ -240,23 +249,49 @@ public final class PolyClpRelationBuilder {
         CallTarget target = callResolver.resolve(method, call, resolverArgs,
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx));
 
+        Set<BasicBlock> succs = cfg.successorsOf(block);
+        Set<Integer> modParams = modifiedParams(program, call, p);
+
         // Clause 6 — divergent call: enter the callee's first block directly. A
         // value-returning callee carries a return-output slot, bound by the
         // callee (the divergent path never uses it).
-        List<String> divArgs = calleeNonVoid
-                ? appended(calleeArgs, "T" + (fresh[0]++)) : calleeArgs;
-        result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
-                one(target.firstBlockFunctor != null
-                        ? prefixFunctor(target) + "(" + join(divArgs) + ")"
-                        : "true")));
+        emitDivergentClause(result, functor, head, emPre, target, calleeArgs,
+                calleeNonVoid, fresh);
+
+        // Opt-in (Def 50/51): bake the callee summary into the block polyhedron via
+        // extend^PL and emit a SINGLE complete-call clause — no m_callee atom, no
+        // _ft split, and the call result's path length is carried by the polyhedron
+        // (so a post-call putfield over it keeps its growth bound). Fires only for a
+        // single-call block with a usable summary; otherwise fall through to CLP
+        // delegation. Clause 6 above still captures a non-terminating callee.
+        PLPolyhedron summary = returnSummaries == null ? null
+                : returnSummaries.get(target.methodFunctor);
+        if (extendPlCalls && isOnlyCall(instrs, callIdx)
+                && usableSummary(summary, p, calleeNonVoid)
+                && actualsAcyclic(cyclicity, block, callIdx, p)) {
+            PLPolyhedron composed = composeCall(cPre, n, p, calleeNonVoid, summary,
+                    modParams,
+                    Collections.<Integer, Integer>emptyMap(),
+                    Collections.<Integer, Integer>emptyMap());
+            // Compose the post-call tail with composeTail (NOT compose): inside a
+            // loop it suppresses the putfield growth bound over a free post-call
+            // value. Re-introducing that bound here was unsound — a copy loop over a
+            // cyclic source became spuriously rankable (corpus measurement). The
+            // summary still threads the call result's length; only the free-value
+            // loop-growth stays suppressed.
+            PLPolyhedron whole = composed.seqCompose(
+                    composeTail(block, n, composed.getSo(), callIdx + 1, instrs.size(),
+                            blockInLoop, cyclicity, sharing, aliasing, typing));
+            emitRelationClauses(result, functor, head, whole, succs,
+                    mName, n, methodNonVoid, context);
+            return;
+        }
 
         // Clause 5 — complete call: run m_callee, continue through a fallthrough.
-        Set<BasicBlock> succs = cfg.successorsOf(block);
         int mPost = (mPre - (p + 1)) + (calleeNonVoid ? 1 : 0);
 
         // Which caller vars survive unchanged across the call (extend US/UL):
         // a var is unchanged iff it cannot share with any modified parameter.
-        Set<Integer> modParams = modifiedParams(program, call, p);
         Sh shAtCall = sharing.before(block, callIdx);
 
         // The callee's return path length (its RET output), used as the path
@@ -451,6 +486,93 @@ public final class PolyClpRelationBuilder {
         Set<Integer> s = new LinkedHashSet<Integer>();
         for (int i = 0; i < bound; i++) s.add(Integer.valueOf(i));
         return s;
+    }
+
+    /**
+     * Whether all {@code p+1} actual arguments at the call are provably
+     * <em>non-cyclic</em> (in the cyclicity analysis's NC set). This is the
+     * soundness condition for replacing {@code m_callee} with the callee's
+     * path-length summary: a summary bounds the result length by a finite
+     * function of the input lengths, which is valid only when those inputs have
+     * finite path length (acyclic). On a cyclic actual the bound is false (the
+     * input's path length is unbounded), and a caller loop traversing the result
+     * would be spuriously ranked — the unsoundness the corpus measurement caught.
+     * When any actual is cyclic or unknown we fall back to CLP delegation, whose
+     * {@code m_callee} call keeps the cyclic case correctly UNKNOWN.
+     */
+    private static boolean actualsAcyclic(BytecodeCyclicityAnalysis.Result cyclicity,
+            BasicBlock block, int callIdx, int p) {
+        if (cyclicity == null) return false;
+        NC nc = cyclicity.before(block, callIdx);
+        List<String> stk = cyclicity.stackBefore(block, callIdx);
+        if (nc == null || stk == null || stk.size() < p + 1) return false;
+        for (int k = 0; k < p + 1; k++) {
+            String name = stk.get(stk.size() - 1 - k);   // the top p+1 stack entries
+            if (name == null || !nc.contains(name)) return false;
+        }
+        return true;
+    }
+
+    /** True iff {@code callIdx} is the only call instruction in {@code instrs}. */
+    private static boolean isOnlyCall(List<BytecodeInstruction> instrs, int callIdx) {
+        for (int i = 0; i < instrs.size(); i++) {
+            if (i != callIdx && instrs.get(i) instanceof CallInstruction) return false;
+        }
+        return true;
+    }
+
+    /**
+     * A summary is usable for {@code extend^PL} iff it is a genuine bounded
+     * input→output relation of the right arity ({@code p+1} callee inputs, output
+     * stack {@code 1} for a value-returning callee else {@code 0}). ⊤ would give
+     * an unconstrained result — strictly weaker than CLP delegation (which calls
+     * the callee's own precise predicate) — so we fall back in that case.
+     */
+    private static boolean usableSummary(PLPolyhedron summary, int p, boolean calleeNonVoid) {
+        int csc = calleeNonVoid ? 1 : 0;
+        return summary != null
+                && summary.getLi() == p + 1
+                && summary.getSo() == csc
+                && !summary.isTop()
+                && !summary.isBottom();
+    }
+
+    /**
+     * Emits the clauses for a block whose whole input→output relation is the one
+     * polyhedron {@code c} (the no-call case and the opt-in extend^PL case): a fact
+     * binding {@code RET} at an exit block, or one {@code b(v̌) :- c, succ(v̂)}
+     * clause per successor.
+     */
+    private static void emitRelationClauses(List<ClpPlClause> result, String functor,
+            List<String> head, PLPolyhedron c, Set<BasicBlock> succs, String mName,
+            int n, boolean methodNonVoid, ClpPlContext context) {
+        int mOut = c.getSo();
+        PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+        if (succs.isEmpty()) {
+            // Exit block: bind RET to the returned value (top of output stack).
+            List<String> cons = new ArrayList<String>(em.constraints);
+            if (methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+            result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
+        } else {
+            for (BasicBlock s : succs) {
+                String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
+                        + "(" + join(withRet(succArgs(em, n, mOut), methodNonVoid)) + ")";
+                result.add(new ClpPlClause(functor, head,
+                        new ArrayList<String>(em.constraints), one(body)));
+            }
+        }
+    }
+
+    /** Emits clause 6 (divergent call): {@code b(v̌) :- c_pre, b_callee_entry(args)}. */
+    private static void emitDivergentClause(List<ClpPlClause> result, String functor,
+            List<String> head, PolyToClp.Emitted emPre, CallTarget target,
+            List<String> calleeArgs, boolean calleeNonVoid, int[] fresh) {
+        List<String> divArgs = calleeNonVoid
+                ? appended(calleeArgs, "T" + (fresh[0]++)) : calleeArgs;
+        result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
+                one(target.firstBlockFunctor != null
+                        ? prefixFunctor(target) + "(" + join(divArgs) + ")"
+                        : "true")));
     }
 
     /**
