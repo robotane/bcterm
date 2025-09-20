@@ -2,6 +2,7 @@ package fr.univreunion.bcterm.clp;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -14,6 +15,7 @@ import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
 import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
+import fr.univreunion.bcterm.analysis.pathlength.ExtendPL;
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.analysis.pathlength.PathLengthDenotation;
 import fr.univreunion.bcterm.analysis.pathlength.Unchanged;
@@ -376,6 +378,79 @@ public final class PolyClpRelationBuilder {
             m = d.getSo();
         }
         return c;
+    }
+
+    // =========================================================================
+    // Def 50/51 call composition (extend^PL) — groundwork for baking callee
+    // summaries into the block polyhedron instead of CLP delegation.
+    // =========================================================================
+
+    /**
+     * Bakes a callee's body summary into the caller's running block relation via
+     * {@code extend^PL} (Def 44) — the Def 50/51 alternative to the CLP delegation
+     * (clause 5 {@code m_callee} + the {@code _ft} split) used by {@link #callBlock}.
+     *
+     * <p>Given {@code state}, the block relation up to (but excluding) a call whose
+     * {@code p+1} actuals occupy the top of {@code state}'s output stack, returns
+     * {@code state ;^PL extend^PL(summary)} — one polyhedron whose output frame
+     * ({@code n} locals + {@code x+so_c} stack, with {@code x} the non-argument
+     * stack depth) already carries the call's <em>result path length</em>, the
+     * value the {@code _ft} delegation path leaves free. When the summary is
+     * unavailable / ⊤ / shape-mismatched the conservative {@code extend^PL} is used
+     * (result unconstrained but sound), exactly as {@link ReturnSummaries} does
+     * inside its own fixpoint.
+     *
+     * <p>Pure and side-effect free; <b>not yet wired into {@link #build}</b>. It
+     * mirrors the call branch of {@code ReturnSummaries.applyBlock} so the eventual
+     * builder path and the summary fixpoint share one faithful composition.
+     *
+     * @param state         block relation up to the call (output stack ≥ {@code p+1})
+     * @param n             caller local count ({@code l_q})
+     * @param p             callee parameter count (excludes the receiver)
+     * @param calleeNonVoid whether the callee returns a value
+     * @param calleeSummary callee body summary {@code PL_{p+1,0→·,so_c}}, or {@code null}
+     * @param modified      callee param indices the callee writes ({@code store k})
+     * @param stackAliases  definite caller-stack→param aliases (MSA / MSA-out)
+     * @param localAliases  definite caller-local→param aliases (MLA / MLA-out)
+     * @return the post-call block relation, or {@code state} if the frame is malformed
+     */
+    public static PLPolyhedron composeCall(
+            PLPolyhedron state, int n, int p, boolean calleeNonVoid,
+            PLPolyhedron calleeSummary,
+            Set<Integer> modified,
+            Map<Integer, Integer> stackAliases,
+            Map<Integer, Integer> localAliases) {
+        int m = state.getSo();
+        int x = m - (p + 1);
+        if (x < 0) return state;            // malformed frame: leave unchanged (sound)
+        int csc = calleeNonVoid ? 1 : 0;
+
+        boolean usable = calleeSummary != null
+                && calleeSummary.getLi() == p + 1
+                && calleeSummary.getSo() == csc
+                && !calleeSummary.isTop();
+        PLPolyhedron callT;
+        if (usable) {
+            // A callee that mutates no parameter preserves every caller variable
+            // (US/UL fire fully — this is what keeps a surviving `new` reference's
+            // length across an inner call); otherwise take the sound worst case
+            // (all slots may share a modified param, US/UL skipped) and rely on the
+            // definite aliases for MSA/MLA(-out).
+            Set<Integer> stackShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(x);
+            Set<Integer> localShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(n);
+            callT = ExtendPL.of(n, x, p, calleeSummary, modified,
+                    stackShares, localShares, stackAliases, localAliases);
+        } else {
+            callT = ExtendPL.of(n, x, p, PLPolyhedron.top(p + 1, 0, 0, csc));
+        }
+        return state.seqCompose(callT);
+    }
+
+    /** {@code {0, 1, …, bound-1}}. */
+    private static Set<Integer> allBelow(int bound) {
+        Set<Integer> s = new LinkedHashSet<Integer>();
+        for (int i = 0; i < bound; i++) s.add(Integer.valueOf(i));
+        return s;
     }
 
     /**
