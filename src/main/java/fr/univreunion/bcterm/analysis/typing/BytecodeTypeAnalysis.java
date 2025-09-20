@@ -130,10 +130,17 @@ public final class BytecodeTypeAnalysis {
         BasicBlock start = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         entry.put(start, entryFrame(method, initLocals));
 
-        // Worklist join to a fixpoint on block entry frames.
+        // Worklist join to a fixpoint on block entry frames. The iteration guard
+        // is defensive: in valid bytecode the stack depth at a program point is
+        // invariant, so the fixpoint converges quickly — but a malformed CFG (e.g.
+        // an unsupported branch that leaves its operand on the stack) would make
+        // joinFrames grow a stack without bound and hang. The guard turns that into
+        // a (sound, imprecise) early stop instead of a non-terminating export.
         Deque<BasicBlock> work = new ArrayDeque<BasicBlock>();
         work.add(start);
-        while (!work.isEmpty()) {
+        int guard = 0;
+        int cap = 64 * Math.max(1, blocks.size());
+        while (!work.isEmpty() && guard++ < cap) {
             BasicBlock b = work.poll();
             TypeFrame in = entry.get(b);
             if (in == null) continue;
@@ -256,7 +263,11 @@ public final class BytecodeTypeAnalysis {
         int nl = Math.max(a.locals.length, b.locals.length);
         Ty[] locals = new Ty[nl];
         for (int i = 0; i < nl; i++) locals[i] = Ty.join(a.local(i), b.local(i));
-        int ns = Math.max(a.stack.length, b.stack.length);
+        // Stack DEPTH is invariant at a program point in valid bytecode, so the two
+        // frames should agree; take MIN (not MAX) of the lengths so a transient
+        // mismatch from a malformed CFG can only shrink the modelled stack, never
+        // grow it without bound (which would hang the worklist).
+        int ns = Math.min(a.stack.length, b.stack.length);
         Ty[] stack = new Ty[ns];
         for (int i = 0; i < ns; i++) stack[i] = Ty.join(a.stack(i), b.stack(i));
         return new TypeFrame(locals, stack);

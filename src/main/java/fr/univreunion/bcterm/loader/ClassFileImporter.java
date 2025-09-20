@@ -20,6 +20,7 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FrameNode;
+import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
@@ -41,6 +42,7 @@ import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -273,6 +275,19 @@ public final class ClassFileImporter {
                             new IfCmpInstruction(IfCmpInstruction.Op.LE),
                             new IfCmpInstruction(IfCmpInstruction.Op.GT));
                     break;
+                // Single-operand integer compare-to-zero (IFLT/IFLE/IFGT/IFGE).
+                // Modelled as a stack-faithful 1-operand pop with no path-length
+                // constraint (precise integer ranking would need a dedicated integer
+                // domain). Without these the operand is left on the stack — a stack
+                // imbalance that breaks the analyses on integer-counter loops.
+                case Opcodes.IFLT:
+                case Opcodes.IFLE:
+                case Opcodes.IFGT:
+                case Opcodes.IFGE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
+                    break;
                 default:
                     logger.fine("Conditional opcode " + last.getOpcode() + " treated as GOTO");
                     if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
@@ -474,6 +489,11 @@ public final class ClassFileImporter {
             case Opcodes.ISTORE: case Opcodes.LSTORE: case Opcodes.FSTORE:
             case Opcodes.DSTORE: case Opcodes.ASTORE:
                 return new StoreInstruction(((VarInsnNode) insn).var);
+
+            case Opcodes.IINC: {
+                IincInsnNode inc = (IincInsnNode) insn;
+                return new IncInstruction(inc.var, inc.incr);
+            }
 
             case Opcodes.ACONST_NULL: return new ConstInstruction();
             case Opcodes.ICONST_M1:   return new ConstInstruction(-1);
