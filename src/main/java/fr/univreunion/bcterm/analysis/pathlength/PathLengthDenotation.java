@@ -342,6 +342,55 @@ public final class PathLengthDenotation {
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
+    /** Relation a (signed) integer comparison asserts on its branch edge. */
+    public enum IfCmpOp { EQ, NE, LT, LE, GT, GE }
+
+    /**
+     * {@code if_icmpXX}: compare the two top integers ({@code value1 = si_{m-2}},
+     * {@code value2 = si_{m-1}}), pop both. On the edge where {@code value1 OP
+     * value2} holds, inject that relation between the operands' path-lengths
+     * (integer path-length = value, TOPLAS 2010). This is what lets an up-counter
+     * {@code for (i = 0; i < n; i++)} rank on the measure {@code n − i}: the
+     * loop edge carries {@code i ≤ n − 1}. {@code NE} is not convex, so it adds no
+     * constraint.
+     *
+     * @param op the relation that holds on this edge (the importer passes the
+     *           taken op on the branch edge, its negation on the fall edge)
+     */
+    public static PLPolyhedron denotIfcmp(int n, int m, IfCmpOp op) {
+        try {
+            PLPolyhedron unch = Unchanged.of(n, m, m - 2,
+                    Collections.<Integer>emptySet(), Collections.<Integer>emptySet(), null);
+            if (m < 2 || op == IfCmpOp.NE) return unch;
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 2);
+            String a = PLPolyhedron.si(m - 2);  // value1
+            String b = PLPolyhedron.si(m - 1);  // value2
+            // Encode value1 OP value2 as a single linear inequality a·1 + b·(-1) + k ≥ 0
+            // (or an equality for EQ).
+            Lincons1 c;
+            switch (op) {
+                case LT: c = ineq(env, b, a, -1); break;  // a ≤ b−1  ↔  b − a − 1 ≥ 0
+                case LE: c = ineq(env, b, a, 0);  break;  // a ≤ b
+                case GT: c = ineq(env, a, b, -1); break;  // a ≥ b+1  ↔  a − b − 1 ≥ 0
+                case GE: c = ineq(env, a, b, 0);  break;  // a ≥ b
+                case EQ: c = Unchanged.makeEq(env, a, b); break;
+                default: return unch;
+            }
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, new Lincons1[]{c});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /** {@code hi − lo + k ≥ 0}. */
+    private static Lincons1 ineq(Environment env, String hi, String lo, int k) throws ApronException {
+        apron.Linexpr1 expr = new apron.Linexpr1(env,
+                new apron.Linterm1[]{
+                        new apron.Linterm1(hi, new apron.MpqScalar(1)),
+                        new apron.Linterm1(lo, new apron.MpqScalar(-1))},
+                new apron.MpqScalar(k));
+        return new Lincons1(Lincons1.SUPEQ, expr);
+    }
+
     /**
      * {@code inc i c}: increment local {@code i} by constant {@code c}.
      * Input (n, m) → Output (n, m). {@code lo_i = li_i + c}.

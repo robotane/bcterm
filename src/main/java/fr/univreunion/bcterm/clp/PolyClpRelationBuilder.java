@@ -689,12 +689,25 @@ public final class PolyClpRelationBuilder {
             return PathLengthDenotation.denotIfne(n, m, topGeOne, null, null, null);
         }
         if (instr instanceof IfCmpInstruction) {
-            // pops two operands, no path-length constraint
-            return Unchanged.of(n, m, m - 2, java.util.Collections.<Integer>emptySet(),
-                    java.util.Collections.<Integer>emptySet(), null, null, null);
+            // pops two operands; injects the relation that holds on this edge so an
+            // up-counter (i < n) ranks on n − i.
+            return PathLengthDenotation.denotIfcmp(n, m, mapCmpOp(((IfCmpInstruction) instr).getOp()));
         }
         // Unknown instruction: identity (sound).
         return identity(n, m, null, null);
+    }
+
+    /** Maps a bytecode {@code if_icmp} operator to the path-length denotation's. */
+    private static PathLengthDenotation.IfCmpOp mapCmpOp(IfCmpInstruction.Op op) {
+        switch (op) {
+            case EQ: return PathLengthDenotation.IfCmpOp.EQ;
+            case NE: return PathLengthDenotation.IfCmpOp.NE;
+            case LT: return PathLengthDenotation.IfCmpOp.LT;
+            case LE: return PathLengthDenotation.IfCmpOp.LE;
+            case GT: return PathLengthDenotation.IfCmpOp.GT;
+            case GE: return PathLengthDenotation.IfCmpOp.GE;
+            default: return PathLengthDenotation.IfCmpOp.NE;
+        }
     }
 
     private static PLPolyhedron putfield(BasicBlock block, int idx, int n, int m,
