@@ -32,6 +32,7 @@ import fr.univreunion.bcterm.bytecode.DupInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.ConditionalOperand;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
@@ -680,7 +681,12 @@ public final class PolyClpRelationBuilder {
         if (instr instanceof IfNeOfTypeInstruction) {
             TypeFrame tf = typing != null ? typing.before(block, idx) : null;
             boolean topRef = tf != null && tf.stack(m - 1) == Ty.REF;
-            return PathLengthDenotation.denotIfne(n, m, topRef, null, null, null);
+            // A non-null reference (length ≥ 1) OR a strictly-positive int guard
+            // (i > 0 on this edge) gives si_{m-1} ≥ 1 — the latter ranks a
+            // down-counter loop.
+            boolean topGeOne = topRef
+                    || ((IfNeOfTypeInstruction) instr).getOperand() == ConditionalOperand.INT_POSITIVE;
+            return PathLengthDenotation.denotIfne(n, m, topGeOne, null, null, null);
         }
         if (instr instanceof IfCmpInstruction) {
             // pops two operands, no path-length constraint

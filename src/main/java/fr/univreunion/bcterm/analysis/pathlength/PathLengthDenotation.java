@@ -318,17 +318,19 @@ public final class PathLengthDenotation {
 
     /**
      * {@code ifne of type t}: pop top, branch when it is non-null/non-zero.
-     * Def 37: {@code Unchanged(n, m-1) ∪ {si_{m-1} ≥ 1}} when {@code t} is a
-     * reference type (a non-null reference has path length ≥ 1); for integer
-     * {@code t} no extra constraint is added.
+     * Def 37: {@code Unchanged(n, m-1) ∪ {si_{m-1} ≥ 1}} when the popped operand
+     * is known to have path-length {@code ≥ 1} — i.e. {@code topGeOne}: a non-null
+     * reference (length ≥ 1) OR a strictly-positive int on this branch (the
+     * {@code i > 0} guard of a signed compare-to-zero). Otherwise no extra
+     * constraint is added.
      */
-    public static PLPolyhedron denotIfne(int n, int m, boolean topIsReference,
+    public static PLPolyhedron denotIfne(int n, int m, boolean topGeOne,
             boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
         try {
             PLPolyhedron unch = Unchanged.of(n, m, m - 1,
                     Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
                     localRef, stackRef, aliases);
-            if (!topIsReference) return unch;
+            if (!topGeOne) return unch;
             Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
             // si_{m-1} >= 1  →  si_{m-1} - 1 >= 0
             apron.Linexpr1 expr = new apron.Linexpr1(env,

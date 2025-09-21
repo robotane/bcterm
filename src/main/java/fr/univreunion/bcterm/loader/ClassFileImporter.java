@@ -275,14 +275,24 @@ public final class ClassFileImporter {
                             new IfCmpInstruction(IfCmpInstruction.Op.LE),
                             new IfCmpInstruction(IfCmpInstruction.Op.GT));
                     break;
-                // Single-operand integer compare-to-zero (IFLT/IFLE/IFGT/IFGE).
-                // Modelled as a stack-faithful 1-operand pop with no path-length
-                // constraint (precise integer ranking would need a dedicated integer
-                // domain). Without these the operand is left on the stack — a stack
-                // imbalance that breaks the analyses on integer-counter loops.
+                // Single-operand integer compare-to-zero. Stack-faithful 1-operand
+                // pop. IFGT/IFLE additionally carry the strict-positive guard
+                // ({@code i > 0} → path-length {@code ≥ 1}) onto the loop-continue
+                // edge (INT_POSITIVE), which makes a down-counter rankable; the
+                // complementary edge stays neutral. IFLT/IFGE remain neutral (their
+                // {@code < 0}/{@code ≥ 0} bounds need the integer-sign handling not
+                // yet modelled).
+                case Opcodes.IFGT:   // taken edge: i > 0
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE),
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
+                    break;
+                case Opcodes.IFLE:   // fall edge: i > 0
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE));
+                    break;
                 case Opcodes.IFLT:
-                case Opcodes.IFLE:
-                case Opcodes.IFGT:
                 case Opcodes.IFGE:
                     connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
