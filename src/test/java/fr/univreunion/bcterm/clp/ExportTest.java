@@ -106,19 +106,22 @@ public class ExportTest {
 
     @Test
     public void test_clause4_ifNeConstraint_cursorNonNull() {
-        // expand's IfNe (cursor != null) branch: a non-null reference has
-        // path length >= 1, which the polyhedral builder emits as "SI0 - 1 >= 0".
+        // expand's IfNe (cursor != null) branch: a non-null reference has path
+        // length >= 1. The loop-body block (guard-led) is INLINED into the loop
+        // test, so the guard lands on the cursor LOCAL (l2), not a stack operand:
+        // the loop clause carries "LI2 - 1 >= 0".
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand loop branch has cursor path-length >= 1 (SI0 - 1 >= 0)",
-                expandSection.contains("SI0 - 1 >= 0"));
+        assertTrue("expand loop branch has cursor path-length >= 1 (LI2 - 1 >= 0)",
+                expandSection.contains("LI2 - 1 >= 0"));
     }
 
     @Test
     public void test_clause4_ifEqConstraint_cursorNull() {
-        // expand's IfEq (cursor == null) branch: top of stack = 0
+        // expand's IfEq (cursor == null) exit branch, after inlining: the guard is
+        // on the cursor LOCAL (l2), so the exit clause asserts "LI2 = 0".
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand exit branch has cursor null (SI0 = 0)",
-                expandSection.contains("SI0 = 0"));
+        assertTrue("expand exit branch has cursor null (LI2 = 0)",
+                expandSection.contains("LI2 = 0"));
     }
 
     // -----------------------------------------------------------------------

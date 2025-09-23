@@ -115,13 +115,16 @@ public final class PolyClpRelationBuilder {
                 new ArrayList<String>(), one(entryAtom)));
 
         Set<BasicBlock> looping = blocksOnCycle(cfg);
+        EmitCtx ctx = new EmitCtx(cfg, stackAt, predecessorCounts(cfg), entry, n,
+                methodNonVoid, mName, context, cyclicity, sharing, aliasing, typing);
         for (BasicBlock block : blocks) {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
+            if (ctx.isInlinable(block)) continue;   // inlined into its predecessor's edge
             buildBlock(result, program, method, mName, block, cfg, n, mIn.intValue(),
                     stackAt, looping.contains(block), methodNonVoid,
                     cyclicity, sharing, aliasing, typing, context, callResolver,
-                    returnSummaries);
+                    returnSummaries, ctx);
         }
         return result;
     }
@@ -199,7 +202,7 @@ public final class PolyClpRelationBuilder {
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
             ClpPlContext context, CallTargetResolver callResolver,
-            Map<String, PLPolyhedron> returnSummaries) {
+            Map<String, PLPolyhedron> returnSummaries, EmitCtx ctx) {
 
         String functor = ClpPlRelationBuilder.blockFunctor(mName, block, context);
         List<BytecodeInstruction> instrs = block.getInstructions();
@@ -214,8 +217,7 @@ public final class PolyClpRelationBuilder {
             PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing);
             List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
-            emitRelationClauses(result, functor, head, c, cfg.successorsOf(block),
-                    mName, n, methodNonVoid, context);
+            emitRelationClauses(result, functor, head, c, cfg.successorsOf(block), ctx);
             return;
         }
 
@@ -284,8 +286,7 @@ public final class PolyClpRelationBuilder {
             PLPolyhedron whole = composed.seqCompose(
                     composeTail(block, n, composed.getSo(), callIdx + 1, instrs.size(),
                             blockInLoop, cyclicity, sharing, aliasing, typing));
-            emitRelationClauses(result, functor, head, whole, succs,
-                    mName, n, methodNonVoid, context);
+            emitRelationClauses(result, functor, head, whole, succs, ctx);
             return;
         }
 
@@ -354,17 +355,13 @@ public final class PolyClpRelationBuilder {
             cons5.addAll(retBound);
             result.add(new ClpPlClause(functor, head, cons5, body5));
 
-            // Fallthrough clause(s): compose the tail and branch to successors.
+            // Fallthrough clause(s): compose the tail and branch to successors
+            // (inlining inlinable successors, like the no-call path).
             PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
                     blockInLoop, cyclicity, sharing, aliasing, typing);
-            int mOut = cTail.getSo();
             List<String> ftHead = withRet(headArgs(n, mPost), methodNonVoid);
-            PolyToClp.Emitted emTail = PolyToClp.emit(cTail, "LI", "SI", "LO", "SO");
             for (BasicBlock s : succs) {
-                String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
-                        + "(" + join(withRet(succArgs(emTail, n, mOut), methodNonVoid)) + ")";
-                result.add(new ClpPlClause(ftFunctor, ftHead,
-                        new ArrayList<String>(emTail.constraints), one(body)));
+                emitEdge(result, ftFunctor, ftHead, cTail, s, ctx, new HashSet<BasicBlock>());
             }
         }
     }
@@ -539,29 +536,139 @@ public final class PolyClpRelationBuilder {
                 && !summary.isBottom();
     }
 
+    // =========================================================================
+    // Block inlining for tight loops
+    // =========================================================================
+    //
+    // A loop-test block branches to a guard-led loop-body block which loops back.
+    // Emitted as separate predicates, the comparison guard (in the body, on its
+    // entry-stack operands) and the counter update (also in the body) end up split
+    // from the test across a 2-predicate cycle, and cTI cannot synthesise a
+    // two-variable ranking function (n − i) across that split — only single-variable
+    // ones (a down-counter's i). Inlining a guard-led, single-predecessor, call-free
+    // successor into its predecessor's edge (compose the whole body relation, the
+    // guard included, via seqCompose — which projects the operands onto the locals
+    // the loads produced) collapses the loop into ONE self-recursive predicate, the
+    // binary-clause shape cTI ranks. So `for (i = 0; i < n; i++)` becomes rankable.
+
+    /** Shared per-method context for edge emission / inlining. */
+    private static final class EmitCtx {
+        final CFG cfg;
+        final Map<BasicBlock, Integer> stackAt;
+        final Map<BasicBlock, Integer> predCounts;
+        final BasicBlock entry;
+        final int n;
+        final boolean methodNonVoid;
+        final String mName;
+        final ClpPlContext context;
+        final BytecodeCyclicityAnalysis.Result cyclicity;
+        final BytecodeSharingAnalysis.Result sharing;
+        final BytecodeAliasingAnalysis.Result aliasing;
+        final BytecodeTypeAnalysis.Result typing;
+
+        EmitCtx(CFG cfg, Map<BasicBlock, Integer> stackAt, Map<BasicBlock, Integer> predCounts,
+                BasicBlock entry, int n, boolean methodNonVoid, String mName, ClpPlContext context,
+                BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
+                BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing) {
+            this.cfg = cfg; this.stackAt = stackAt; this.predCounts = predCounts;
+            this.entry = entry; this.n = n; this.methodNonVoid = methodNonVoid;
+            this.mName = mName; this.context = context; this.cyclicity = cyclicity;
+            this.sharing = sharing; this.aliasing = aliasing; this.typing = typing;
+        }
+
+        /** A block inlinable into its single predecessor's edge. */
+        boolean isInlinable(BasicBlock b) {
+            Integer pc = predCounts.get(b);
+            Integer sd = stackAt.get(b);
+            return b != entry && pc != null && pc.intValue() == 1 && sd != null
+                    && isGuardLed(b) && !hasCall(b);
+        }
+    }
+
+    /** True iff the block's first instruction is a comparison guard. */
+    static boolean isGuardLed(BasicBlock b) {
+        List<BytecodeInstruction> in = b.getInstructions();
+        if (in.isEmpty()) return false;
+        BytecodeInstruction g = in.get(0);
+        return g instanceof IfCmpInstruction
+                || g instanceof IfEqOfTypeInstruction
+                || g instanceof IfNeOfTypeInstruction;
+    }
+
+    private static boolean hasCall(BasicBlock b) {
+        for (BytecodeInstruction in : b.getInstructions()) {
+            if (in instanceof CallInstruction) return true;
+        }
+        return false;
+    }
+
+    /** Predecessor count of every block (number of incoming CFG edges). */
+    private static Map<BasicBlock, Integer> predecessorCounts(CFG cfg) {
+        Map<BasicBlock, Integer> pc = new LinkedHashMap<BasicBlock, Integer>();
+        for (BasicBlock b : cfg.getBlocks()) {
+            for (BasicBlock s : cfg.successorsOf(b)) {
+                Integer cur = pc.get(s);
+                pc.put(s, Integer.valueOf(cur == null ? 1 : cur.intValue() + 1));
+            }
+        }
+        return pc;
+    }
+
     /**
-     * Emits the clauses for a block whose whole input→output relation is the one
-     * polyhedron {@code c} (the no-call case and the opt-in extend^PL case): a fact
-     * binding {@code RET} at an exit block, or one {@code b(v̌) :- c, succ(v̂)}
-     * clause per successor.
+     * Emits the clauses for a block whose input→output relation is the one
+     * polyhedron {@code c} (the no-call and opt-in extend^PL cases): a fact binding
+     * {@code RET} at an exit block, or one {@code b(v̌) :- c, succ(v̂)} clause per
+     * successor, inlining inlinable successors (see above).
      */
     private static void emitRelationClauses(List<ClpPlClause> result, String functor,
-            List<String> head, PLPolyhedron c, Set<BasicBlock> succs, String mName,
-            int n, boolean methodNonVoid, ClpPlContext context) {
-        int mOut = c.getSo();
-        PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+            List<String> head, PLPolyhedron c, Set<BasicBlock> succs, EmitCtx ctx) {
         if (succs.isEmpty()) {
-            // Exit block: bind RET to the returned value (top of output stack).
+            int mOut = c.getSo();
+            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
             List<String> cons = new ArrayList<String>(em.constraints);
-            if (methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+            if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
             result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
         } else {
             for (BasicBlock s : succs) {
-                String body = ClpPlRelationBuilder.blockFunctor(mName, s, context)
-                        + "(" + join(withRet(succArgs(em, n, mOut), methodNonVoid)) + ")";
-                result.add(new ClpPlClause(functor, head,
-                        new ArrayList<String>(em.constraints), one(body)));
+                emitEdge(result, functor, head, c, s, ctx, new HashSet<BasicBlock>());
             }
+        }
+    }
+
+    /**
+     * Emits the edge {@code functor → target} carrying relation {@code c}. When
+     * {@code target} is inlinable (and not already on the inline chain), composes
+     * target's whole relation into {@code c} and recurses to target's successors
+     * (or emits a fact if target is an exit); otherwise emits one clause to
+     * {@code target}'s predicate.
+     */
+    private static void emitEdge(List<ClpPlClause> result, String functor,
+            List<String> head, PLPolyhedron c, BasicBlock target, EmitCtx ctx,
+            Set<BasicBlock> chain) {
+        if (ctx.isInlinable(target) && chain.add(target)) {
+            PLPolyhedron full = compose(target, ctx.n, ctx.stackAt.get(target).intValue(),
+                    0, target.getInstructions().size(),
+                    ctx.cyclicity, ctx.sharing, ctx.aliasing, ctx.typing);
+            PLPolyhedron merged = c.seqCompose(full);
+            Set<BasicBlock> tsuccs = ctx.cfg.successorsOf(target);
+            if (tsuccs.isEmpty()) {
+                int mOut = merged.getSo();
+                PolyToClp.Emitted em = PolyToClp.emit(merged, "LI", "SI", "LO", "SO");
+                List<String> cons = new ArrayList<String>(em.constraints);
+                if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+                result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
+            } else {
+                for (BasicBlock ts : tsuccs) {
+                    emitEdge(result, functor, head, merged, ts, ctx, chain);
+                }
+            }
+        } else {
+            int mOut = c.getSo();
+            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+            String body = ClpPlRelationBuilder.blockFunctor(ctx.mName, target, ctx.context)
+                    + "(" + join(withRet(succArgs(em, ctx.n, mOut), ctx.methodNonVoid)) + ")";
+            result.add(new ClpPlClause(functor, head,
+                    new ArrayList<String>(em.constraints), one(body)));
         }
     }
 

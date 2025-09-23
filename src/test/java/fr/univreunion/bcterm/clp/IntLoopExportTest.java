@@ -52,4 +52,24 @@ public class IntLoopExportTest {
                 TerminationResult.TERMINATES,
                 new BinTermProver().prove(pl, "m_main_count_down"));
     }
+
+    /**
+     * Up-counter {@code for (i = 0; i < n; i++)} terminates: the IF_ICMP guard
+     * carries {@code i ≤ n−1} and {@code iinc +1} increases i. This needs the
+     * loop-body block to be INLINED into the loop test so the guard and the
+     * increment live in one self-recursive predicate — only then can cTI
+     * synthesise the two-variable ranking function {@code n − i}.
+     */
+    @Test(timeout = 60000)
+    public void upCounterTerminates() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        File pl = File.createTempFile("bcterm-intloop-up-", ".pl");
+        Files.write(pl.toPath(), ClpPlExporter.export(p).getBytes(StandardCharsets.UTF_8));
+        assertEquals("up-counter for(i=0;i<n;i++) must terminate",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_count_up"));
+    }
 }
