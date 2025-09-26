@@ -18,6 +18,7 @@ import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -479,7 +480,7 @@ public final class ReturnSummaries {
                 pop(); push(fresh());
             } else if (instr instanceof PutFieldInstruction) {
                 pop(); pop();
-            } else if (instr instanceof AddInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
                 pop(); pop(); push(fresh());
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

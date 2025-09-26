@@ -25,6 +25,7 @@ import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.Ty;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.TypeFrame;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -763,6 +764,9 @@ public final class PolyClpRelationBuilder {
         if (instr instanceof AddInstruction) {
             return PathLengthDenotation.denotAdd(n, m, null);
         }
+        if (instr instanceof SubInstruction) {
+            return PathLengthDenotation.denotSub(n, m, null);
+        }
         if (instr instanceof IncInstruction) {
             IncInstruction inc = (IncInstruction) instr;
             return PathLengthDenotation.denotInc(n, m, inc.getIndex(), inc.getIncrement(), null);
@@ -965,6 +969,7 @@ public final class PolyClpRelationBuilder {
             if (in instanceof LoadInstruction || in instanceof ConstInstruction
                     || in instanceof NewInstruction || in instanceof DupInstruction) m++;
             else if (in instanceof StoreInstruction || in instanceof AddInstruction
+                    || in instanceof SubInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
             else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);

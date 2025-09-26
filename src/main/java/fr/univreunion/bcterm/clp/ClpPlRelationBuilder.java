@@ -18,6 +18,7 @@ import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -611,6 +612,14 @@ public final class ClpPlRelationBuilder {
             cs.add(v + " >= 0");
             stack.addLast(v);
 
+        } else if (instr instanceof SubInstruction) {
+            // sub: pop two ints, push their difference. The result may be
+            // negative (path-length of an int is its value), so — unlike add —
+            // this legacy symbolic builder does NOT assert v >= 0.
+            if (!stack.isEmpty()) stack.pollLast();
+            if (!stack.isEmpty()) stack.pollLast();
+            stack.addLast("T" + fresh[0]++);
+
         } else if (instr instanceof IncInstruction) {
             IncInstruction inc = (IncInstruction) instr;
             int idx = inc.getIndex();
@@ -778,7 +787,7 @@ public final class ClpPlRelationBuilder {
                 // pop 1, push 1 — stack depth unchanged
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

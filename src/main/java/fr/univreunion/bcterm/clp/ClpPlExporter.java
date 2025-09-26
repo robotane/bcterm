@@ -18,6 +18,7 @@ import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -356,7 +357,7 @@ public final class ClpPlExporter {
         } else if (instr instanceof PutFieldInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
-        } else if (instr instanceof AddInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             sim.stack.addLast(sim.fresh());

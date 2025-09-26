@@ -186,6 +186,36 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code sub}: pop two integers, push their difference.
+     * Input (n, m) → Output (n, m-1). {@code so_{m-2} = si_{m-2} - si_{m-1}}.
+     *
+     * <p>Exact (integer subtraction is deterministic). Unlike {@code add} the
+     * result may be negative — no non-negativity is forced, since the
+     * path-length of an integer is its value (Def 24, integer case), not a
+     * reference length. This is what lets a down-counting loop {@code i = i - k}
+     * with {@code k ≥ 1} expose a well-founded decrease on {@code i}.
+     */
+    public static PLPolyhedron denotSub(int n, int m, AliasingState aliases) {
+        // so_{m-2} = si_{m-2} - si_{m-1}
+        // unchanged({}, {m-2})  — m-2 is excluded since the instruction writes it
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            Set<Integer> S = Collections.singleton(m - 2);
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1, Collections.<Integer>emptySet(), S, aliases);
+            // so_{m-2} - si_{m-2} + si_{m-1} = 0
+            apron.Linexpr1 diffExpr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{
+                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(1)),
+                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-1)),
+                            new apron.Linterm1(PLPolyhedron.si(m-1), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(0));
+            Lincons1 subEq = new Lincons1(Lincons1.EQ, diffExpr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{subEq});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * {@code getfield f}: pop reference, push field value. Input (n, m) → (n, m).
      * Def 37, three cases:
      * <ul>
