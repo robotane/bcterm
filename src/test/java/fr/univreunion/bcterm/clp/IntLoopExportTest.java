@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.clp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -74,21 +75,23 @@ public class IntLoopExportTest {
     }
 
     /**
-     * {@code isub} is modelled exactly: the loop body {@code i = i - step} must
-     * emit the difference relation {@code i' = i - step} ({@code denotSub}'s
+     * {@code isub} is modelled exactly: the loop body {@code i = i - step} emits the
+     * difference relation {@code i' = i - step} ({@code denotSub}'s
      * {@code so_{m-2} = si_{m-2} - si_{m-1}}). In the exported loop predicate the
-     * locals are step={@code LI1} and i={@code LI3}, so the recursive clause
-     * carries {@code LI1 - LI3 + LO3 = 0}.
+     * locals are step={@code LI1} and i={@code LI3}, so the recursive clause carries
+     * {@code LI1 - LI3 + LO3 = 0}.
      *
-     * <p>NOTE: this loop is <em>not</em> ranked yet — and that is a separate gap,
-     * not a {@code sub} modelling bug. cTI needs {@code step ≥ 1} inside the loop
-     * predicate to prove the decrease well-founded, but {@code step}'s constant
-     * value (1) is known only at the loop entry edge and is lost once {@code step}
-     * becomes a free head argument of the loop predicate. (Experiment: adding
-     * {@code LI1 ≥ 1} to the recursive clause flips cTI to TERMINATES.) Ranking it
-     * needs loop-invariant / constant propagation of {@code step}, not handled
-     * here. Unlike {@code iinc} — whose decrement constant lives inside the
-     * instruction — {@code isub} takes its step from the stack.
+     * <p>NOTE: this loop is intentionally NOT ranked. cTI would need {@code step ≥ 1}
+     * inside the loop predicate, but {@code step}'s constant value is known only at
+     * the loop-entry edge and lost once {@code step} becomes a free head argument.
+     * Recovering it soundly needs <em>argument specialisation</em> that drops the
+     * constant argument entirely: merely pinning it with an in-loop equality
+     * ({@code LI1 = c}) is UNSOUND — cTI then latches onto the rigid constant
+     * argument as a trivially-bounded measure and wrongly proves even diverging
+     * (increasing) integer loops terminating (see
+     * {@code increasingIntegerLoopStaysUnknown}). Unlike {@code iinc}, whose
+     * decrement constant lives inside the instruction, {@code isub} takes its step
+     * from the stack.
      */
     @Test(timeout = 60000)
     public void subModeledAsDifference() throws Exception {
@@ -103,5 +106,26 @@ public class IntLoopExportTest {
         assertTrue("isub must emit the difference relation i' = i - step "
                 + "(LI1 - LI3 + LO3 = 0)",
                 section.contains("LI1 - LI3 + LO3 = 0"));
+    }
+
+    /**
+     * Soundness guard: an increasing integer loop must stay UNKNOWN. With a
+     * negative constant step, {@code i = i - step} is {@code i = i + 1}: {@code i}
+     * grows, the {@code i > 0} test never fails, so the loop DIVERGES. It must NOT
+     * be proved terminating. This pins that we do not reintroduce the unsound
+     * constant-argument injection that made cTI mistake the rigid constant step for
+     * a bounded measure and falsely rank such loops.
+     */
+    @Test(timeout = 60000)
+    public void increasingIntegerLoopStaysUnknown() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        File pl = File.createTempFile("bcterm-intloop-subneg-", ".pl");
+        Files.write(pl.toPath(), ClpPlExporter.export(p).getBytes(StandardCharsets.UTF_8));
+        assertNotEquals("diverging i = i + 1 loop (negative step) must NOT be proved terminating",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_count_sub_neg"));
     }
 }
