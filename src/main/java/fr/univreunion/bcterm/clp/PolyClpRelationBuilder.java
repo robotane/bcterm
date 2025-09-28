@@ -117,7 +117,8 @@ public final class PolyClpRelationBuilder {
 
         Set<BasicBlock> looping = blocksOnCycle(cfg);
         EmitCtx ctx = new EmitCtx(cfg, stackAt, predecessorCounts(cfg), entry, n,
-                methodNonVoid, mName, context, cyclicity, sharing, aliasing, typing);
+                methodNonVoid, mName, context, cyclicity, sharing, aliasing, typing,
+                constantIntLocals(cfg, entry));
         for (BasicBlock block : blocks) {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
@@ -216,7 +217,7 @@ public final class PolyClpRelationBuilder {
 
         if (callIdx < 0) {
             PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
-                    cyclicity, sharing, aliasing, typing);
+                    cyclicity, sharing, aliasing, typing, ctx.constLocals);
             List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
             emitRelationClauses(result, functor, head, c, cfg.successorsOf(block), ctx);
             return;
@@ -224,7 +225,7 @@ public final class PolyClpRelationBuilder {
 
         // --- call-starting / call-containing block ---
         PLPolyhedron cPre = compose(block, n, mIn, 0, callIdx,
-                cyclicity, sharing, aliasing, typing);
+                cyclicity, sharing, aliasing, typing, ctx.constLocals);
         int mPre = cPre.getSo();
         CallInstruction call = (CallInstruction) instrs.get(callIdx);
         int p = call.getParameterCount();
@@ -286,7 +287,7 @@ public final class PolyClpRelationBuilder {
             // loop-growth stays suppressed.
             PLPolyhedron whole = composed.seqCompose(
                     composeTail(block, n, composed.getSo(), callIdx + 1, instrs.size(),
-                            blockInLoop, cyclicity, sharing, aliasing, typing));
+                            blockInLoop, cyclicity, sharing, aliasing, typing, ctx.constLocals));
             emitRelationClauses(result, functor, head, whole, succs, ctx);
             return;
         }
@@ -359,7 +360,7 @@ public final class PolyClpRelationBuilder {
             // Fallthrough clause(s): compose the tail and branch to successors
             // (inlining inlinable successors, like the no-call path).
             PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
-                    blockInLoop, cyclicity, sharing, aliasing, typing);
+                    blockInLoop, cyclicity, sharing, aliasing, typing, ctx.constLocals);
             List<String> ftHead = withRet(headArgs(n, mPost), methodNonVoid);
             for (BasicBlock s : succs) {
                 emitEdge(result, ftFunctor, ftHead, cTail, s, ctx, new HashSet<BasicBlock>());
@@ -391,7 +392,8 @@ public final class PolyClpRelationBuilder {
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
-            BytecodeTypeAnalysis.Result typing) {
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals) {
 
         TypeFrame tf = typing != null ? typing.before(block, from) : null;
         // Definite-aliasing equalities (Def 36) are NOT injected. The must-alias
@@ -408,7 +410,7 @@ public final class PolyClpRelationBuilder {
         int m = mIn;
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, true,
-                    cyclicity, sharing, typing);
+                    cyclicity, sharing, typing, constLocals);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -566,15 +568,21 @@ public final class PolyClpRelationBuilder {
         final BytecodeSharingAnalysis.Result sharing;
         final BytecodeAliasingAnalysis.Result aliasing;
         final BytecodeTypeAnalysis.Result typing;
+        /** Locals holding a method-global integer constant: local index → value.
+         *  Used to constant-fold {@code iload <const-local>} (see {@link
+         *  #constantIntLocals} / {@link #denot}). */
+        final Map<Integer, Integer> constLocals;
 
         EmitCtx(CFG cfg, Map<BasicBlock, Integer> stackAt, Map<BasicBlock, Integer> predCounts,
                 BasicBlock entry, int n, boolean methodNonVoid, String mName, ClpPlContext context,
                 BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
-                BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing) {
+                BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
+                Map<Integer, Integer> constLocals) {
             this.cfg = cfg; this.stackAt = stackAt; this.predCounts = predCounts;
             this.entry = entry; this.n = n; this.methodNonVoid = methodNonVoid;
             this.mName = mName; this.context = context; this.cyclicity = cyclicity;
             this.sharing = sharing; this.aliasing = aliasing; this.typing = typing;
+            this.constLocals = constLocals;
         }
 
         /** A block inlinable into its single predecessor's edge. */
@@ -601,6 +609,68 @@ public final class PolyClpRelationBuilder {
             if (in instanceof CallInstruction) return true;
         }
         return false;
+    }
+
+    /**
+     * Detects locals that hold a <em>method-global integer constant</em>: written
+     * exactly once, by an integer {@code const}-then-{@code store} in the entry
+     * block, and never otherwise reassigned (no other {@code store}, no
+     * {@code iinc}). Such a local equals its constant at every program point after
+     * the entry.
+     *
+     * <p>Used to constant-fold {@code iload <const-local>} into {@code iconst c}
+     * (see {@link #denot}): the constant flows into the arithmetic and the stack
+     * operand is projected out by {@code seqCompose}, baking the constant into the
+     * relation coefficient (e.g. {@code lo3 = li3 - 1}, like {@code iinc}'s
+     * {@code -1}) WITHOUT leaving a rigid constant <em>argument</em>. The latter is
+     * essential for soundness: pinning the constant as a head-argument equality
+     * makes cTI mistake the rigid argument for a trivially-bounded measure and
+     * wrongly rank even diverging integer loops (see {@code main_count_sub_neg}).
+     * Folding leaves the step argument unconstrained, so cTI finds the real counter
+     * measure when the loop decreases and nothing when it diverges.
+     *
+     * @return local index → constant value (only definitely-constant locals)
+     */
+    private static Map<Integer, Integer> constantIntLocals(CFG cfg, BasicBlock entry) {
+        Map<Integer, Integer> value = new LinkedHashMap<Integer, Integer>();
+        Map<Integer, Integer> defs = new LinkedHashMap<Integer, Integer>();
+        for (BasicBlock b : cfg.getBlocks()) {
+            List<BytecodeInstruction> in = b.getInstructions();
+            for (int i = 0; i < in.size(); i++) {
+                BytecodeInstruction ins = in.get(i);
+                if (ins instanceof StoreInstruction) {
+                    int k = ((StoreInstruction) ins).getIndex();
+                    defs.put(k, defs.containsKey(k) ? defs.get(k) + 1 : 1);
+                    if (b == entry && i > 0 && in.get(i - 1) instanceof ConstInstruction
+                            && !((ConstInstruction) in.get(i - 1)).isNull()) {
+                        value.put(k, ((ConstInstruction) in.get(i - 1)).getIntValue());
+                    }
+                } else if (ins instanceof IncInstruction) {
+                    int k = ((IncInstruction) ins).getIndex();
+                    defs.put(k, defs.containsKey(k) ? defs.get(k) + 1 : 1);
+                }
+            }
+        }
+        Map<Integer, Integer> result = new LinkedHashMap<Integer, Integer>();
+        for (Map.Entry<Integer, Integer> e : value.entrySet()) {
+            if (defs.get(e.getKey()) != null && defs.get(e.getKey()).intValue() == 1) {
+                result.put(e.getKey(), e.getValue());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * True iff the instruction right after {@code idx} in {@code block} is an
+     * integer {@code add}/{@code sub} — i.e. the value just loaded is consumed as
+     * an arithmetic operand. Used to fold a constant local only when it feeds
+     * arithmetic (the loop step), never when it is a comparison bound.
+     */
+    private static boolean feedsArithmetic(BasicBlock block, int idx) {
+        List<BytecodeInstruction> in = block.getInstructions();
+        if (idx + 1 >= in.size()) return false;
+        BytecodeInstruction next = in.get(idx + 1);
+        return next instanceof AddInstruction || next instanceof SubInstruction;
     }
 
     /** Predecessor count of every block (number of incoming CFG edges). */
@@ -649,7 +719,7 @@ public final class PolyClpRelationBuilder {
         if (ctx.isInlinable(target) && chain.add(target)) {
             PLPolyhedron full = compose(target, ctx.n, ctx.stackAt.get(target).intValue(),
                     0, target.getInstructions().size(),
-                    ctx.cyclicity, ctx.sharing, ctx.aliasing, ctx.typing);
+                    ctx.cyclicity, ctx.sharing, ctx.aliasing, ctx.typing, ctx.constLocals);
             PLPolyhedron merged = c.seqCompose(full);
             Set<BasicBlock> tsuccs = ctx.cfg.successorsOf(target);
             if (tsuccs.isEmpty()) {
@@ -711,12 +781,13 @@ public final class PolyClpRelationBuilder {
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
-            BytecodeTypeAnalysis.Result typing) {
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals) {
         PLPolyhedron c = identity(n, mPost, null, null);
         int m = mPost;
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, !blockInLoop,
-                    cyclicity, sharing, typing);
+                    cyclicity, sharing, typing, constLocals);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -739,10 +810,31 @@ public final class PolyClpRelationBuilder {
             int idx, int n, int m, boolean valueKnown,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
-            BytecodeTypeAnalysis.Result typing) {
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals) {
 
         if (instr instanceof LoadInstruction) {
-            return PathLengthDenotation.denotLoad(n, m, ((LoadInstruction) instr).getIndex(), null);
+            int k = ((LoadInstruction) instr).getIndex();
+            // Solution A — constant-fold a load of a method-global constant local
+            // when it feeds ARITHMETIC: treat `iload <const-local>` as `iconst c`.
+            // The constant flows into the following add/sub and the stack operand is
+            // projected out by seqCompose, baking the constant into the relation
+            // coefficient (lo = li - c, like iinc) WITHOUT leaving a rigid constant
+            // argument that cTI would mistake for a bounded measure (see
+            // constantIntLocals).
+            //
+            // Restricted to an arithmetic-operand use (next instr is add/sub). A
+            // constant used as a COMPARISON bound (e.g. the `n` of `i < n`) must NOT
+            // be folded: cTI ranks an up-counter via the two-variable measure
+            // `n - i`, and folding `n` to a literal removes the bound variable it
+            // needs, turning a terminating loop UNKNOWN. Folding is value-correct
+            // regardless; this guard is purely to preserve precision.
+            if (constLocals != null && constLocals.containsKey(k)
+                    && feedsArithmetic(block, idx)) {
+                return PathLengthDenotation.denotConst(n, m, constLocals.get(k).intValue(),
+                        false, null, null, null);
+            }
+            return PathLengthDenotation.denotLoad(n, m, k, null);
         }
         if (instr instanceof StoreInstruction) {
             return PathLengthDenotation.denotStore(n, m, ((StoreInstruction) instr).getIndex(), null);

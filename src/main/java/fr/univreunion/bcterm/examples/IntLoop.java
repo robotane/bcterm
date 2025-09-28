@@ -29,16 +29,12 @@ public class IntLoop {
      * <em>local</em> ({@code step}) — not a literal — forces javac to emit
      * {@code isub} (a literal {@code i - 1} would fold to {@code iinc}).
      * Exercises {@link fr.univreunion.bcterm.bytecode.SubInstruction} and
-     * {@code denotSub}, which models it exactly as {@code i' = i - step}.
-     *
-     * <p>This loop is intentionally <em>not</em> ranked: cTI needs {@code step ≥ 1}
-     * inside the loop predicate, but {@code step}'s constant value is lost once it
-     * becomes a free loop-predicate argument. Recovering it soundly needs argument
-     * specialisation that drops the constant argument — merely pinning it with an
-     * in-loop equality is unsound (cTI then mistakes the rigid constant for a
-     * bounded measure and falsely ranks even diverging loops; see
-     * {@code main_count_sub_neg}). Unlike {@code iinc}, whose decrement constant
-     * lives inside the instruction, {@code isub} takes its step from the stack.
+     * {@code denotSub}, which models it exactly as {@code i' = i - step}. It
+     * TERMINATES: the constant {@code step} is recovered by constant-folding the
+     * {@code iload step} into {@code iconst 1}, baking the decrement into the
+     * relation coefficient ({@code i' = i - 1}, like {@code iinc}) without pinning
+     * {@code step} as a rigid argument. A runtime (non-constant) step would
+     * correctly stay UNKNOWN.
      */
     public static void main_count_sub(String[] args) {
         int step = 1;

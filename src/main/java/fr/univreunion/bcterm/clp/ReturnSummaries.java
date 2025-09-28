@@ -293,8 +293,11 @@ public final class ReturnSummaries {
                 }
                 m = x + csc;
             } else {
+                // No constant-local folding here: summaries are a separate concern
+                // (the opt-in extend^PL path), and folding is only needed to rank
+                // the main builder's loop relations.
                 PLPolyhedron d = PolyClpRelationBuilder.denot(b, instr, i, u.n, m, true,
-                        u.cyclicity, u.sharing, u.typing);
+                        u.cyclicity, u.sharing, u.typing, null);
                 state = state.seqCompose(d);
                 m = d.getSo();
             }

@@ -75,37 +75,44 @@ public class IntLoopExportTest {
     }
 
     /**
-     * {@code isub} is modelled exactly: the loop body {@code i = i - step} emits the
-     * difference relation {@code i' = i - step} ({@code denotSub}'s
-     * {@code so_{m-2} = si_{m-2} - si_{m-1}}). In the exported loop predicate the
-     * locals are step={@code LI1} and i={@code LI3}, so the recursive clause carries
-     * {@code LI1 - LI3 + LO3 = 0}.
+     * Down-counter using real {@code isub} ({@code i = i - step}, step a constant
+     * local) TERMINATES. {@code denotSub} models the body as {@code i' = i - step};
+     * the step's constant value is recovered by constant-folding the {@code iload
+     * step} into {@code iconst 1} ({@code PolyClpRelationBuilder.constantIntLocals} /
+     * {@code denot}). The constant is baked into the relation COEFFICIENT
+     * ({@code i' = i - 1}, like {@code iinc}), leaving the step argument
+     * UNCONSTRAINED — so cTI finds the real counter measure {@code i} and ranks it.
      *
-     * <p>NOTE: this loop is intentionally NOT ranked. cTI would need {@code step ≥ 1}
-     * inside the loop predicate, but {@code step}'s constant value is known only at
-     * the loop-entry edge and lost once {@code step} becomes a free head argument.
-     * Recovering it soundly needs <em>argument specialisation</em> that drops the
-     * constant argument entirely: merely pinning it with an in-loop equality
-     * ({@code LI1 = c}) is UNSOUND — cTI then latches onto the rigid constant
-     * argument as a trivially-bounded measure and wrongly proves even diverging
-     * (increasing) integer loops terminating (see
-     * {@code increasingIntegerLoopStaysUnknown}). Unlike {@code iinc}, whose
-     * decrement constant lives inside the instruction, {@code isub} takes its step
-     * from the stack.
+     * <p>Crucially the step is NOT pinned as a rigid argument equality
+     * ({@code LI1 = 1}): that would be unsound (cTI would mistake the rigid constant
+     * for a bounded measure and rank even diverging loops — see
+     * {@code increasingIntegerLoopStaysUnknown}). The structural check pins that the
+     * folded decrement {@code i' = i - 1} is present and that no {@code LI1 = 1}
+     * rigid pin appears in the loop section.
      */
     @Test(timeout = 60000)
-    public void subModeledAsDifference() throws Exception {
+    public void subCounterTerminates() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
         String clp = ClpPlExporter.export(p);
-        int start = clp.indexOf("% Method main_count_sub");
-        assertTrue("main_count_sub method must be exported", start >= 0);
+        File pl = File.createTempFile("bcterm-intloop-sub-", ".pl");
+        Files.write(pl.toPath(), clp.getBytes(StandardCharsets.UTF_8));
+
+        int start = clp.indexOf("% Method main_count_sub(");
         int next = clp.indexOf("\n% Method ", start + 10);
         String section = next < 0 ? clp.substring(start) : clp.substring(start, next);
-        assertTrue("isub must emit the difference relation i' = i - step "
-                + "(LI1 - LI3 + LO3 = 0)",
-                section.contains("LI1 - LI3 + LO3 = 0"));
+        // Constant folded into the coefficient (i' = i - 1), NOT pinned as a rigid
+        // argument equality (LI1 = 1 / LI1 - 1 = 0 must be absent from the loop).
+        assertTrue("step must be folded into the decrement (i' = i - 1: -LI3 + LO3 + 1 = 0)",
+                section.contains("-LI3 + LO3 + 1 = 0"));
+        assertTrue("step must NOT be pinned as a rigid constant argument",
+                !section.contains("LI1 - 1 = 0") && !section.contains("LI1 = 1"));
+
+        assertEquals("down-counter using isub (i = i - step) must terminate",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_count_sub"));
     }
 
     /**
