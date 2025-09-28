@@ -14,6 +14,8 @@ import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -269,7 +271,7 @@ public final class BytecodeCyclicityAnalysis {
                 nc = nc.withoutAll(BytecodeSharingAnalysis.varsSharingWith(sh, receiver));
             }
 
-        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             String v = frame.fresh();
@@ -389,7 +391,7 @@ public final class BytecodeCyclicityAnalysis {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

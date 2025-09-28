@@ -116,6 +116,33 @@ public class IntLoopExportTest {
     }
 
     /**
+     * Geometric down-counter {@code for (i = 100; i > 0; i = i / 2)} TERMINATES.
+     * {@code idiv} by the literal {@code 2} gives the linear bound
+     * {@code 2*i' <= i <= 2*i' + 1} ({@code denotDiv}); with the {@code i > 0} guard
+     * {@code i} at least halves each step, a well-founded decrease cTI ranks.
+     */
+    @Test(timeout = 60000)
+    public void divCounterTerminates() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        String clp = ClpPlExporter.export(p);
+        File pl = File.createTempFile("bcterm-intloop-div-", ".pl");
+        Files.write(pl.toPath(), clp.getBytes(StandardCharsets.UTF_8));
+
+        int start = clp.indexOf("% Method main_count_div(");
+        int next = clp.indexOf("\n% Method ", start + 10);
+        String section = next < 0 ? clp.substring(start) : clp.substring(start, next);
+        assertTrue("idiv by 2 must emit the floor bound (2*i' <= i: LI2 - 2*LO2 >= 0)",
+                section.contains("LI2 - 2*LO2 >= 0"));
+
+        assertEquals("geometric loop i = i / 2 must terminate",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_count_div"));
+    }
+
+    /**
      * Soundness guard: an increasing integer loop must stay UNKNOWN. With a
      * negative constant step, {@code i = i - step} is {@code i = i + 1}: {@code i}
      * grows, the {@code i > 0} test never fails, so the loop DIVERGES. It must NOT

@@ -19,6 +19,8 @@ import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -483,7 +485,7 @@ public final class ReturnSummaries {
                 pop(); push(fresh());
             } else if (instr instanceof PutFieldInstruction) {
                 pop(); pop();
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
                 pop(); pop(); push(fresh());
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

@@ -216,6 +216,75 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code mul}: pop two integers, push their product.
+     * Input (n, m) → Output (n, m-1).
+     *
+     * <p>Multiplication is non-linear, so the polyhedral domain can represent it
+     * exactly only when an operand is a known constant {@code c} (the top operand,
+     * pushed right before the {@code mul}): then {@code so_{m-2} = c * si_{m-2}}.
+     * When {@code topConst} is {@code null} the product is non-linear and the
+     * result is left a free integer (sound over-approximation: the two operands are
+     * popped, the new top is unconstrained).
+     */
+    public static PLPolyhedron denotMul(int n, int m, Integer topConst) {
+        try {
+            Set<Integer> S = Collections.singleton(m - 2);
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1, Collections.<Integer>emptySet(), S, null);
+            if (topConst == null) {
+                return unch; // non-linear: result free
+            }
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            // so_{m-2} = c * si_{m-2}  →  so_{m-2} - c*si_{m-2} = 0
+            apron.Linexpr1 mulExpr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{
+                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(1)),
+                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-topConst.intValue()))},
+                    new apron.MpqScalar(0));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1,
+                    new Lincons1[]{new Lincons1(Lincons1.EQ, mulExpr)});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code div}: pop two integers, push their quotient (truncated toward zero).
+     * Input (n, m) → Output (n, m-1).
+     *
+     * <p>Exact only when the divisor (the top operand) is a known <em>positive</em>
+     * constant {@code c}: integer truncation then gives, for a non-negative
+     * dividend, {@code c*so_{m-2} <= si_{m-2} <= c*so_{m-2} + (c-1)}. The lower
+     * bound {@code c*so <= si} is what exposes the geometric decrease of
+     * {@code while (i > 0) i = i / 2}. When {@code topConst} is {@code null} or
+     * {@code <= 0} the result is left free (sound over-approximation).
+     */
+    public static PLPolyhedron denotDiv(int n, int m, Integer topConst) {
+        try {
+            Set<Integer> S = Collections.singleton(m - 2);
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1, Collections.<Integer>emptySet(), S, null);
+            if (topConst == null || topConst.intValue() <= 0) {
+                return unch; // unknown / non-positive divisor: result free
+            }
+            int c = topConst.intValue();
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            // si_{m-2} - c*so_{m-2} >= 0
+            apron.Linexpr1 lo = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{
+                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(1)),
+                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(-c))},
+                    new apron.MpqScalar(0));
+            // c*so_{m-2} + (c-1) - si_{m-2} >= 0
+            apron.Linexpr1 hi = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{
+                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(c)),
+                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-1))},
+                    new apron.MpqScalar(c - 1));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1,
+                    new Lincons1[]{new Lincons1(Lincons1.SUPEQ, lo), new Lincons1(Lincons1.SUPEQ, hi)});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * {@code getfield f}: pop reference, push field value. Input (n, m) → (n, m).
      * Def 37, three cases:
      * <ul>

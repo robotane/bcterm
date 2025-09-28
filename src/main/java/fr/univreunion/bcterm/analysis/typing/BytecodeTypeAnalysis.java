@@ -10,6 +10,8 @@ import java.util.Map;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -232,7 +234,7 @@ public final class BytecodeTypeAnalysis {
         } else if (instr instanceof PutFieldInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
             if (!stack.isEmpty()) stack.pollLast();
-        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
             if (!stack.isEmpty()) stack.pollLast();
             stack.addLast(Ty.INT);

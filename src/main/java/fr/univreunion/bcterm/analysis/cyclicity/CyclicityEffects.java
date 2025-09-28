@@ -12,6 +12,8 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -169,7 +171,8 @@ public final class CyclicityEffects {
             } else if (instr instanceof PutFieldInstruction) {
                 pop(stack);                        // value
                 mutatedOut.addAll(pop(stack));     // writing into receiver mutates its params
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction
+                    || instr instanceof MulInstruction || instr instanceof DivInstruction) {
                 pop(stack); pop(stack);
                 stack.addLast(new LinkedHashSet<Integer>());
             } else if (instr instanceof IncInstruction) {
@@ -280,6 +283,7 @@ public final class CyclicityEffects {
                 nLocals = Math.max(nLocals, ((StoreInstruction) in).getIndex() + 1);
                 mStack = Math.max(0, mStack - 1);
             } else if (in instanceof AddInstruction || in instanceof SubInstruction
+                    || in instanceof MulInstruction || in instanceof DivInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (in instanceof IfCmpInstruction || in instanceof PutFieldInstruction) {

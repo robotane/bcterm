@@ -59,4 +59,20 @@ public class IntLoop {
             sum = sum + i;
         }
     }
+
+    /**
+     * Geometric down-counter using integer division: {@code i = i / 2}. javac emits
+     * {@code idiv} with the literal {@code 2} as divisor (the top operand). {@code
+     * denotDiv} recovers the linear bound {@code 2*i' <= i <= 2*i' + 1}; with the
+     * {@code i > 0} guard this is a well-founded decrease ({@code i} at least halves
+     * each step), so cTI ranks it. Exercises {@link
+     * fr.univreunion.bcterm.bytecode.DivInstruction} and the constant-divisor case
+     * of {@code denotDiv}.
+     */
+    public static void main_count_div(String[] args) {
+        int sum = 0;
+        for (int i = 100; i > 0; i = i / 2) {
+            sum = sum + i;
+        }
+    }
 }

@@ -26,6 +26,8 @@ import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.Ty;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.TypeFrame;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -673,6 +675,30 @@ public final class PolyClpRelationBuilder {
         return next instanceof AddInstruction || next instanceof SubInstruction;
     }
 
+    /**
+     * The constant value of the TOP operand of an arithmetic instruction at
+     * {@code idx} — i.e. the value pushed by the immediately preceding instruction
+     * — when that operand is a compile-time integer constant (an {@code iconst} or
+     * a method-global constant local), else {@code null}. Used by {@code mul}/
+     * {@code div} to recover a linear relation: {@code i * c}, {@code i / c} are
+     * linear when {@code c} is constant, non-linear otherwise. For {@code div} the
+     * top operand is the divisor (Java pushes {@code i} then {@code c} for
+     * {@code i / c}), so this is exactly the constant we need.
+     */
+    private static Integer topConstOperand(BasicBlock block, int idx,
+            Map<Integer, Integer> constLocals) {
+        if (idx == 0) return null;
+        BytecodeInstruction prev = block.getInstructions().get(idx - 1);
+        if (prev instanceof ConstInstruction) {
+            ConstInstruction c = (ConstInstruction) prev;
+            return c.isNull() ? null : Integer.valueOf(c.getIntValue());
+        }
+        if (prev instanceof LoadInstruction && constLocals != null) {
+            return constLocals.get(((LoadInstruction) prev).getIndex());
+        }
+        return null;
+    }
+
     /** Predecessor count of every block (number of incoming CFG edges). */
     private static Map<BasicBlock, Integer> predecessorCounts(CFG cfg) {
         Map<BasicBlock, Integer> pc = new LinkedHashMap<BasicBlock, Integer>();
@@ -858,6 +884,17 @@ public final class PolyClpRelationBuilder {
         }
         if (instr instanceof SubInstruction) {
             return PathLengthDenotation.denotSub(n, m, null);
+        }
+        if (instr instanceof MulInstruction) {
+            // Exact only when the top operand is a known constant c (then
+            // so = c * si_{m-2}); otherwise the product is non-linear and the
+            // result is left free (sound over-approximation).
+            return PathLengthDenotation.denotMul(n, m, topConstOperand(block, idx, constLocals));
+        }
+        if (instr instanceof DivInstruction) {
+            // Exact only when the divisor (top operand) is a known positive
+            // constant c (then c*so <= si_{m-2} <= c*so + c-1); otherwise free.
+            return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals));
         }
         if (instr instanceof IncInstruction) {
             IncInstruction inc = (IncInstruction) instr;
@@ -1061,7 +1098,8 @@ public final class PolyClpRelationBuilder {
             if (in instanceof LoadInstruction || in instanceof ConstInstruction
                     || in instanceof NewInstruction || in instanceof DupInstruction) m++;
             else if (in instanceof StoreInstruction || in instanceof AddInstruction
-                    || in instanceof SubInstruction
+                    || in instanceof SubInstruction || in instanceof MulInstruction
+                    || in instanceof DivInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
             else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);

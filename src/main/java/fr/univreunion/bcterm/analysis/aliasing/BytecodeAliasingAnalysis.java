@@ -12,6 +12,8 @@ import java.util.Set;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -258,7 +260,7 @@ public final class BytecodeAliasingAnalysis {
             mStack = Math.max(0, mStack - 2);
             aliases = normalize(aliases, nLocals);
 
-        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
             Set<String> removed = new LinkedHashSet<String>();
             if (mStack > 0) removed.add("s" + (mStack - 1));
             if (mStack > 1) removed.add("s" + (mStack - 2));
@@ -473,7 +475,7 @@ public final class BytecodeAliasingAnalysis {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

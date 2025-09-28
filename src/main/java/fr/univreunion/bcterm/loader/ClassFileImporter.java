@@ -33,6 +33,8 @@ import org.objectweb.asm.tree.VarInsnNode;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
+import fr.univreunion.bcterm.bytecode.MulInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConditionalOperand;
@@ -544,6 +546,12 @@ public final class ClassFileImporter {
             case Opcodes.ISUB: case Opcodes.LSUB:
             case Opcodes.FSUB: case Opcodes.DSUB:
                 return new SubInstruction();
+            case Opcodes.IMUL: case Opcodes.LMUL:
+            case Opcodes.FMUL: case Opcodes.DMUL:
+                return new MulInstruction();
+            case Opcodes.IDIV: case Opcodes.LDIV:
+            case Opcodes.FDIV: case Opcodes.DDIV:
+                return new DivInstruction();
 
             case Opcodes.INVOKEVIRTUAL:
             case Opcodes.INVOKESPECIAL:
