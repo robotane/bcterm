@@ -1,0 +1,223 @@
+package fr.univreunion.bcterm.analysis.nullness;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
+import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
+import fr.univreunion.bcterm.bytecode.ConstInstruction;
+import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
+import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
+import fr.univreunion.bcterm.bytecode.IncInstruction;
+import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.PopInstruction;
+import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
+import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.program.BasicBlock;
+import fr.univreunion.bcterm.program.CFG;
+
+/**
+ * A definite-non-null analysis used to prune impossible exception edges
+ * (Spoto-Mesnard-Payet TOPLAS 2010 §5: "if null pointer analysis is applied …
+ * the catch blocks are removed since the putfield is found to never throw").
+ *
+ * <p>Forward MUST dataflow: a value is non-null only if it is non-null on every
+ * incoming path. A reference produced by {@code new}, by a caught exception, or
+ * held in {@code this} is non-null; a field read, a call result, a parameter or
+ * {@code aconst_null} is treated as possibly-null. When a {@code getfield} /
+ * {@code putfield} / call receiver is definitely non-null it cannot raise a
+ * {@code NullPointerException}, so its exceptional edge to the handler is pruned.
+ */
+public final class BytecodeNonNullAnalysis {
+
+    private BytecodeNonNullAnalysis() {}
+
+    /**
+     * Removes exceptional edges (edges into a handler block) whose source block
+     * cannot actually throw — i.e. every throwing instruction in it has a
+     * definitely-non-null receiver. Mutates {@code cfg}.
+     *
+     * @param handlers the set of exception-handler blocks (edges into them are the
+     *                 exceptional edges built by the importer)
+     * @param initLocals number of method-entry locals
+     * @param isStatic   whether the method is static (no non-null {@code this})
+     */
+    public static void pruneCatchEdges(CFG cfg, Set<BasicBlock> handlers,
+                                       int initLocals, boolean isStatic) {
+        if (handlers.isEmpty()) return;
+        List<BasicBlock> blocks = cfg.getBlocks();
+        if (blocks.isEmpty()) return;
+
+        int nLocals = maxLocals(blocks, initLocals);
+
+        // Fixpoint over block-entry states (intersection join).
+        Map<BasicBlock, boolean[]> entryLocals = new LinkedHashMap<BasicBlock, boolean[]>();
+        Map<BasicBlock, boolean[]> entryStack = new LinkedHashMap<BasicBlock, boolean[]>();
+        BasicBlock start = blocks.get(0);
+        boolean[] startLocals = new boolean[nLocals];
+        if (!isStatic && nLocals > 0) startLocals[0] = true;   // `this` is non-null
+        entryLocals.put(start, startLocals);
+        entryStack.put(start, new boolean[0]);
+
+        boolean changed;
+        int guard = 0;
+        do {
+            changed = false;
+            guard++;
+            for (BasicBlock block : blocks) {
+                boolean[] locIn = entryLocals.get(block);
+                boolean[] stkIn = entryStack.get(block);
+                if (locIn == null) continue;
+                State out = run(block, locIn, stkIn, nLocals, null);
+                for (BasicBlock succ : cfg.successorsOf(block)) {
+                    if (join(entryLocals, entryStack, succ, out.locals, out.stack)) changed = true;
+                }
+            }
+        } while (changed && guard < 64);
+
+        // Prune: an edge B -> H (H a handler) is removed iff B cannot throw.
+        for (BasicBlock h : handlers) {
+            for (BasicBlock b : new ArrayList<BasicBlock>(cfg.getBlocks())) {
+                if (b == h) continue;
+                Set<BasicBlock> succ = cfg.successorsOf(b);
+                if (!succ.contains(h)) continue;
+                boolean[] locIn = entryLocals.get(b);
+                if (locIn == null) continue;   // unreachable source: leave as-is
+                if (!canThrow(b, locIn, entryStack.get(b), nLocals)) {
+                    cfg.removeEdge(b, h);
+                }
+            }
+        }
+    }
+
+    /** True iff some throwing instruction in {@code block} has a possibly-null receiver. */
+    private static boolean canThrow(BasicBlock block, boolean[] locIn, boolean[] stkIn, int nLocals) {
+        boolean[] flag = {false};
+        run(block, locIn, stkIn, nLocals, flag);
+        return flag[0];
+    }
+
+    /** Simulated non-null state after a block. */
+    private static final class State {
+        final boolean[] locals;
+        final boolean[] stack;
+        State(boolean[] locals, boolean[] stack) { this.locals = locals; this.stack = stack; }
+    }
+
+    /**
+     * Runs the non-null transfer over a block's instructions. If {@code throwFlag}
+     * is non-null, sets {@code throwFlag[0]=true} when a throwing instruction has a
+     * possibly-null receiver.
+     */
+    private static State run(BasicBlock block, boolean[] locIn, boolean[] stkIn,
+                             int nLocals, boolean[] throwFlag) {
+        boolean[] locals = Arrays.copyOf(locIn, nLocals);
+        Deque<Boolean> stack = new ArrayDeque<Boolean>();
+        for (boolean v : stkIn) stack.addLast(Boolean.valueOf(v));
+
+        for (BytecodeInstruction in : block.getInstructions()) {
+            if (in instanceof CatchInstruction) {
+                stack.clear();
+                stack.addLast(Boolean.TRUE);            // caught exception is non-null
+            } else if (in instanceof NewInstruction) {
+                stack.addLast(Boolean.TRUE);
+            } else if (in instanceof LoadInstruction) {
+                int i = ((LoadInstruction) in).getIndex();
+                stack.addLast(Boolean.valueOf(i >= 0 && i < nLocals && locals[i]));
+            } else if (in instanceof StoreInstruction) {
+                int i = ((StoreInstruction) in).getIndex();
+                boolean v = pop(stack);
+                if (i >= 0 && i < nLocals) locals[i] = v;
+            } else if (in instanceof DupInstruction) {
+                stack.addLast(Boolean.valueOf(!stack.isEmpty() && stack.peekLast()));
+            } else if (in instanceof ConstInstruction) {
+                stack.addLast(Boolean.FALSE);           // null or int — not a known non-null ref
+            } else if (in instanceof GetFieldInstruction) {
+                boolean recv = pop(stack);              // receiver = top
+                if (throwFlag != null && !recv) throwFlag[0] = true;
+                stack.addLast(Boolean.FALSE);           // field value may be null
+            } else if (in instanceof PutFieldInstruction) {
+                boolean value = pop(stack);             // value (top)
+                boolean recv = pop(stack);              // receiver (below)
+                if (throwFlag != null && !recv) throwFlag[0] = true;
+            } else if (in instanceof CallInstruction) {
+                CallInstruction c = (CallInstruction) in;
+                int argc = c.getParameterCount();
+                boolean[] args = new boolean[argc];
+                for (int k = argc - 1; k >= 0; k--) args[k] = pop(stack);
+                boolean recv = pop(stack);              // receiver below the args
+                if (throwFlag != null && !recv) throwFlag[0] = true;
+                if (!"void".equals(c.getReturnType())) stack.addLast(Boolean.FALSE);
+            } else if (in instanceof IncInstruction) {
+                // no stack effect
+            } else if (in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) {
+                pop(stack);
+            } else if (in instanceof IfCmpInstruction) {
+                pop(stack); pop(stack);
+            } else if (in instanceof PopInstruction) {
+                for (int k = 0; k < ((PopInstruction) in).getCount(); k++) pop(stack);
+            } else {
+                // add/sub/mul/div/shl/shr/opaque: pop two ints, push one (not non-null)
+                pop(stack); pop(stack);
+                stack.addLast(Boolean.FALSE);
+            }
+        }
+        boolean[] stk = new boolean[stack.size()];
+        int j = 0;
+        for (Boolean v : stack) stk[j++] = v.booleanValue();
+        return new State(locals, stk);
+    }
+
+    private static boolean pop(Deque<Boolean> stack) {
+        Boolean v = stack.pollLast();
+        return v != null && v.booleanValue();
+    }
+
+    /** Intersection join into {@code succ}'s entry; returns true if it changed. */
+    private static boolean join(Map<BasicBlock, boolean[]> entryLocals,
+                                Map<BasicBlock, boolean[]> entryStack,
+                                BasicBlock succ, boolean[] locals, boolean[] stack) {
+        boolean[] prevL = entryLocals.get(succ);
+        boolean[] prevS = entryStack.get(succ);
+        if (prevL == null) {
+            entryLocals.put(succ, Arrays.copyOf(locals, locals.length));
+            entryStack.put(succ, Arrays.copyOf(stack, stack.length));
+            return true;
+        }
+        boolean changed = false;
+        for (int i = 0; i < prevL.length && i < locals.length; i++) {
+            boolean nv = prevL[i] && locals[i];
+            if (nv != prevL[i]) { prevL[i] = nv; changed = true; }
+        }
+        // Stacks at a join have equal depth (the frame is consistent); guard anyway.
+        int d = Math.min(prevS.length, stack.length);
+        for (int i = 0; i < d; i++) {
+            boolean nv = prevS[i] && stack[i];
+            if (nv != prevS[i]) { prevS[i] = nv; changed = true; }
+        }
+        return changed;
+    }
+
+    private static int maxLocals(List<BasicBlock> blocks, int initLocals) {
+        int max = initLocals;
+        for (BasicBlock b : blocks) {
+            for (BytecodeInstruction in : b.getInstructions()) {
+                if (in instanceof StoreInstruction) max = Math.max(max, ((StoreInstruction) in).getIndex() + 1);
+                else if (in instanceof LoadInstruction) max = Math.max(max, ((LoadInstruction) in).getIndex() + 1);
+                else if (in instanceof IncInstruction) max = Math.max(max, ((IncInstruction) in).getIndex() + 1);
+            }
+        }
+        return max;
+    }
+}

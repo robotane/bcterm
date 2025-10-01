@@ -1,5 +1,6 @@
 package fr.univreunion.bcterm.clp;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
@@ -18,8 +19,11 @@ import fr.univreunion.bcterm.solver.TerminationResult;
 /**
  * Exception support — Example 5 of Spoto-Mesnard-Payet TOPLAS 2010 (Figure 3,
  * {@code Exc.main}). The importer builds exceptional edges from each throwing
- * instruction in a {@code try} region to the handler block, whose entry resets
- * the operand stack to the single caught exception ({@code catch}).
+ * instruction in a {@code try} region to the handler block (whose entry resets
+ * the operand stack to the single caught exception via {@code catch}), then a
+ * null-pointer analysis prunes the edges of instructions whose receiver is
+ * definitely non-null — the article's precision step that lets such loops
+ * terminate.
  */
 public class ExcExportTest {
 
@@ -29,34 +33,50 @@ public class ExcExportTest {
         return ClassFileImporter.fromFile(f);
     }
 
-    /**
-     * A method with a {@code try/catch} must import and export without crashing —
-     * the handler block (dead before exceptional edges were wired) is now reachable
-     * and carries the {@code catch} stack reset.
-     */
+    private static File exportToPl(Program p) throws Exception {
+        File pl = File.createTempFile("bcterm-exc-", ".pl");
+        Files.write(pl.toPath(), ClpPlExporter.export(p).getBytes(StandardCharsets.UTF_8));
+        return pl;
+    }
+
+    /** A method with a {@code try/catch} must import and export without crashing. */
     @Test(timeout = 60000)
-    public void mainExcExportsWithoutCrashing() throws Exception {
+    public void excExportsWithoutCrashing() throws Exception {
         Program p = load();
         String clp = ClpPlExporter.export(p);
-        assertTrue("export must produce the try/catch method", clp.contains("m_main_exc"));
+        assertTrue("export must produce the try/catch methods",
+                clp.contains("m_main_exc") && clp.contains("m_main_exc_var"));
     }
 
     /**
-     * Soundness guard. The {@code catch} re-enters the loop without advancing the
-     * counter ({@code i += 2} is skipped on the exceptional path), so there is an
-     * apparent infinite loop through the handler. Without a null-pointer analysis
-     * to prune the (here impossible) NPE edge, termination must NOT be proved —
-     * exactly the situation TOPLAS 2010 §5 describes. Before exceptional edges were
-     * modelled the handler was dead code and the loop was wrongly provable.
+     * End-to-end null-pointer pruning. {@code main_exc_var}'s {@code catch}
+     * re-enters the loop without decrementing the counter — an apparent infinite
+     * loop. But the {@code putfield} receiver {@code e = new Exc()} is definitely
+     * non-null, so the impossible {@code catch} edge is pruned and the body is the
+     * plain down-counter {@code i > 0; i--}, which TERMINATES. Without exceptional
+     * edges + pruning this would be wrong (unsound) or stuck (UNKNOWN).
      */
     @Test(timeout = 60000)
-    public void mainExcStaysUnknownViaApparentCatchLoop() throws Exception {
+    public void nonNullReceiverPrunesCatchEdgeAndTerminates() throws Exception {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
-        Program p = load();
-        File pl = File.createTempFile("bcterm-exc-", ".pl");
-        Files.write(pl.toPath(), ClpPlExporter.export(p).getBytes(StandardCharsets.UTF_8));
-        assertNotEquals("apparent catch-loop must keep main_exc UNKNOWN (sound)",
+        File pl = exportToPl(load());
+        assertEquals("pruned catch edge → down-counter terminates",
                 TerminationResult.TERMINATES,
-                new BinTermProver().prove(pl, "m_main_exc"));
+                new BinTermProver().prove(pl, "m_main_exc_var"));
+    }
+
+    /**
+     * Soundness guard. {@code main_exc_param}'s receiver is a <em>parameter</em>
+     * (possibly null), so its {@code catch} edge must NOT be pruned: the handler
+     * re-enters the loop without decrementing the counter, an apparent infinite
+     * loop, so termination must stay UNKNOWN. Guards against unsound over-pruning.
+     */
+    @Test(timeout = 60000)
+    public void possiblyNullReceiverIsNotPruned() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File pl = exportToPl(load());
+        assertNotEquals("possibly-null receiver must keep main_exc_param UNKNOWN (sound)",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_exc_param"));
     }
 }

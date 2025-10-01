@@ -32,6 +32,12 @@ public final class CFG {
         edges.computeIfAbsent(from, k -> new LinkedHashSet<>()).add(to);
     }
 
+    /** Removes the edge {@code from -> to} if present (no-op otherwise). */
+    public void removeEdge(BasicBlock from, BasicBlock to) {
+        Set<BasicBlock> succ = edges.get(from);
+        if (succ != null) succ.remove(to);
+    }
+
     public List<BasicBlock> getBlocks() {
         return Collections.unmodifiableList(blocks);
     }

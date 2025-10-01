@@ -37,6 +37,7 @@ import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.CatchInstruction;
+import fr.univreunion.bcterm.analysis.nullness.BytecodeNonNullAnalysis;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
@@ -413,6 +414,20 @@ public final class ClassFileImporter {
 
         // Phase 6 — normalize condition-prefixed join blocks
         normalizePrefixedJoins(cfg);
+
+        // Phase 7 — null-pointer pruning (TOPLAS 2010 §5). Remove the exceptional
+        // edge of any throwing instruction whose receiver is definitely non-null:
+        // it cannot raise a NullPointerException, so its catch block is unreachable.
+        // This is what lets Exc.main terminate (the article's result).
+        if (!handlerRawIdx.isEmpty()) {
+            java.util.Set<BasicBlock> handlerBlocks = new java.util.HashSet<BasicBlock>();
+            for (Integer hi : handlerRawIdx) {
+                BasicBlock hb = idxToBlock.get(hi);
+                if (hb != null) handlerBlocks.add(hb);
+            }
+            boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
+            BytecodeNonNullAnalysis.pruneCatchEdges(cfg, handlerBlocks, 0, isStatic);
+        }
 
         return cfg;
     }

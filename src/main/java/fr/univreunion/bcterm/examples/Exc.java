@@ -31,4 +31,53 @@ public class Exc {
             i += 2;
         }
     }
+
+    /**
+     * Variable-bound variant that shows the exception + null-pointer pruning chain
+     * end to end, and TERMINATES. The {@code catch} re-enters the loop without
+     * advancing the counter, so without pruning it is an apparent infinite loop
+     * (UNKNOWN). The {@code putfield} receiver {@code e = new Exc()} is non-null, so
+     * the null-pointer analysis prunes the {@code catch} edge; the body is then the
+     * plain up-counter {@code for (i = 0; i < n; i++)} whose ranking function
+     * {@code n - i} cTI synthesises — TERMINATES.
+     *
+     * <p>(No inner {@code if}, unlike {@code main_exc}: that would split the body
+     * into a diamond whose join block blocks loop inlining, leaving a multi-predicate
+     * 2-variable cycle cTI cannot rank — a prover limitation unrelated to exceptions.
+     * {@code main_exc} itself stays UNKNOWN because its bound is a constant, which
+     * cTI cannot rank for an increasing counter — also unrelated to exceptions.)
+     */
+    public static void main_exc_var(int n) {
+        Exc e = new Exc();
+        int i = n;
+        while (i > 0) {
+            try {
+                e.f = 5;
+            } catch (NullPointerException ex) {
+                continue;               // re-enter the loop WITHOUT executing i--
+            }
+            i--;
+        }
+    }
+
+    /**
+     * Soundness guard for null-pointer pruning. Here the {@code putfield} receiver
+     * {@code e} is a <em>parameter</em>, so it may be null and the {@code catch} edge
+     * must NOT be pruned. The handler re-enters the loop without decrementing
+     * {@code i}, so the apparent infinite loop remains and termination must stay
+     * UNKNOWN. (Same loop as {@code main_exc_var}, which TERMINATES once {@code e} is
+     * the non-null result of {@code new}.) Guards against over-pruning, which would
+     * be unsound.
+     */
+    public static void main_exc_param(Exc e, int n) {
+        int i = n;
+        while (i > 0) {
+            try {
+                e.f = 5;                // e is a parameter — possibly null
+            } catch (NullPointerException ex) {
+                continue;
+            }
+            i--;
+        }
+    }
 }
