@@ -79,4 +79,21 @@ public class ExcExportTest {
                 TerminationResult.TERMINATES,
                 new BinTermProver().prove(pl, "m_main_exc_param"));
     }
+
+    /**
+     * Soundness guard for {@code athrow}. An explicit {@code throw} always raises,
+     * so its {@code catch} edge must never be pruned (the block has no normal
+     * successor). {@code main_rethrow}'s handler re-enters the loop without
+     * decrementing the counter, so it must stay UNKNOWN. Without the always-throws
+     * guard the edge would be pruned, the throw block would dead-end, and the loop
+     * would be wrongly proved terminating.
+     */
+    @Test(timeout = 60000)
+    public void alwaysThrowingEdgeIsNotPruned() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File pl = exportToPl(load());
+        assertNotEquals("athrow's catch edge must not be pruned (main_rethrow UNKNOWN)",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_rethrow"));
+    }
 }

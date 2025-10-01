@@ -80,4 +80,24 @@ public class Exc {
             i--;
         }
     }
+
+    /**
+     * Soundness guard for {@code athrow}. An explicit {@code throw} <em>always</em>
+     * raises an exception, so its {@code catch} edge must never be pruned (unlike a
+     * field access, whose receiver may be non-null). The handler re-enters the loop
+     * without decrementing {@code i}, so termination must stay UNKNOWN. The block
+     * containing the {@code throw} has the handler as its only successor (no normal
+     * continuation), which is exactly how the pruning recognises an always-throwing
+     * block and leaves its edge intact.
+     */
+    public static void main_rethrow(RuntimeException given, int n) {
+        int i = n;
+        while (i > 0) {
+            try {
+                throw given;            // athrow — always throws
+            } catch (RuntimeException ex) {
+                continue;               // re-enter the loop WITHOUT decrementing i
+            }
+        }
+    }
 }

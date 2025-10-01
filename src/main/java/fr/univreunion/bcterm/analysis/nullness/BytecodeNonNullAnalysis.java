@@ -94,6 +94,17 @@ public final class BytecodeNonNullAnalysis {
                 if (!succ.contains(h)) continue;
                 boolean[] locIn = entryLocals.get(b);
                 if (locIn == null) continue;   // unreachable source: leave as-is
+
+                // Only prune a block that can also proceed NORMALLY (has a
+                // non-handler successor). A block whose only successors are handlers
+                // has no normal continuation — it always throws (e.g. `athrow`), so
+                // its catch edge must never be pruned (that would lose the throw).
+                boolean hasNormalSucc = false;
+                for (BasicBlock s : succ) {
+                    if (!handlers.contains(s)) { hasNormalSucc = true; break; }
+                }
+                if (!hasNormalSucc) continue;
+
                 if (!canThrow(b, locIn, entryStack.get(b), nLocals)) {
                     cfg.removeEdge(b, h);
                 }
