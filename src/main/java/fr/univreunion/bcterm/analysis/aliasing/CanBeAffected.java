@@ -127,7 +127,10 @@ public final class CanBeAffected {
         return ins instanceof fr.univreunion.bcterm.bytecode.AddInstruction
                 || ins instanceof fr.univreunion.bcterm.bytecode.SubInstruction
                 || ins instanceof fr.univreunion.bcterm.bytecode.MulInstruction
-                || ins instanceof fr.univreunion.bcterm.bytecode.DivInstruction;
+                || ins instanceof fr.univreunion.bcterm.bytecode.DivInstruction
+                || ins instanceof fr.univreunion.bcterm.bytecode.ShlInstruction
+                || ins instanceof fr.univreunion.bcterm.bytecode.ShrInstruction
+                || ins instanceof fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
     }
 
     private static boolean callMightModifyField(CallInstruction call,

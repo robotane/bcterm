@@ -14,6 +14,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -172,7 +175,9 @@ public final class CyclicityEffects {
                 pop(stack);                        // value
                 mutatedOut.addAll(pop(stack));     // writing into receiver mutates its params
             } else if (instr instanceof AddInstruction || instr instanceof SubInstruction
-                    || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+                    || instr instanceof MulInstruction || instr instanceof DivInstruction
+                    || instr instanceof ShlInstruction || instr instanceof ShrInstruction
+                    || instr instanceof OpaqueIntOpInstruction) {
                 pop(stack); pop(stack);
                 stack.addLast(new LinkedHashSet<Integer>());
             } else if (instr instanceof IncInstruction) {
@@ -284,6 +289,8 @@ public final class CyclicityEffects {
                 mStack = Math.max(0, mStack - 1);
             } else if (in instanceof AddInstruction || in instanceof SubInstruction
                     || in instanceof MulInstruction || in instanceof DivInstruction
+                    || in instanceof ShlInstruction || in instanceof ShrInstruction
+                    || in instanceof OpaqueIntOpInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (in instanceof IfCmpInstruction || in instanceof PutFieldInstruction) {

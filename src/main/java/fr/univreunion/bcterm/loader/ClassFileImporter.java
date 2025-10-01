@@ -35,6 +35,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConditionalOperand;
@@ -552,6 +555,21 @@ public final class ClassFileImporter {
             case Opcodes.IDIV: case Opcodes.LDIV:
             case Opcodes.FDIV: case Opcodes.DDIV:
                 return new DivInstruction();
+            case Opcodes.ISHL: case Opcodes.LSHL:
+                return new ShlInstruction();
+            case Opcodes.ISHR: case Opcodes.LSHR:
+                return new ShrInstruction();
+            case Opcodes.IUSHR: case Opcodes.LUSHR:
+                return new OpaqueIntOpInstruction("ushr");
+            case Opcodes.IREM: case Opcodes.LREM:
+            case Opcodes.FREM: case Opcodes.DREM:
+                return new OpaqueIntOpInstruction("rem");
+            case Opcodes.IAND: case Opcodes.LAND:
+                return new OpaqueIntOpInstruction("and");
+            case Opcodes.IOR: case Opcodes.LOR:
+                return new OpaqueIntOpInstruction("or");
+            case Opcodes.IXOR: case Opcodes.LXOR:
+                return new OpaqueIntOpInstruction("xor");
 
             case Opcodes.INVOKEVIRTUAL:
             case Opcodes.INVOKESPECIAL:

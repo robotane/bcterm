@@ -14,6 +14,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -263,7 +266,7 @@ public final class BytecodeSharingAnalysis {
             String receiver = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
             sh = fieldWriteSharing(sh, receiver, value);
 
-        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             frame.stack.addLast(frame.fresh());
@@ -452,7 +455,7 @@ public final class BytecodeSharingAnalysis {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

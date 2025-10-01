@@ -21,6 +21,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -359,7 +362,7 @@ public final class ClpPlExporter {
         } else if (instr instanceof PutFieldInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
-        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+        } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             sim.stack.addLast(sim.fresh());

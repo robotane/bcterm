@@ -143,6 +143,42 @@ public class IntLoopExportTest {
     }
 
     /**
+     * Geometric down-counter using a right shift {@code for (i = 100; i > 0; i >>= 1)}
+     * TERMINATES. {@code ishr} by 1 is floor-division by 2 ({@code denotDiv} via
+     * {@code 2^k}); with the {@code i > 0} guard {@code i} at least halves each step.
+     */
+    @Test(timeout = 60000)
+    public void shiftCounterTerminates() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        File pl = File.createTempFile("bcterm-intloop-shift-", ".pl");
+        Files.write(pl.toPath(), ClpPlExporter.export(p).getBytes(StandardCharsets.UTF_8));
+        assertEquals("geometric loop i >>= 1 must terminate",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_count_shift"));
+    }
+
+    /**
+     * Stack-balance hardening guard: a method using the opaque binary ops
+     * ({@code rem}/{@code and}/{@code or}/{@code xor}/{@code ushr}) must import and
+     * export without hanging. Each pops two ints and pushes one; an unmodelled one
+     * would leave a stray operand on the abstract stack and could derail the
+     * type-analysis fixpoint. The {@code timeout} turns any such regression into a
+     * failing test rather than a stuck build.
+     */
+    @Test(timeout = 60000)
+    public void bitwiseOpsExportNoHang() throws Exception {
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        String clp = ClpPlExporter.export(p);
+        assertTrue("export must produce the bitops method",
+                clp.contains("m_main_bitops"));
+    }
+
+    /**
      * Soundness guard: an increasing integer loop must stay UNKNOWN. With a
      * negative constant step, {@code i = i - step} is {@code i = i + 1}: {@code i}
      * grows, the {@code i > 0} test never fails, so the loop DIVERGES. It must NOT

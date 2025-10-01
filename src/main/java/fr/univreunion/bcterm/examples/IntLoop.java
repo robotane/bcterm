@@ -75,4 +75,32 @@ public class IntLoop {
             sum = sum + i;
         }
     }
+
+    /**
+     * Geometric down-counter using an arithmetic right shift: {@code i >>= 1}.
+     * {@code ishr} by the constant {@code 1} is floor-division by {@code 2}, so
+     * {@code denotDiv} (via {@code 2^k}) gives {@code 2*i' <= i <= 2*i' + 1}; with
+     * the {@code i > 0} guard this is a well-founded decrease. Exercises {@link
+     * fr.univreunion.bcterm.bytecode.ShrInstruction}.
+     */
+    public static void main_count_shift(String[] args) {
+        int sum = 0;
+        for (int i = 100; i > 0; i = i >> 1) {
+            sum = sum + i;
+        }
+    }
+
+    /**
+     * Stack-balance guard for the opaque binary ops {@code rem}/{@code and}/
+     * {@code or}/{@code xor}/{@code ushr}. Each pops two ints and pushes one; an
+     * unmodelled one would leave a stray operand on the abstract stack and could
+     * derail the type-analysis fixpoint (the same class of bug an unhandled branch
+     * once caused). This just needs to import and export without hanging.
+     */
+    public static void main_bitops(String[] args) {
+        int a = 17, b = 5;
+        int x = (a % 3) | (b & 6);
+        int y = x ^ (b >>> 1);
+        int sum = x + y;
+    }
 }

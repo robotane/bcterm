@@ -21,6 +21,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -615,7 +618,7 @@ public final class ClpPlRelationBuilder {
             stack.addLast(v);
 
         } else if (instr instanceof SubInstruction
-                || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+                || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
             // sub/mul/div: pop two ints, push the result. The result may be
             // negative or non-linear (path-length of an int is its value), so —
             // unlike add — this legacy symbolic builder does NOT assert v >= 0.
@@ -791,7 +794,7 @@ public final class ClpPlRelationBuilder {
             } else if (instr instanceof PutFieldInstruction) {
                 mStack = Math.max(0, mStack - 2);
             } else if (instr instanceof AddInstruction || instr instanceof SubInstruction
-                    || instr instanceof MulInstruction || instr instanceof DivInstruction) {
+                    || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IncInstruction) {
                 int idx = ((IncInstruction) instr).getIndex();

@@ -28,6 +28,9 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.ShlInstruction;
+import fr.univreunion.bcterm.bytecode.ShrInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -685,6 +688,13 @@ public final class PolyClpRelationBuilder {
      * top operand is the divisor (Java pushes {@code i} then {@code c} for
      * {@code i / c}), so this is exactly the constant we need.
      */
+    /** {@code 2^k} for a constant shift amount {@code k} in {@code [0,30]}, else
+     *  {@code null} (non-constant or out-of-range shift → non-linear, left free). */
+    private static Integer pow2(Integer k) {
+        if (k == null || k.intValue() < 0 || k.intValue() > 30) return null;
+        return Integer.valueOf(1 << k.intValue());
+    }
+
     private static Integer topConstOperand(BasicBlock block, int idx,
             Map<Integer, Integer> constLocals) {
         if (idx == 0) return null;
@@ -896,6 +906,20 @@ public final class PolyClpRelationBuilder {
             // constant c (then c*so <= si_{m-2} <= c*so + c-1); otherwise free.
             return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals));
         }
+        if (instr instanceof ShlInstruction) {
+            // i << k = i * 2^k: multiplication by a power of two (constant shift).
+            return PathLengthDenotation.denotMul(n, m, pow2(topConstOperand(block, idx, constLocals)));
+        }
+        if (instr instanceof ShrInstruction) {
+            // i >> k = floor(i / 2^k) (arithmetic shift, all signs): division by a
+            // power of two — exposes the geometric decrease of while (i>0) i>>=1.
+            return PathLengthDenotation.denotDiv(n, m, pow2(topConstOperand(block, idx, constLocals)));
+        }
+        if (instr instanceof OpaqueIntOpInstruction) {
+            // rem / ushr / and / or / xor: result left free (denotMul with no
+            // constant operand is the free pop-two/push-one relation).
+            return PathLengthDenotation.denotMul(n, m, null);
+        }
         if (instr instanceof IncInstruction) {
             IncInstruction inc = (IncInstruction) instr;
             return PathLengthDenotation.denotInc(n, m, inc.getIndex(), inc.getIncrement(), null);
@@ -1099,7 +1123,8 @@ public final class PolyClpRelationBuilder {
                     || in instanceof NewInstruction || in instanceof DupInstruction) m++;
             else if (in instanceof StoreInstruction || in instanceof AddInstruction
                     || in instanceof SubInstruction || in instanceof MulInstruction
-                    || in instanceof DivInstruction
+                    || in instanceof DivInstruction || in instanceof ShlInstruction
+                    || in instanceof ShrInstruction || in instanceof OpaqueIntOpInstruction
                     || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
             else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
