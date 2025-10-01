@@ -24,6 +24,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -477,6 +478,9 @@ public final class ReturnSummaries {
                 String v = pop();
                 if (idx >= 0 && idx < locals.length) locals[idx] = v;
             } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
+                push(fresh());
+            } else if (instr instanceof CatchInstruction) {
+                stack.clear();          // handler entry: stack = [exception]
                 push(fresh());
             } else if (instr instanceof DupInstruction) {
                 String t = peek();

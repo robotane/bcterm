@@ -19,6 +19,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -256,6 +257,13 @@ public final class BytecodeCyclicityAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
+        } else if (instr instanceof CatchInstruction) {
+            // Handler entry: discard the stack, push a fresh exception ref. The
+            // exception is left POSSIBLY-CYCLIC (not added to NC): in Java every
+            // exception is cyclical via its `cause` field (TOPLAS 2010 §1).
+            frame.stack.clear();
+            frame.stack.addLast(frame.fresh());
+
         } else if (instr instanceof PopInstruction) {
             int cnt = ((PopInstruction) instr).getCount();
             for (int c = 0; c < cnt && !frame.stack.isEmpty(); c++) frame.stack.pollLast();
@@ -390,6 +398,8 @@ public final class BytecodeCyclicityAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof CatchInstruction) {
+                mStack = 1;
             } else if (instr instanceof PopInstruction) {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {

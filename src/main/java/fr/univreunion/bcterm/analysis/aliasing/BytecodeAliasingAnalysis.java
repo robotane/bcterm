@@ -17,6 +17,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -199,6 +200,13 @@ public final class BytecodeAliasingAnalysis {
             aliases = aliases.extend();
             mStack++;
 
+        } else if (instr instanceof CatchInstruction) {
+            // Handler entry: drop all stack slots, push one exception slot with no
+            // definite aliases (Nikolić & Spoto ICTAC 2012 Fig 4 rule #7, CatchArc).
+            aliases = aliases.retractTo(nLocals);
+            aliases = aliases.extend(new LinkedHashSet<AliasExpression>());
+            mStack = 1;
+            aliases = normalize(aliases, nLocals);
         } else if (instr instanceof DupInstruction) {
             if (mStack > 0) {
                 String topName = "s" + (mStack - 1);
@@ -474,6 +482,8 @@ public final class BytecodeAliasingAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof CatchInstruction) {
+                mStack = 1;
             } else if (instr instanceof PopInstruction) {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof PutFieldInstruction) {

@@ -17,6 +17,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -163,6 +164,11 @@ public final class CyclicityEffects {
                 locals.set(idx, v);
             } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
                 stack.addLast(new LinkedHashSet<Integer>());
+            } else if (instr instanceof CatchInstruction) {
+                // Handler entry: discard the stack, push the exception slot (reaches
+                // no caller parameter on its own — fresh capture).
+                stack.clear();
+                stack.addLast(new LinkedHashSet<Integer>());
             } else if (instr instanceof DupInstruction) {
                 Set<Integer> top = stack.isEmpty() ? new LinkedHashSet<Integer>() : stack.peekLast();
                 stack.addLast(new LinkedHashSet<Integer>(top));
@@ -280,7 +286,8 @@ public final class CyclicityEffects {
 
     private static int[] simulate(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
         for (BytecodeInstruction in : instrs) {
-            if (in instanceof LoadInstruction || in instanceof NewInstruction
+            if (in instanceof CatchInstruction) mStack = 1;
+            else if (in instanceof LoadInstruction || in instanceof NewInstruction
                     || in instanceof ConstInstruction || in instanceof DupInstruction) mStack++;
             else if (in instanceof PopInstruction)
                 mStack = Math.max(0, mStack - ((PopInstruction) in).getCount());

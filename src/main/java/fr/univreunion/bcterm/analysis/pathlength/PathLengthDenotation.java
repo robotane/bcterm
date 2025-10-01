@@ -97,6 +97,30 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code catch}: exception-handler entry. Spoto-Mesnard-Payet TOPLAS 2010 §5:
+     * switch to the exceptional state, whose stack holds a <em>single</em> element
+     * (the caught exception), the locals preserved from the throw point.
+     * Input (n, m) → Output (n, 1): the whole incoming operand stack is discarded
+     * and replaced by one fresh reference {@code so_0 ≥ 0} (the exception); all
+     * locals are unchanged ({@code lo_j = li_j}).
+     */
+    public static PLPolyhedron denotCatch(int n, int m, AliasingState aliases) {
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, 1);
+            // Output stack slot 0 is the fresh exception — not tied to any input slot.
+            Set<Integer> S = Collections.singleton(0);
+            PLPolyhedron unch = Unchanged.of(n, m, 1, Collections.<Integer>emptySet(), S, aliases);
+            // so_0 >= 0 (the exception is a reference; path-length ≥ 0)
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.so(0), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(0));
+            Lincons1 geq = new Lincons1(Lincons1.SUPEQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, 1, new Lincons1[]{geq});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * {@code new κ}: allocate fresh object. Def 37: {@code so_m = 1}.
      * Input (n, m) → Output (n, m+1).
      *

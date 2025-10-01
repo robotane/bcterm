@@ -28,6 +28,7 @@ import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
@@ -35,6 +36,7 @@ import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
@@ -156,17 +158,26 @@ public final class ClassFileImporter {
 
     private static CFG buildCFG(MethodNode mn) {
 
-        // Phase 1 — identify jump-target labels
+        // Phase 1 — identify jump-target labels (and exception-handler labels, which
+        // are block leaders too even though no jump instruction targets them)
         IdentityHashMap<LabelNode, Boolean> jumpTargets = new IdentityHashMap<>();
         for (AbstractInsnNode insn : mn.instructions) {
             if (insn instanceof JumpInsnNode) {
                 jumpTargets.put(((JumpInsnNode) insn).label, Boolean.TRUE);
             }
         }
+        if (mn.tryCatchBlocks != null) {
+            for (TryCatchBlockNode tcb : mn.tryCatchBlocks) {
+                jumpTargets.put(tcb.handler, Boolean.TRUE);
+            }
+        }
 
         // Phase 2 — partition instruction stream into raw blocks
         List<List<AbstractInsnNode>> rawBlocks = new ArrayList<>();
         IdentityHashMap<LabelNode, Integer> labelToIdx = new IdentityHashMap<>();
+        // Maps each ASM instruction to the raw-block index it lands in — used to
+        // wire exceptional edges from a throwing instruction to its handler block.
+        IdentityHashMap<AbstractInsnNode, Integer> insnToRawBlock = new IdentityHashMap<>();
         List<AbstractInsnNode> current = new ArrayList<>();
         rawBlocks.add(current);
 
@@ -194,6 +205,7 @@ public final class ClassFileImporter {
             }
 
             current.add(insn);
+            insnToRawBlock.put(insn, rawBlocks.size() - 1);
 
             if (insn instanceof JumpInsnNode || isReturnOrThrow(insn)) {
                 current = new ArrayList<>();
@@ -312,6 +324,30 @@ public final class ClassFileImporter {
             }
         }
 
+        // Phase 3b — exceptional edges (TOPLAS 2010 §5). For every try/catch region,
+        // each instruction inside it that can throw gets an edge to the handler block
+        // (the article's `catch` entry). The handler's stack is reset to the single
+        // exception slot by the prepended CatchInstruction (Phase 4). This makes a
+        // catch-retry loop visible to termination analysis instead of dropping the
+        // handler as dead code. A later null-pointer analysis prunes the edges of
+        // instructions proven not to throw (the article's precision step).
+        Set<Integer> handlerRawIdx = new java.util.HashSet<>();
+        if (mn.tryCatchBlocks != null) {
+            for (TryCatchBlockNode tcb : mn.tryCatchBlocks) {
+                Integer hIdx = labelToIdx.get(tcb.handler);
+                if (hIdx == null) continue;
+                handlerRawIdx.add(hIdx);
+                for (AbstractInsnNode insn = tcb.start;
+                        insn != null && insn != tcb.end; insn = insn.getNext()) {
+                    if (!canThrow(insn)) continue;
+                    Integer src = insnToRawBlock.get(insn);
+                    if (src != null && src.intValue() != hIdx.intValue()) {
+                        addEdge(cfgEdges, src, hIdx);
+                    }
+                }
+            }
+        }
+
         // Phase 4 — translate raw ASM instructions to BCTerm BasicBlocks
         CFG cfg = new CFG();
         Map<Integer, BasicBlock> idxToBlock = new LinkedHashMap<>();
@@ -319,6 +355,12 @@ public final class ClassFileImporter {
         for (int i = 0; i < rawBlocks.size(); i++) {
             List<AbstractInsnNode> raw = rawBlocks.get(i);
             List<BytecodeInstruction> bcInstrs = new ArrayList<>();
+
+            // A handler block begins with `catch`: it resets the operand stack to
+            // the single exception slot (TOPLAS 2010 §5), keeping the locals.
+            if (handlerRawIdx.contains(i)) {
+                bcInstrs.add(new CatchInstruction());
+            }
 
             if (!ambiguous[i] && prefix[i] != null) {
                 bcInstrs.add(prefix[i]);
@@ -592,6 +634,29 @@ public final class ClassFileImporter {
         return op == Opcodes.RETURN  || op == Opcodes.ARETURN || op == Opcodes.IRETURN
             || op == Opcodes.LRETURN || op == Opcodes.FRETURN || op == Opcodes.DRETURN
             || op == Opcodes.ATHROW;
+    }
+
+    /**
+     * Whether an instruction may raise an exception caught by a handler — i.e. an
+     * instruction the article puts a {@code catch} after (TOPLAS 2010 §5). For the
+     * supported subset: field accesses and calls (NullPointerException), and an
+     * explicit {@code athrow}. A later null-pointer analysis refines this per call
+     * site (a provably-non-null receiver cannot throw NPE, so its catch edge is
+     * pruned).
+     */
+    private static boolean canThrow(AbstractInsnNode insn) {
+        switch (insn.getOpcode()) {
+            case Opcodes.GETFIELD:
+            case Opcodes.PUTFIELD:
+            case Opcodes.INVOKEVIRTUAL:
+            case Opcodes.INVOKESPECIAL:
+            case Opcodes.INVOKESTATIC:
+            case Opcodes.INVOKEINTERFACE:
+            case Opcodes.ATHROW:
+                return true;
+            default:
+                return false;
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -15,6 +15,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
@@ -228,6 +229,9 @@ public final class BytecodeTypeAnalysis {
             stack.addLast(Ty.REF);
         } else if (instr instanceof DupInstruction) {
             stack.addLast(stack.isEmpty() ? Ty.UNKNOWN : stack.peekLast());
+        } else if (instr instanceof CatchInstruction) {
+            stack.clear();           // handler entry: stack = [exception ref]
+            stack.addLast(Ty.REF);
         } else if (instr instanceof PopInstruction) {
             int cnt = ((PopInstruction) instr).getCount();
             for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();

@@ -110,15 +110,19 @@ public final class AliasingState {
      * <p>Both states must have the same number of components.
      */
     public AliasingState lub(AliasingState other) {
-        if (components.size() != other.components.size()) {
-            throw new IllegalArgumentException(
-                "Cannot join AliasingStates of different sizes: "
-                + components.size() + " vs " + other.components.size());
-        }
-        List<Set<AliasExpression>> result = new ArrayList<Set<AliasExpression>>(components.size());
-        for (int r = 0; r < components.size(); r++) {
-            Set<AliasExpression> inter = new LinkedHashSet<AliasExpression>(components.get(r));
-            inter.retainAll(other.components.get(r));
+        // Tolerate differing component counts (a local defined on only one path —
+        // e.g. an exception variable bound only in a handler). The missing slots are
+        // treated as ∅ (no definite alias), which is the correct MUST-join result:
+        // a slot undefined on some path cannot be definitely aliased.
+        int size = Math.max(components.size(), other.components.size());
+        List<Set<AliasExpression>> result = new ArrayList<Set<AliasExpression>>(size);
+        for (int r = 0; r < size; r++) {
+            Set<AliasExpression> a = r < components.size()
+                    ? components.get(r) : java.util.Collections.<AliasExpression>emptySet();
+            Set<AliasExpression> b = r < other.components.size()
+                    ? other.components.get(r) : java.util.Collections.<AliasExpression>emptySet();
+            Set<AliasExpression> inter = new LinkedHashSet<AliasExpression>(a);
+            inter.retainAll(b);
             result.add(inter);
         }
         return new AliasingState(result);
@@ -130,8 +134,13 @@ public final class AliasingState {
      * Used by the fixpoint check in chaotic iteration.
      */
     public boolean leq(AliasingState other) {
-        for (int r = 0; r < components.size(); r++) {
-            if (!components.get(r).containsAll(other.components.get(r))) return false;
+        int size = Math.max(components.size(), other.components.size());
+        for (int r = 0; r < size; r++) {
+            Set<AliasExpression> a = r < components.size()
+                    ? components.get(r) : java.util.Collections.<AliasExpression>emptySet();
+            Set<AliasExpression> b = r < other.components.size()
+                    ? other.components.get(r) : java.util.Collections.<AliasExpression>emptySet();
+            if (!a.containsAll(b)) return false;
         }
         return true;
     }
