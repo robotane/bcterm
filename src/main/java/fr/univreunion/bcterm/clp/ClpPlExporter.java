@@ -122,7 +122,7 @@ public final class ClpPlExporter {
         return sb.toString();
     }
 
-    private static Map<Method, Integer> computeInitLocals(Program program) {
+    static Map<Method, Integer> computeInitLocals(Program program) {
         Map<Method, Integer> result = new LinkedHashMap<Method, Integer>();
         for (Method method : program.getMethods().values()) {
             result.put(method, Integer.valueOf(computeInitLocals(method)));
@@ -130,7 +130,7 @@ public final class ClpPlExporter {
         return result;
     }
 
-    private static Map<String, Integer> initLocalsByName(Map<Method, Integer> byMethod) {
+    static Map<String, Integer> initLocalsByName(Map<Method, Integer> byMethod) {
         Map<String, Integer> byName = new LinkedHashMap<String, Integer>();
         for (Map.Entry<Method, Integer> e : byMethod.entrySet()) {
             byName.put(e.getKey().getName(), e.getValue());
@@ -275,7 +275,7 @@ public final class ClpPlExporter {
      * default context (no disjoint pair) yields the sound worst case — all pairs
      * may share.
      */
-    private static Set<Long> maySharePairs(int initLocals, ClpPlContext context) {
+    static Set<Long> maySharePairs(int initLocals, ClpPlContext context) {
         Set<Long> may = new LinkedHashSet<Long>();
         for (int i = 0; i < initLocals; i++) {
             for (int j = i + 1; j < initLocals; j++) {

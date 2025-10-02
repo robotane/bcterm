@@ -24,6 +24,12 @@ import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.Ty;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.TypeFrame;
+import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.its.ItsConstraints;
+import fr.univreunion.bcterm.its.ItsLinearConstraint;
+import fr.univreunion.bcterm.its.ItsLinearExpression;
+import fr.univreunion.bcterm.its.ItsLocation;
+import fr.univreunion.bcterm.its.ItsTransition;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
@@ -135,6 +141,93 @@ public final class PolyClpRelationBuilder {
                     returnSummaries, ctx);
         }
         return result;
+    }
+
+    /**
+     * Builds an {@link IntegerTransitionSystem} from the same path-length block
+     * relations as {@link #build}, but <em>without inlining</em>: one location per
+     * CFG block and one transition per CFG edge. iRankFinder (and KoAT) rank
+     * multi-location cycles natively, so keeping blocks separate is both simpler
+     * and more faithful than the cTI export's inlining.
+     *
+     * <p>Uniform state vector {@code LI0..LI(n-1), SI0..SI(maxStack-1)} (locals +
+     * the deepest block-entry stack); a transition carries the block relation's
+     * constraints over {@code LI/SI} (source) and {@code LO/SO} (next state, the
+     * {@link ItsTransition#updates() updates}). A call-containing block is modelled
+     * by a sound over-approximation — its frame is havoced (no constraint) — so a
+     * non-cyclic prelude call (e.g. {@code new}/{@code <init>}) does not block, while
+     * a call on a loop simply leaves that loop unranked (UNKNOWN, never a false
+     * TERMINATES). Faithful interprocedural calls via summaries are future work.
+     */
+    public static IntegerTransitionSystem buildIts(Method method, int initLocals,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            ClpPlContext context) {
+
+        String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
+        CFG cfg = method.getCfg();
+        List<BasicBlock> blocks = cfg.getBlocks();
+        String methodFn = methodFunctor(mName, context);
+        if (blocks.isEmpty()) return new IntegerTransitionSystem(methodFn, methodFn);
+
+        int n = maxLocals(method, initLocals);
+        BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+        int maxStack = 0;
+        for (Integer s : stackAt.values()) if (s != null) maxStack = Math.max(maxStack, s.intValue());
+        Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
+
+        List<String> stateVars = headArgs(n, maxStack);            // LI.., SI..
+        List<ItsLinearExpression> updates = exprs(outArgs(n, maxStack)); // LO.., SO..
+
+        String entryFn = ClpPlRelationBuilder.blockFunctor(mName, entry, context);
+        IntegerTransitionSystem its = new IntegerTransitionSystem(methodFn, entryFn);
+
+        Map<BasicBlock, ItsLocation> loc = new LinkedHashMap<BasicBlock, ItsLocation>();
+        for (BasicBlock b : blocks) {
+            if (stackAt.get(b) == null) continue;                  // unreachable
+            ItsLocation l = new ItsLocation(
+                    ClpPlRelationBuilder.blockFunctor(mName, b, context), stateVars);
+            loc.put(b, l);
+            its.addLocation(l);
+        }
+
+        for (BasicBlock b : blocks) {
+            ItsLocation src = loc.get(b);
+            if (src == null) continue;
+            Set<BasicBlock> succs = cfg.successorsOf(b);
+            if (succs.isEmpty()) continue;                          // terminal: trivially terminating
+
+            List<ItsLinearConstraint> guard;
+            if (containsCall(b)) {
+                guard = Collections.emptyList();                    // sound havoc across a call
+            } else {
+                PLPolyhedron c = compose(b, n, stackAt.get(b).intValue(), 0,
+                        b.getInstructions().size(),
+                        cyclicity, sharing, aliasing, typing, constLocals);
+                guard = ItsConstraints.extract(c, "LI", "SI", "LO", "SO");
+            }
+            for (BasicBlock s : succs) {
+                ItsLocation tgt = loc.get(s);
+                if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, updates));
+            }
+        }
+        return its;
+    }
+
+    private static List<ItsLinearExpression> exprs(List<String> vars) {
+        List<ItsLinearExpression> e = new ArrayList<ItsLinearExpression>();
+        for (String v : vars) e.add(ItsLinearExpression.variable(v));
+        return e;
+    }
+
+    private static boolean containsCall(BasicBlock b) {
+        for (BytecodeInstruction in : b.getInstructions()) {
+            if (in instanceof CallInstruction) return true;
+        }
+        return false;
     }
 
     /** {@code RET} is the path length of a non-void method's return value. */
