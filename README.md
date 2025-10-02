@@ -14,9 +14,11 @@ termination backends consume these:
 |-----------------|--------------|-------------------------------------------------------------|
 | **cTI**         | CLP(PL) `.pl`| Paper-faithful backend (Mesnard-Payet); affine ranking.     |
 | **iRankFinder** | KoAT `.koat` | Lifts cTI's ranking limits (lexicographic / multiphase / bounded up-counters / multi-location cycles). |
+| **KoAT2**       | KoAT `.koat` | Worst-case **complexity bounds** (`O(n)`, `O(n^2)`, …) — a capability cTI/iRankFinder do not provide. |
 
 The default `--portfolio` mode runs cTI first and falls back to iRankFinder for
-the methods cTI leaves UNKNOWN, so it never regresses below cTI.
+the methods cTI leaves UNKNOWN, so it never regresses below cTI. `--complexity`
+additionally runs KoAT2 on the same ITS to infer a runtime bound per method.
 
 ## Reference papers
 
@@ -39,6 +41,7 @@ PDFs are in `docs/references/`.
 | Apron (native)  | path-length polyhedra | JNI libs shipped in `lib/`; pass `-Djava.library.path=lib`.          |
 | SWI-Prolog (`swipl`) + cTI submodule | cTI backend | `git submodule update --init solvers/cti`.                |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
+| KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
 
 ```bash
 # clone with submodules (or initialise them afterwards)
@@ -60,6 +63,12 @@ docker build -t bcterm-irankfinder -f solvers/irankfinder.Dockerfile solvers/ira
 docker run --rm bcterm-irankfinder --help      # smoke test
 ```
 
+Fetch the KoAT2 binary once (needed only for `--complexity`):
+
+```bash
+solvers/koat/fetch.sh                            # downloads the static binary
+```
+
 ## Running an analysis
 
 ```
@@ -69,7 +78,8 @@ bcterm <Example.class> [method] [--cti | --irankfinder | --portfolio] [--koat]
 - omit `method` to analyse every method;
 - `--portfolio` (default) = cTI, then iRankFinder for what cTI leaves UNKNOWN;
 - `--cti` = cTI only; `--irankfinder` = iRankFinder only;
-- `--koat` = also dump each method's KoAT-format ITS next to the `.class`.
+- `--koat` = also dump each method's KoAT-format ITS next to the `.class`;
+- `--complexity` = also run KoAT2 for a worst-case runtime bound per method.
 
 Apron is a JNI library, so **every** run needs the native lib path:
 
@@ -112,6 +122,26 @@ bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc --cti
 bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
 #   [BCTerm] main_exc(String[]):void : TERMINATES  (via iRankFinder)
 ```
+
+### Complexity bounds (KoAT2)
+
+`--complexity` runs KoAT2 on the same ITS to infer a worst-case runtime bound —
+something cTI and iRankFinder do not do (they decide termination only):
+
+```bash
+# Doubly-nested counted loop → quadratic
+bcterm target/classes/fr/univreunion/bcterm/examples/NumericLoops.class nested --complexity
+#   [KoAT] nested(int,int):void : 2*Arg_0*Arg_1+2*Arg_1+5*Arg_0+3 {O(n^2)}
+
+# Constant-bounded loops → O(1) with the exact step count; a diverging loop → Infinity
+bcterm target/classes/fr/univreunion/bcterm/examples/IntLoop.class --complexity
+#   [KoAT] main_count_down(String[]):void : 23 {O(1)}
+#   [KoAT] main_count_sub_neg(String[]):void : Infinity
+```
+
+`Arg_i` are the method's path-length inputs. Note the call-havoc ITS model is
+sound for termination but loses precision for complexity (a method whose loop
+runs after a call can read `Infinity`).
 
 ### Inspecting the generated artifacts
 
@@ -164,12 +194,13 @@ src/main/java/fr/univreunion/bcterm/
                              ItsLinearConstraint / ItsLinearExpression
                              ItsConstraints (Apron → ITS) / KoatPrinter (ITS → KoAT)
   solver/                  BinTermProver (cTI), IRankFinderProver (Docker),
-                           TerminationReporter
+                           KoatProver (complexity), TerminationReporter
   examples/                paper-aligned example sources
 
 solvers/cti/               cTI submodule (FredMesnard/cTI)
 solvers/irankfinder/       iRankFinder submodule (costa-group/iRankFinder)
 solvers/irankfinder.Dockerfile   slim CLI-only iRankFinder image
+solvers/koat/              KoAT2 static binary (fetch.sh) — complexity bounds
 lib/                       Apron JNI native libraries
 docs/references/           PDFs of the reference papers
 ```
@@ -181,6 +212,7 @@ docs/references/           PDFs of the reference papers
 - Nikolić, Spoto. *Definite Expression Aliasing Analysis for Java Bytecode.* ICTAC 2012.
 - Spoto, Mesnard, Payet. *A Termination Analyser for Java Bytecode Based on Path-Length.* TOPLAS 2010.
 - Doménech, Genaim. *iRankFinder.* http://irankfinder.loopkiller.com
+- Brockschmidt, Emmes, Falke, Fuhs, Giesl. *Analyzing Runtime and Size Complexity of Integer Programs (KoAT).* TOPLAS 2016.
 - Bagnara, Hill, Ricci, Zaffanella. *Precise Widening Operators for Convex Polyhedra.* SCP 2005.
 
 ## Contributors

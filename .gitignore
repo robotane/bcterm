@@ -1,4 +1,6 @@
 target/
+# KoAT2 static binary (45 MB) — fetched by solvers/koat/fetch.sh, not committed.
+solvers/koat/koat2
 !.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/

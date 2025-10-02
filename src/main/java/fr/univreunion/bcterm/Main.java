@@ -14,7 +14,9 @@ import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
+import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
@@ -50,19 +52,21 @@ public final class Main {
         String classArg = null, methodFilter = null;
         Backend backend = Backend.PORTFOLIO;
         boolean dumpKoat = false;
+        boolean complexity = false;
 
         for (String a : args) {
             if (a.equals("--cti")) backend = Backend.CTI;
             else if (a.equals("--irankfinder") || a.equals("--irf")) backend = Backend.IRANKFINDER;
             else if (a.equals("--portfolio")) backend = Backend.PORTFOLIO;
             else if (a.equals("--koat")) dumpKoat = true;
+            else if (a.equals("--complexity")) complexity = true;
             else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
             else if (classArg == null) classArg = a;
             else if (methodFilter == null) methodFilter = a;
         }
         if (classArg == null) {
             System.err.println("Usage: bcterm <Example.class> [method] "
-                    + "[--cti|--irankfinder|--portfolio] [--koat]");
+                    + "[--cti|--irankfinder|--portfolio] [--koat] [--complexity]");
             System.exit(64);
         }
         File classFile = new File(classArg);
@@ -78,9 +82,9 @@ public final class Main {
         try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
         System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
 
-        // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump) ---
+        // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
-        if (backend != Backend.CTI || dumpKoat) {
+        if (backend != Backend.CTI || dumpKoat || complexity) {
             its = ItsExporter.export(program);
         }
         if (dumpKoat && its != null) {
@@ -134,8 +138,23 @@ public final class Main {
             System.exit(1);
         }
 
+        // --- Complexity bounds (KoAT) on the same ITS ---
+        if (complexity) {
+            System.out.println();
+            if (!KoatProver.isAvailable()) {
+                System.err.println("[BCTerm] koat2 not found — fetch it with: solvers/koat/fetch.sh");
+            } else {
+                KoatProver koat = new KoatProver();
+                for (Method m : program.getMethods().values()) {
+                    if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
+                    ComplexityResult c = complexityOf(koat, its, m.getName());
+                    System.out.printf("[KoAT] %s%s : %s%n", m.getName(), m.getSignature(), c);
+                }
+            }
+        }
+
         // --- Article-style report (cTI-based), per main-style entry method ---
-        if (backend != Backend.IRANKFINDER) {
+        if (backend != Backend.IRANKFINDER && !complexity) {
             for (Method m : program.getMethods().values()) {
                 if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
                 if (methodFilter == null && !isEntryMethod(m)) continue;
@@ -143,6 +162,24 @@ public final class Main {
                 System.out.println("=== Termination report from entry " + m.getName() + " ===");
                 System.out.print(TerminationReporter.report(program, plFile, cti, m.getName()));
             }
+        }
+    }
+
+    /** Prints the method's reachable KoAT ITS, runs KoAT2 for a complexity bound. */
+    private static ComplexityResult complexityOf(KoatProver koat,
+            ItsExporter.Result its, String method) {
+        if (its == null) return ComplexityResult.UNAVAILABLE;
+        String entry = its.entryByMethod.get(method);
+        if (entry == null) return ComplexityResult.UNAVAILABLE;
+        try {
+            File f = File.createTempFile("bcterm-" + method + "-", ".koat");
+            Files.write(f.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+            ComplexityResult c = koat.analyse(f);
+            f.delete();
+            return c;
+        } catch (IOException e) {
+            return ComplexityResult.UNAVAILABLE;
         }
     }
 

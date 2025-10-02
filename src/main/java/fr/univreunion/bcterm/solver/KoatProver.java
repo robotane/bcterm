@@ -1,0 +1,90 @@
+package fr.univreunion.bcterm.solver;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Complexity-bounds backend backed by KoAT2 (Aprove group, RWTH Aachen). KoAT2
+ * computes a worst-case runtime (and size) complexity bound for an integer
+ * transition system — the capability cTI and iRankFinder do not provide.
+ *
+ * <p>It consumes the same KoAT-format ITS that {@link IRankFinderProver} does
+ * (produced by {@link fr.univreunion.bcterm.its.KoatPrinter}), so one ITS export
+ * drives termination (cTI / iRankFinder) and complexity (KoAT) alike.
+ *
+ * <p>Runtime is the statically-linked {@code koat2} binary at
+ * {@code solvers/koat/koat2} (fetched by {@code solvers/koat/fetch.sh}), or the
+ * path in the {@code KOAT2} environment variable. KoAT prints a line like
+ * {@code 2*Arg_0+1 {O(n)}}; we parse the bound and its big-O class.
+ */
+public final class KoatProver {
+
+    private static final int TIMEOUT_SECONDS = 120;
+    // e.g. "2*Arg_0*Arg_1+5*Arg_0+3 {O(n^2)}"  or  "inf {Infinity}"
+    private static final Pattern BOUND = Pattern.compile("^(.*?)\\s*\\{(.+?)\\}\\s*$");
+
+    public String name() { return "KoAT2"; }
+
+    /** Path to the koat2 binary, or {@code null} if not installed. */
+    public static File findKoat() {
+        String env = System.getenv("KOAT2");
+        if (env != null) {
+            File f = new File(env);
+            if (f.canExecute()) return f.getAbsoluteFile();
+        }
+        File f = new File("solvers/koat/koat2");
+        return f.canExecute() ? f.getAbsoluteFile() : null;
+    }
+
+    public static boolean isAvailable() { return findKoat() != null; }
+
+    /**
+     * Computes the worst-case runtime complexity of the KoAT-format ITS in
+     * {@code koatFile}.
+     *
+     * @return a finite bound, {@link ComplexityResult#INFINITE} when KoAT reports
+     *         {@code inf}, or {@link ComplexityResult#UNAVAILABLE} on failure.
+     */
+    public ComplexityResult analyse(File koatFile) {
+        File koat = findKoat();
+        if (koat == null) {
+            System.err.println("[KoAT] koat2 not found. Run: solvers/koat/fetch.sh "
+                    + "(or set KOAT2=/path/to/koat2)");
+            return ComplexityResult.UNAVAILABLE;
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder(koat.getAbsolutePath(),
+                    "analyse", "-i", koatFile.getAbsolutePath());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                System.err.println("[KoAT] timeout after " + TIMEOUT_SECONDS + "s");
+                return ComplexityResult.UNAVAILABLE;
+            }
+            String out = new String(p.getInputStream().readAllBytes());
+            return parse(out);
+        } catch (IOException | InterruptedException e) {
+            System.err.println("[KoAT] error: " + e.getMessage());
+            return ComplexityResult.UNAVAILABLE;
+        }
+    }
+
+    /** Extracts the last {@code <bound> {O(...)}} line from KoAT's output. */
+    static ComplexityResult parse(String output) {
+        ComplexityResult last = ComplexityResult.UNAVAILABLE;
+        for (String line : output.split("\\R")) {
+            Matcher m = BOUND.matcher(line.trim());
+            if (!m.matches()) continue;
+            String bound = m.group(1).trim();
+            String bigO = m.group(2).trim();
+            last = ("inf".equalsIgnoreCase(bound) || "Infinity".equalsIgnoreCase(bigO))
+                    ? ComplexityResult.INFINITE
+                    : ComplexityResult.of(bound, bigO);
+        }
+        return last;
+    }
+}
