@@ -1,6 +1,10 @@
 package fr.univreunion.bcterm.its;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Prints an {@link IntegerTransitionSystem} in the KoAT / KITTeL integer
@@ -25,33 +29,61 @@ import java.util.List;
  * relates the two. The update variables are fresh (not declared in VAR), which
  * the parser treats as nondeterministic — exactly the relational step a
  * path-length relation needs (an output may be bounded, not determined).
+ *
+ * <p>{@link #print(IntegerTransitionSystem, String)} prints only the part of a
+ * (whole-program) system reachable from a chosen start functor, so analysing one
+ * method does not emit every other method's transitions.
  */
 public final class KoatPrinter {
 
     private KoatPrinter() {}
 
+    /** Prints the whole system, starting from {@link IntegerTransitionSystem#entryLocation()}. */
     public static String print(IntegerTransitionSystem its) {
+        return print(its, its.entryLocation());
+    }
+
+    /** Prints the sub-system reachable from {@code startFunctor}. */
+    public static String print(IntegerTransitionSystem its, String startFunctor) {
+        Set<String> reachable = reachableFrom(its, startFunctor);
+
         StringBuilder sb = new StringBuilder();
         sb.append("(GOAL COMPLEXITY)\n");
-        sb.append("(STARTTERM (FUNCTIONSYMBOLS ").append(its.entryLocation()).append("))\n");
-        sb.append("(VAR ").append(String.join(" ", stateVariables(its))).append(")\n");
+        sb.append("(STARTTERM (FUNCTIONSYMBOLS ").append(startFunctor).append("))\n");
+        sb.append("(VAR ").append(String.join(" ", stateVariables(its, startFunctor))).append(")\n");
         sb.append("(RULES\n");
         for (ItsTransition t : its.transitions()) {
-            sb.append("  ").append(rule(t)).append('\n');
+            if (reachable.contains(t.source().name())) sb.append("  ").append(rule(t)).append('\n');
         }
         sb.append(")\n");
         return sb.toString();
     }
 
-    /** The state variables = the entry location's formal args (all locations uniform). */
-    private static List<String> stateVariables(IntegerTransitionSystem its) {
-        ItsLocation entry = its.location(its.entryLocation());
-        if (entry == null || entry.variables().isEmpty()) {
-            for (ItsLocation l : its.locations()) {
-                if (!l.variables().isEmpty()) return l.variables();
+    /** Location names reachable from {@code start} by following transitions. */
+    private static Set<String> reachableFrom(IntegerTransitionSystem its, String start) {
+        Set<String> seen = new LinkedHashSet<String>();
+        Deque<String> q = new ArrayDeque<String>();
+        seen.add(start);
+        q.add(start);
+        while (!q.isEmpty()) {
+            String cur = q.poll();
+            for (ItsTransition t : its.transitions()) {
+                if (t.source().name().equals(cur) && seen.add(t.target().name())) {
+                    q.add(t.target().name());
+                }
             }
         }
-        return entry != null ? entry.variables() : java.util.Collections.<String>emptyList();
+        return seen;
+    }
+
+    /** The state variables = the start location's formal args (all locations uniform). */
+    private static List<String> stateVariables(IntegerTransitionSystem its, String start) {
+        ItsLocation s = its.location(start);
+        if (s != null && !s.variables().isEmpty()) return s.variables();
+        for (ItsLocation l : its.locations()) {
+            if (!l.variables().isEmpty()) return l.variables();
+        }
+        return java.util.Collections.<String>emptyList();
     }
 
     private static String rule(ItsTransition t) {

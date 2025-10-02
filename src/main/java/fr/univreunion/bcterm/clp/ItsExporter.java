@@ -1,7 +1,11 @@
 package fr.univreunion.bcterm.clp;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
@@ -9,52 +13,94 @@ import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 
 /**
- * Builds an {@link IntegerTransitionSystem} per method of a program, the
- * structured pivot the iRankFinder / KoAT backends consume (printed via
- * {@link fr.univreunion.bcterm.its.KoatPrinter}). The CLP(PL)/cTI export
- * ({@link ClpPlExporter}) is unchanged and remains the paper-faithful artifact;
- * this is the parallel, non-inlined path for the more powerful backends.
+ * Builds one whole-program, <em>context-sensitive</em> {@link IntegerTransitionSystem}
+ * — the structured pivot the iRankFinder / KoAT backends consume (printed via
+ * {@link fr.univreunion.bcterm.its.KoatPrinter}).
  *
- * <p>Methods are analysed in the DEFAULT context only (the per-call-site context
- * refinement of {@link ClpPlExporter} matters for the interprocedural CLP
- * delegation, which the ITS v1 over-approximates by havocing call blocks).
+ * <p>Each method is emitted once per analysis context it is reached in (the same
+ * contexts {@link ClpPlExporter} computes for the cTI export: acyclic-input /
+ * disjointness specialisations). A call transitions to its callee's entry location
+ * in the call-site context, so an acyclicity guarantee at the caller (e.g. passing
+ * a freshly-built list) reaches the callee, whose path-length decrease is then
+ * strict and rankable. An inter-procedurally divergent callee is a non-terminating
+ * ITS path (sound for termination). The CLP(PL)/cTI export is unchanged and remains
+ * the paper-faithful artifact.
  */
 public final class ItsExporter {
 
     private ItsExporter() {}
 
-    /** @return method functor (e.g. {@code "m_main_exc_var"}) → its transition system. */
-    public static Map<String, IntegerTransitionSystem> export(Program program) {
+    /** The whole-program ITS plus, per method, the DEFAULT-context entry functor to start from. */
+    public static final class Result {
+        public final IntegerTransitionSystem its;
+        public final Map<String, String> entryByMethod;
+
+        Result(IntegerTransitionSystem its, Map<String, String> entryByMethod) {
+            this.its = its;
+            this.entryByMethod = entryByMethod;
+        }
+    }
+
+    public static Result export(Program program) {
         Map<Method, Integer> initLocals = ClpPlExporter.computeInitLocals(program);
         CyclicityEffects.Summary cycEffects =
                 CyclicityEffects.compute(program, ClpPlExporter.initLocalsByName(initLocals));
+        Map<Method, Set<ClpPlContext>> contexts =
+                ClpPlExporter.computeContexts(program, initLocals, cycEffects);
+        ClpPlRelationBuilder.CallTargetResolver resolver =
+                ClpPlExporter.callResolver(program, initLocals);
 
-        Map<String, IntegerTransitionSystem> out =
-                new LinkedHashMap<String, IntegerTransitionSystem>();
-        for (Method method : program.getMethods().values()) {
-            Integer locals = initLocals.get(method);
-            if (locals == null) continue;
-            out.put(method.getName(), buildFor(method, locals.intValue(), cycEffects));
+        // Uniform global frame: KoAT requires one arity for every function symbol.
+        int frameLocals = 0, frameStack = 0;
+        for (Method m : program.getMethods().values()) {
+            Integer loc = initLocals.get(m);
+            if (loc == null) continue;
+            int[] fs = PolyClpRelationBuilder.frameSize(m, loc.intValue());
+            frameLocals = Math.max(frameLocals, fs[0]);
+            frameStack = Math.max(frameStack, fs[1]);
         }
-        return out;
+
+        IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
+        Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
+        for (Method method : program.getMethods().values()) {
+            Integer locArg = initLocals.get(method);
+            if (locArg == null) continue;
+            int locals = locArg.intValue();
+
+            List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
+            Collections.sort(ordered);
+            for (ClpPlContext ctx : ordered) {
+                BytecodeSharingAnalysis.Result sharing =
+                        BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, ctx));
+                BytecodeCyclicityAnalysis.Result cyclicity =
+                        BytecodeCyclicityAnalysis.analyze(method, locals, ctx.nonCyclicInputs(), sharing, cycEffects);
+                BytecodeAliasingAnalysis.Result aliasing =
+                        BytecodeAliasingAnalysis.analyze(method, locals);
+                BytecodeTypeAnalysis.Result typing =
+                        BytecodeTypeAnalysis.analyze(method, locals);
+
+                PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
+                        cyclicity, sharing, aliasing, typing, ctx, resolver);
+            }
+
+            BasicBlock entry = entryBlock(method);
+            if (entry != null) {
+                entryByMethod.put(method.getName(), ClpPlRelationBuilder.blockFunctor(
+                        ClpPlRelationBuilder.sanitizeMethodName(method.getName()),
+                        entry, ClpPlContext.DEFAULT));
+            }
+        }
+        return new Result(its, entryByMethod);
     }
 
-    /** Builds the transition system for a single method (DEFAULT context). */
-    public static IntegerTransitionSystem buildFor(Method method, int locals,
-            CyclicityEffects.Summary cycEffects) {
-        ClpPlContext ctx = ClpPlContext.DEFAULT;
-        BytecodeSharingAnalysis.Result sharing =
-                BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, ctx));
-        BytecodeCyclicityAnalysis.Result cyclicity =
-                BytecodeCyclicityAnalysis.analyze(method, locals, ctx.nonCyclicInputs(), sharing, cycEffects);
-        BytecodeAliasingAnalysis.Result aliasing =
-                BytecodeAliasingAnalysis.analyze(method, locals);
-        BytecodeTypeAnalysis.Result typing =
-                BytecodeTypeAnalysis.analyze(method, locals);
-        return PolyClpRelationBuilder.buildIts(method, locals, cyclicity, sharing, aliasing, typing, ctx);
+    private static BasicBlock entryBlock(Method method) {
+        if (method.getStartBlock() != null) return method.getStartBlock();
+        List<BasicBlock> blocks = method.getCfg().getBlocks();
+        return blocks.isEmpty() ? null : blocks.get(0);
     }
 }

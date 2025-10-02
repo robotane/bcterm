@@ -9,7 +9,6 @@ import java.util.Map;
 
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ItsExporter;
-import fr.univreunion.bcterm.its.IntegerTransitionSystem;
 import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
@@ -79,17 +78,18 @@ public final class Main {
         try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
         System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
 
-        // --- Integer Transition Systems (for iRankFinder / KoAT dump) ---
-        Map<String, IntegerTransitionSystem> itsByMethod = null;
+        // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump) ---
+        ItsExporter.Result its = null;
         if (backend != Backend.CTI || dumpKoat) {
-            itsByMethod = ItsExporter.export(program);
+            its = ItsExporter.export(program);
         }
-        if (dumpKoat && itsByMethod != null) {
+        if (dumpKoat && its != null) {
             File koatDir = siblingFile(classFile, ".koat.d");
             koatDir.mkdirs();
-            for (Map.Entry<String, IntegerTransitionSystem> e : itsByMethod.entrySet()) {
+            for (Map.Entry<String, String> e : its.entryByMethod.entrySet()) {
                 File f = new File(koatDir, e.getKey() + ".koat");
-                Files.write(f.toPath(), KoatPrinter.print(e.getValue()).getBytes(StandardCharsets.UTF_8));
+                Files.write(f.toPath(),
+                        KoatPrinter.print(its.its, e.getValue()).getBytes(StandardCharsets.UTF_8));
             }
             System.out.println("[BCTerm] KoAT ITS written to: " + koatDir.getAbsolutePath() + "/");
         }
@@ -115,11 +115,11 @@ public final class Main {
                 case CTI:
                     result = cti.prove(plFile, methodPredicate(m.getName())); via = "cTI"; break;
                 case IRANKFINDER:
-                    result = proveIrf(irf, itsByMethod, m.getName(), irfAvailable); via = "iRankFinder"; break;
+                    result = proveIrf(irf, its, m.getName(), irfAvailable); via = "iRankFinder"; break;
                 default: { // PORTFOLIO
                     result = cti.prove(plFile, methodPredicate(m.getName())); via = "cTI";
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
-                        TerminationResult r2 = proveIrf(irf, itsByMethod, m.getName(), true);
+                        TerminationResult r2 = proveIrf(irf, its, m.getName(), true);
                         if (r2 == TerminationResult.TERMINATES) { result = r2; via = "iRankFinder"; }
                     }
                 }
@@ -146,15 +146,16 @@ public final class Main {
         }
     }
 
-    /** Builds the method's KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */
+    /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */
     private static TerminationResult proveIrf(IRankFinderProver irf,
-            Map<String, IntegerTransitionSystem> itsByMethod, String method, boolean available) {
-        if (!available || itsByMethod == null) return TerminationResult.NOT_AVAILABLE;
-        IntegerTransitionSystem its = itsByMethod.get(method);
-        if (its == null) return TerminationResult.UNKNOWN;
+            ItsExporter.Result its, String method, boolean available) {
+        if (!available || its == null) return TerminationResult.NOT_AVAILABLE;
+        String entry = its.entryByMethod.get(method);
+        if (entry == null) return TerminationResult.UNKNOWN;
         try {
             File koat = File.createTempFile("bcterm-" + method + "-", ".koat");
-            Files.write(koat.toPath(), KoatPrinter.print(its).getBytes(StandardCharsets.UTF_8));
+            Files.write(koat.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             TerminationResult r = irf.prove(koat);
             koat.delete();
             return r;

@@ -138,7 +138,7 @@ public final class ClpPlExporter {
         return byName;
     }
 
-    private static Map<Method, Set<ClpPlContext>> computeContexts(
+    static Map<Method, Set<ClpPlContext>> computeContexts(
             Program program, Map<Method, Integer> initLocals,
             CyclicityEffects.Summary cycEffects) {
         Map<Method, Set<ClpPlContext>> contexts =
@@ -170,7 +170,7 @@ public final class ClpPlExporter {
         return contexts;
     }
 
-    private static ClpPlRelationBuilder.CallTargetResolver callResolver(
+    static ClpPlRelationBuilder.CallTargetResolver callResolver(
             final Program program, final Map<Method, Integer> initLocals) {
         return new ClpPlRelationBuilder.CallTargetResolver() {
             @Override

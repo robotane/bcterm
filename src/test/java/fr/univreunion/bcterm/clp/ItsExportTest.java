@@ -8,11 +8,9 @@ import static org.junit.Assume.assumeTrue;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Map;
 
 import org.junit.Test;
 
-import fr.univreunion.bcterm.its.IntegerTransitionSystem;
 import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
@@ -20,11 +18,14 @@ import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
- * End-to-end check of the ITS pivot + iRankFinder backend on Example 5
- * ({@code Exc}). The path-length analyses build a (non-inlined) integer
- * transition system per method, {@link KoatPrinter} renders it in KoAT format,
- * and iRankFinder synthesises ranking functions — proving cases cTI's affine
- * ranking cannot (the constant-bounded up-counter of {@code main_exc}).
+ * End-to-end check of the whole-program ITS pivot + iRankFinder backend on
+ * Example 5 ({@code Exc}). The path-length analyses build one (non-inlined,
+ * inter-procedurally connected) integer transition system, {@link KoatPrinter}
+ * renders the part reachable from a method in KoAT format, and iRankFinder
+ * synthesises ranking functions — proving cases cTI's affine ranking cannot (the
+ * constant-bounded up-counter of {@code main_exc}), and, crucially, <em>not</em>
+ * proving the genuinely non-terminating ones (a divergent callee is a
+ * non-terminating ITS path, not a havoced no-op).
  */
 public class ItsExportTest {
 
@@ -34,19 +35,24 @@ public class ItsExportTest {
         return ClassFileImporter.fromFile(f);
     }
 
-    private static File koatFile(IntegerTransitionSystem its) throws Exception {
+    private static File koatFile(ItsExporter.Result its, String method) throws Exception {
         File pl = File.createTempFile("bcterm-its-", ".koat");
-        Files.write(pl.toPath(), KoatPrinter.print(its).getBytes(StandardCharsets.UTF_8));
+        String entry = its.entryByMethod.get(method);
+        Files.write(pl.toPath(), KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
         return pl;
+    }
+
+    private static TerminationResult prove(String method) throws Exception {
+        return new IRankFinderProver().prove(koatFile(ItsExporter.export(load()), method));
     }
 
     /** The ITS builds and prints valid KoAT for a try/catch loop method. */
     @Test(timeout = 60000)
     public void exportsKoatForExcMethods() throws Exception {
-        Map<String, IntegerTransitionSystem> its = ItsExporter.export(load());
-        IntegerTransitionSystem m = its.get("main_exc_var");
-        assertNotNull("main_exc_var must export an ITS", m);
-        String koat = KoatPrinter.print(m);
+        ItsExporter.Result its = ItsExporter.export(load());
+        String entry = its.entryByMethod.get("main_exc_var");
+        assertNotNull("main_exc_var must have an entry location", entry);
+        String koat = KoatPrinter.print(its.its, entry);
         assertTrue(koat.contains("(GOAL COMPLEXITY)"));
         assertTrue(koat.contains("(VAR"));
         assertTrue(koat.contains("(RULES"));
@@ -60,21 +66,30 @@ public class ItsExportTest {
     @Test(timeout = 120000)
     public void downCounterTerminatesViaIRankFinder() throws Exception {
         assumeTrue("iRankFinder image required", IRankFinderProver.isAvailable());
-        IntegerTransitionSystem m = ItsExporter.export(load()).get("main_exc_var");
-        assertEquals(TerminationResult.TERMINATES, new IRankFinderProver().prove(koatFile(m)));
+        assertEquals(TerminationResult.TERMINATES, prove("main_exc_var"));
     }
 
     /**
      * The headline: {@code main_exc} is the constant-bounded up-counter
-     * ({@code i += 2; i < 20}) that cTI cannot rank (an increasing counter with a
-     * literal bound). iRankFinder synthesises {@code 19 - i} and proves it —
-     * a verdict the cTI backend reports UNKNOWN.
+     * ({@code i += 2; i < 20}) that cTI cannot rank. iRankFinder synthesises
+     * {@code 19 - i} and proves it — a verdict the cTI backend reports UNKNOWN.
      */
     @Test(timeout = 120000)
     public void boundedUpCounterTerminatesViaIRankFinder() throws Exception {
         assumeTrue("iRankFinder image required", IRankFinderProver.isAvailable());
-        IntegerTransitionSystem m = ItsExporter.export(load()).get("main_exc");
         assertEquals("iRankFinder lifts cTI's constant-bound ranking limit",
-                TerminationResult.TERMINATES, new IRankFinderProver().prove(koatFile(m)));
+                TerminationResult.TERMINATES, prove("main_exc"));
+    }
+
+    /**
+     * Soundness: {@code main_exc_param}'s receiver is a parameter (possibly null),
+     * so the catch edge re-enters the loop without decrementing — a genuine
+     * apparent non-termination that must NOT be proved terminating.
+     */
+    @Test(timeout = 120000)
+    public void possiblyNullReceiverIsNotProved() throws Exception {
+        assumeTrue("iRankFinder image required", IRankFinderProver.isAvailable());
+        assertTrue("possibly-null receiver must stay unproved (sound)",
+                prove("main_exc_param") != TerminationResult.TERMINATES);
     }
 }

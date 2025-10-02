@@ -143,47 +143,65 @@ public final class PolyClpRelationBuilder {
         return result;
     }
 
+    /** The state-frame size {@code [locals, maxStack]} of {@code method}. */
+    public static int[] frameSize(Method method, int initLocals) {
+        CFG cfg = method.getCfg();
+        List<BasicBlock> blocks = cfg.getBlocks();
+        int n = maxLocals(method, initLocals);
+        if (blocks.isEmpty()) return new int[]{n, 0};
+        BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+        int ms = 0;
+        for (Integer s : stackAt.values()) if (s != null) ms = Math.max(ms, s.intValue());
+        return new int[]{n, ms};
+    }
+
     /**
-     * Builds an {@link IntegerTransitionSystem} from the same path-length block
-     * relations as {@link #build}, but <em>without inlining</em>: one location per
-     * CFG block and one transition per CFG edge. iRankFinder (and KoAT) rank
-     * multi-location cycles natively, so keeping blocks separate is both simpler
-     * and more faithful than the cTI export's inlining.
+     * Adds {@code method}'s locations and transitions, analysed in one
+     * {@code context}, to a shared whole-program {@link IntegerTransitionSystem},
+     * <em>without inlining</em> (one location per CFG block; iRankFinder/KoAT rank
+     * multi-location cycles natively).
      *
-     * <p>Uniform state vector {@code LI0..LI(n-1), SI0..SI(maxStack-1)} (locals +
-     * the deepest block-entry stack); a transition carries the block relation's
-     * constraints over {@code LI/SI} (source) and {@code LO/SO} (next state, the
-     * {@link ItsTransition#updates() updates}). A call-containing block is modelled
-     * by a sound over-approximation — its frame is havoced (no constraint) — so a
-     * non-cyclic prelude call (e.g. {@code new}/{@code <init>}) does not block, while
-     * a call on a loop simply leaves that loop unranked (UNKNOWN, never a false
-     * TERMINATES). Faithful interprocedural calls via summaries are future work.
+     * <p><b>Context-sensitive interprocedural calls (sound for termination).</b> A
+     * call transitions to the callee's entry location <em>in the call-site's
+     * context</em> — {@code callResolver} computes that context from the actuals'
+     * cyclicity/sharing exactly as the cTI export does (clause #5), and the callee
+     * is also emitted in that context, so e.g. {@code walk}'s strict path-length
+     * decrease (only valid for an acyclic argument) becomes available to the caller
+     * that passes a freshly-built list. Because the callee's own transitions are
+     * already analysed in the right context, the actuals and the post-call frame
+     * can be havoced (a sound over-approximation) — only the control flow into the
+     * callee and the continuation is preserved. A divergent or infinitely-recursive
+     * callee is then a non-terminating ITS path (cTI's clause #6); a callee not in
+     * the program (a library method) is left to the open-world assumption that it
+     * returns.
+     *
+     * <p>Uniform state vector {@code LI0..LI(frameLocals-1), SI0..SI(frameStack-1)}
+     * — every location across the whole program shares it (the KoAT parser requires
+     * a single arity); a method using fewer slots leaves the surplus unconstrained.
      */
-    public static IntegerTransitionSystem buildIts(Method method, int initLocals,
+    public static void addMethodToIts(IntegerTransitionSystem its, Method method, int initLocals,
+            int frameLocals, int frameStack,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
-            ClpPlContext context) {
+            ClpPlContext context,
+            CallTargetResolver callResolver) {
 
         String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
-        String methodFn = methodFunctor(mName, context);
-        if (blocks.isEmpty()) return new IntegerTransitionSystem(methodFn, methodFn);
+        if (blocks.isEmpty()) return;
 
         int n = maxLocals(method, initLocals);
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
-        int maxStack = 0;
-        for (Integer s : stackAt.values()) if (s != null) maxStack = Math.max(maxStack, s.intValue());
         Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
 
-        List<String> stateVars = headArgs(n, maxStack);            // LI.., SI..
-        List<ItsLinearExpression> updates = exprs(outArgs(n, maxStack)); // LO.., SO..
-
-        String entryFn = ClpPlRelationBuilder.blockFunctor(mName, entry, context);
-        IntegerTransitionSystem its = new IntegerTransitionSystem(methodFn, entryFn);
+        List<String> stateVars = headArgs(frameLocals, frameStack);
+        List<ItsLinearExpression> havoc = exprs(outArgs(frameLocals, frameStack));
+        List<ItsLinearConstraint> noGuard = Collections.emptyList();
 
         Map<BasicBlock, ItsLocation> loc = new LinkedHashMap<BasicBlock, ItsLocation>();
         for (BasicBlock b : blocks) {
@@ -197,24 +215,66 @@ public final class PolyClpRelationBuilder {
         for (BasicBlock b : blocks) {
             ItsLocation src = loc.get(b);
             if (src == null) continue;
+            int mIn = stackAt.get(b).intValue();
+            List<BytecodeInstruction> instrs = b.getInstructions();
             Set<BasicBlock> succs = cfg.successorsOf(b);
-            if (succs.isEmpty()) continue;                          // terminal: trivially terminating
 
-            List<ItsLinearConstraint> guard;
             if (containsCall(b)) {
-                guard = Collections.emptyList();                    // sound havoc across a call
-            } else {
-                PLPolyhedron c = compose(b, n, stackAt.get(b).intValue(), 0,
-                        b.getInstructions().size(),
-                        cyclicity, sharing, aliasing, typing, constLocals);
-                guard = ItsConstraints.extract(c, "LI", "SI", "LO", "SO");
+                // Connect each call to its callee's entry IN THE CALL-SITE CONTEXT.
+                for (int ci = 0; ci < instrs.size(); ci++) {
+                    if (!(instrs.get(ci) instanceof CallInstruction)) continue;
+                    CallInstruction call = (CallInstruction) instrs.get(ci);
+                    String calleeEntry = resolveCalleeEntry(method, b, ci, call, n, mIn,
+                            cyclicity, sharing, aliasing, typing, constLocals, callResolver);
+                    if (calleeEntry != null) {
+                        its.addTransition(new ItsTransition(src,
+                                new ItsLocation(calleeEntry, stateVars), noGuard, havoc));
+                    }
+                }
+                // continuation: control returns to b's successors (frame havoced).
+                for (BasicBlock s : succs) {
+                    ItsLocation tgt = loc.get(s);
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, noGuard, havoc));
+                }
+                continue;
             }
+
+            if (succs.isEmpty()) continue;                          // terminal: trivially terminating
+            PLPolyhedron c = compose(b, n, mIn, 0, instrs.size(),
+                    cyclicity, sharing, aliasing, typing, constLocals);
+            List<ItsLinearConstraint> guard = ItsConstraints.extract(c, "LI", "SI", "LO", "SO");
             for (BasicBlock s : succs) {
                 ItsLocation tgt = loc.get(s);
-                if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, updates));
+                if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc));
             }
         }
-        return its;
+    }
+
+    /**
+     * Entry-block functor of the callee at instruction {@code ci}, in the context
+     * the call site induces (same actuals-cyclicity/sharing keying as clause #5).
+     * {@code null} if the callee is not a program method (open-world assumption).
+     */
+    private static String resolveCalleeEntry(Method method, BasicBlock b, int ci,
+            CallInstruction call, int n, int mIn,
+            BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals, CallTargetResolver callResolver) {
+        if (callResolver == null) return null;
+        PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
+        int mPre = cPre.getSo();
+        int p = call.getParameterCount();
+        int argBase = mPre - (p + 1);
+        if (argBase < 0) return null;                               // malformed frame
+        List<String> resolverArgs = new ArrayList<String>();
+        for (int k = 0; k <= p; k++) resolverArgs.add("S" + (argBase + k));
+        try {
+            CallTarget target = callResolver.resolve(method, call, resolverArgs,
+                    cyclicity.before(b, ci), sharing.before(b, ci));
+            return target != null ? target.firstBlockFunctor : null;
+        } catch (RuntimeException notResolvable) {
+            return null;
+        }
     }
 
     private static List<ItsLinearExpression> exprs(List<String> vars) {
