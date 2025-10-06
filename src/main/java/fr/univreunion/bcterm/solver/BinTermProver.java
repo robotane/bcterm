@@ -59,21 +59,26 @@ public class BinTermProver implements TerminationProver {
         String absPath = escape(plFile.getAbsolutePath());
         // Run from cTI src/ so use_module(main) resolves to src/main.pl.
         // Verdict: TERMINATES iff cTI's term-condition Cond for the predicate is
-        // not the integer 0. cTI's term condition is a boolean function of the
-        // argument sizes: Cond=1 means "always terminates", Cond=0 means "cannot
-        // be proved terminating" (potential divergence), and a non-zero symbolic
-        // Cond (e.g. a free size variable) means "terminates when that argument is
-        // finite" — which always holds for path-length data, since every
-        // reference has a finite path length. Hence Cond \== 0 is the faithful
-        // reading. (Genuine non-termination yields Cond=0 here once the CLP
-        // encoding is well-formed; see PolyClpRelationBuilder's loop handling.)
+        // not the integer 0 (Cond=0 = "cannot prove termination" / potential
+        // divergence; a non-zero Cond is the proven termination condition).
+        //
+        // IMPORTANT — match the EXACT arity of the source predicate. cTI also
+        // emits internal binary-unfolding predicates that REUSE the name with a
+        // doubled arity (e.g. m_walk/2) whose Cond can be 1 even when the real
+        // source predicate m_walk/1 has Cond=0. An arity-agnostic functor(H,N,_)
+        // match would pick the internal one and wrongly report TERMINATES for a
+        // method cTI cannot prove (e.g. walk on a possibly-cyclic list, which does
+        // not terminate). We therefore match functor(H, N, A) with A read from the
+        // emitted .pl clause head.
+        int arity = arityOf(plFile, mainPredicate);
+        String functorArity = arity >= 0 ? Integer.toString(arity) : "_";
         String goal = String.format(
             "use_module(main), " +
             "file_termconds('%s', TCs), " +
-            "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',_), " +
+            "(member(predicate_term_condition(H,Cond), TCs), functor(H,'%s',%s), " +
             "Cond \\== 0 " +
             "-> write(terminates) ; write(unknown)), nl, halt.",
-            absPath, mainPredicate
+            absPath, mainPredicate, functorArity
         );
         try {
             ProcessBuilder pb = new ProcessBuilder(swipl, "-q", "-g", goal, "-t", "halt(1)");
@@ -147,6 +152,36 @@ public class BinTermProver implements TerminationProver {
             System.err.println("[cTI] error: " + e.getMessage());
         }
         return out;
+    }
+
+    /**
+     * Arity of {@code predicate} as declared in {@code plFile}: scans for a clause
+     * head {@code predicate(arg, …)} and counts the top-level arguments. Returns
+     * {@code -1} if no head is found (caller falls back to an arity-agnostic match).
+     * Matches the exact name (so {@code m_walk} does not match {@code m_walk__nc_l0}).
+     */
+    static int arityOf(File plFile, String predicate) {
+        try {
+            for (String line : new String(java.nio.file.Files.readAllBytes(plFile.toPath())).split("\\R")) {
+                String s = line.trim();
+                if (!s.startsWith(predicate)) continue;
+                int open = predicate.length();
+                if (open >= s.length() || s.charAt(open) != '(') continue;   // name must be followed by '('
+                int close = s.indexOf(')', open);
+                if (close < 0) continue;
+                String args = s.substring(open + 1, close).trim();
+                if (args.isEmpty()) return 0;
+                int depth = 0, count = 1;
+                for (int i = 0; i < args.length(); i++) {
+                    char c = args.charAt(i);
+                    if (c == '(' || c == '[') depth++;
+                    else if (c == ')' || c == ']') depth--;
+                    else if (c == ',' && depth == 0) count++;
+                }
+                return count;
+            }
+        } catch (IOException ignored) { }
+        return -1;
     }
 
     private static String escape(String path) {

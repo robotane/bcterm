@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.clp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -52,9 +53,16 @@ public class StaticTraversalTest {
     public void staticTraversalTerminates() {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
         BinTermProver prover = new BinTermProver();
-        // With the correct arity, walk's `while (n != null) n = n.next` ranks on
-        // len(n); a wrong (virtual) arity misaligns the locals and breaks it.
-        assertEquals("walk", TerminationResult.TERMINATES, prover.prove(plFile, "m_walk"));
+        // walk(n) = `while (n != null) n = n.next` terminates only for an ACYCLIC n.
+        // Analysed standalone, n is an unconstrained parameter that may be cyclic, so
+        // cTI's term-condition for m_walk/1 is 0 ("cannot prove") and the honest
+        // verdict is UNKNOWN. (The verdict must match the source predicate's exact
+        // arity: cTI also emits an internal binary-unfolding m_walk/2 whose Cond is
+        // non-zero — matching it would wrongly report TERMINATES here.)
+        assertNotEquals("walk standalone (possibly-cyclic input) must not be proved terminating",
+                TerminationResult.TERMINATES, prover.prove(plFile, "m_walk"));
+        // main_static builds a fresh acyclic list and calls walk in the acyclic
+        // context, so the whole method IS proved terminating.
         assertEquals("main_static", TerminationResult.TERMINATES,
                 prover.prove(plFile, "m_main_static"));
     }
