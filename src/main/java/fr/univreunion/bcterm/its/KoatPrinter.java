@@ -43,15 +43,25 @@ public final class KoatPrinter {
         return print(its, its.entryLocation());
     }
 
+    /** A synthetic initial location, guaranteed to have no incoming edge (KoAT requires it). */
+    private static final String INIT = "koat_init";
+
     /** Prints the sub-system reachable from {@code startFunctor}. */
     public static String print(IntegerTransitionSystem its, String startFunctor) {
         Set<String> reachable = reachableFrom(its, startFunctor);
+        List<String> vars = stateVariables(its, startFunctor);
+        String args = String.join(", ", vars);
 
+        // KoAT requires the initial location to have NO incoming transition. The
+        // real entry block is often a loop head (it has a back-edge), so we start
+        // from a fresh location koat_init whose only rule enters the real start.
         StringBuilder sb = new StringBuilder();
         sb.append("(GOAL COMPLEXITY)\n");
-        sb.append("(STARTTERM (FUNCTIONSYMBOLS ").append(startFunctor).append("))\n");
-        sb.append("(VAR ").append(String.join(" ", stateVariables(its, startFunctor))).append(")\n");
+        sb.append("(STARTTERM (FUNCTIONSYMBOLS ").append(INIT).append("))\n");
+        sb.append("(VAR ").append(String.join(" ", vars)).append(")\n");
         sb.append("(RULES\n");
+        sb.append("  ").append(INIT).append('(').append(args).append(") -> ")
+          .append(startFunctor).append('(').append(args).append(")\n");
         for (ItsTransition t : its.transitions()) {
             if (reachable.contains(t.source().name())) sb.append("  ").append(rule(t)).append('\n');
         }
