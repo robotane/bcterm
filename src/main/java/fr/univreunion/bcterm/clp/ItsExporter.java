@@ -85,7 +85,7 @@ public final class ItsExporter {
                         BytecodeTypeAnalysis.analyze(method, locals);
 
                 PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
-                        cyclicity, sharing, aliasing, typing, ctx, resolver);
+                        cyclicity, sharing, aliasing, typing, ctx, resolver, program);
             }
 
             BasicBlock entry = entryBlock(method);

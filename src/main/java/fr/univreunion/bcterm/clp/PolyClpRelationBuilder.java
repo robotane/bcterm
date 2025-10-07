@@ -187,7 +187,8 @@ public final class PolyClpRelationBuilder {
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
             ClpPlContext context,
-            CallTargetResolver callResolver) {
+            CallTargetResolver callResolver,
+            Program program) {
 
         String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
         CFG cfg = method.getCfg();
@@ -220,6 +221,10 @@ public final class PolyClpRelationBuilder {
             Set<BasicBlock> succs = cfg.successorsOf(b);
 
             if (containsCall(b)) {
+                int firstCall = -1;
+                for (int ci = 0; ci < instrs.size(); ci++) {
+                    if (instrs.get(ci) instanceof CallInstruction) { firstCall = ci; break; }
+                }
                 // Connect each call to its callee's entry IN THE CALL-SITE CONTEXT.
                 for (int ci = 0; ci < instrs.size(); ci++) {
                     if (!(instrs.get(ci) instanceof CallInstruction)) continue;
@@ -231,10 +236,23 @@ public final class PolyClpRelationBuilder {
                                 new ItsLocation(calleeEntry, stateVars), noGuard, havoc));
                     }
                 }
-                // continuation: control returns to b's successors (frame havoced).
+                // Continuation: control returns to b's successors. Preserve the
+                // caller locals the call cannot change (Def 44: a local not sharing
+                // with a modified parameter keeps its pre-call path length), instead
+                // of havocing the whole frame — this keeps a loop counter alive
+                // across a prelude call (e.g. new/<init>), which the complexity
+                // backend needs to bound the loop. Multi-call blocks fall back to
+                // havoc (sound).
+                List<ItsLinearExpression> contUpd = havoc;
+                int otherCalls = 0;
+                for (BytecodeInstruction in : instrs) if (in instanceof CallInstruction) otherCalls++;
+                if (firstCall >= 0 && otherCalls == 1) {
+                    contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
+                            cyclicity, sharing, aliasing, typing, constLocals, program);
+                }
                 for (BasicBlock s : succs) {
                     ItsLocation tgt = loc.get(s);
-                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, noGuard, havoc));
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, noGuard, contUpd));
                 }
                 continue;
             }
@@ -275,6 +293,53 @@ public final class PolyClpRelationBuilder {
         } catch (RuntimeException notResolvable) {
             return null;
         }
+    }
+
+    /**
+     * Update vector for a call block's continuation edge: caller local {@code j}
+     * keeps its pre-call path length (the representative of {@code cPre}'s output
+     * {@code LO_j}) when the call cannot change it ({@link #localUnchanged}: it
+     * does not share with any modified parameter); everything else (modified
+     * locals, the consumed args, the unknown-length result) is havoced to a fresh
+     * output variable. Sound: havoc over-approximates; a preserved local is one the
+     * callee provably cannot reach.
+     */
+    private static List<ItsLinearExpression> continuationUpdates(BasicBlock b, int ci,
+            int n, int mIn, int frameLocals, int frameStack,
+            BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals, Program program) {
+        List<String> outVars = outArgs(frameLocals, frameStack);   // LO.., SO..
+        List<ItsLinearExpression> upd = exprs(outVars);            // default: havoc (self)
+        try {
+            CallInstruction call = (CallInstruction) instrAt(b, ci);
+            PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
+            int mPre = cPre.getSo();
+            int p = call.getParameterCount();
+            int argBase = mPre - (p + 1);
+            if (argBase < 0) return upd;
+            Sh sh = sharing != null ? sharing.before(b, ci) : null;
+            Set<Integer> modParams = modifiedParams(program, call, p);
+            PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
+            for (int j = 0; j < n && j < frameLocals; j++) {
+                if (!localUnchanged(j, modParams, sh, argBase, p)) continue;   // may change → havoc
+                ItsLinearExpression e = reprExpr(emPre.repr("LO" + j));
+                if (e != null) upd.set(j, e);                                  // preserved value
+            }
+            // Padding locals beyond this method's n are unused — preserve (LI_j) harmlessly.
+            for (int j = n; j < frameLocals; j++) upd.set(j, ItsLinearExpression.variable("LI" + j));
+        } catch (RuntimeException keepHavoc) {
+            return exprs(outVars);
+        }
+        return upd;
+    }
+
+    /** ITS expression for a PolyToClp representative: an input var or an integer, else {@code null}. */
+    private static ItsLinearExpression reprExpr(String repr) {
+        if (repr == null) return null;
+        if (repr.startsWith("LI") || repr.startsWith("SI")) return ItsLinearExpression.variable(repr);
+        try { return ItsLinearExpression.constant(Long.parseLong(repr)); }
+        catch (NumberFormatException notInt) { return null; }
     }
 
     private static List<ItsLinearExpression> exprs(List<String> vars) {
