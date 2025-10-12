@@ -58,6 +58,7 @@ public final class ItsExporter {
         // Uniform global frame: KoAT requires one arity for every function symbol.
         int frameLocals = 0, frameStack = 0;
         for (Method m : program.getMethods().values()) {
+            if (m.isUnsupported()) continue;
             Integer loc = initLocals.get(m);
             if (loc == null) continue;
             int[] fs = PolyClpRelationBuilder.frameSize(m, loc.intValue());
@@ -68,24 +69,34 @@ public final class ItsExporter {
         IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
         Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
         for (Method method : program.getMethods().values()) {
+            if (method.isUnsupported()) continue;   // not modelled — no ITS body / entry
             Integer locArg = initLocals.get(method);
             if (locArg == null) continue;
             int locals = locArg.intValue();
 
             List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
             Collections.sort(ordered);
-            for (ClpPlContext ctx : ordered) {
-                BytecodeSharingAnalysis.Result sharing =
-                        BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, ctx));
-                BytecodeCyclicityAnalysis.Result cyclicity =
-                        BytecodeCyclicityAnalysis.analyze(method, locals, ctx.nonCyclicInputs(), sharing, cycEffects);
-                BytecodeAliasingAnalysis.Result aliasing =
-                        BytecodeAliasingAnalysis.analyze(method, locals);
-                BytecodeTypeAnalysis.Result typing =
-                        BytecodeTypeAnalysis.analyze(method, locals);
+            try {
+                for (ClpPlContext ctx : ordered) {
+                    BytecodeSharingAnalysis.Result sharing =
+                            BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, ctx));
+                    BytecodeCyclicityAnalysis.Result cyclicity =
+                            BytecodeCyclicityAnalysis.analyze(method, locals, ctx.nonCyclicInputs(), sharing, cycEffects);
+                    BytecodeAliasingAnalysis.Result aliasing =
+                            BytecodeAliasingAnalysis.analyze(method, locals);
+                    BytecodeTypeAnalysis.Result typing =
+                            BytecodeTypeAnalysis.analyze(method, locals);
 
-                PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
-                        cyclicity, sharing, aliasing, typing, ctx, resolver, program);
+                    PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
+                            cyclicity, sharing, aliasing, typing, ctx, resolver, program);
+                }
+            } catch (RuntimeException ex) {
+                // Second-line fail-safe (see ClpPlExporter): a body the opcode check
+                // failed to flag. Skip its entry registration; orphan transitions are
+                // unreachable from any start functor and thus harmless.
+                method.markUnsupported("analysis failed (" + ex.getClass().getSimpleName()
+                        + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + ")");
+                continue;
             }
 
             BasicBlock entry = entryBlock(method);

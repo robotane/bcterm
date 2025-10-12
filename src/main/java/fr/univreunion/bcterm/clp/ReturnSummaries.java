@@ -134,6 +134,7 @@ public final class ReturnSummaries {
 
         for (Map.Entry<Method, Set<ClpPlContext>> e : contexts.entrySet()) {
             Method method = e.getKey();
+            if (method.isUnsupported()) continue;   // not modelled — no return summary
             Integer argcI = initLocals.get(method);
             if (argcI == null) continue;
             int argc = argcI.intValue();

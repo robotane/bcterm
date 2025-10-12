@@ -27,6 +27,14 @@ public final class Method {
     private Program program;
     /** JVM access flags ({@link java.lang.reflect.Modifier}); -1 when unknown. */
     private int accessFlags = -1;
+    /**
+     * Set when the method body contains a bytecode opcode BCTerm cannot model
+     * (e.g. arrays, {@code checkcast}). Such a method is NOT analysed: dropping
+     * the opcode would corrupt the stack/frame model and yield an unsound verdict
+     * or crash. It is reported {@code UNKNOWN} and skipped by the CLP/ITS exporters.
+     */
+    private boolean unsupported;
+    private String unsupportedReason;
 
     public Method(String name, String signature, CFG cfg,
                   TypeEnvironment inputTypes, String outputType) {
@@ -71,6 +79,21 @@ public final class Method {
 
     public void setAccessFlags(int accessFlags) {
         this.accessFlags = accessFlags;
+    }
+
+    /** Whether the body uses an opcode BCTerm cannot model (see {@link #unsupported}). */
+    public boolean isUnsupported() {
+        return unsupported;
+    }
+
+    /** Human-readable list of the unmodelled opcodes, or {@code null}. */
+    public String getUnsupportedReason() {
+        return unsupportedReason;
+    }
+
+    public void markUnsupported(String reason) {
+        this.unsupported = true;
+        this.unsupportedReason = reason;
     }
 
     public boolean isStatic() {

@@ -113,6 +113,15 @@ public final class Main {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
             anyResult = true;
 
+            // Fail-safe: a method with an unmodelled opcode is not analysed at all
+            // (its body would be a corrupted model). Report it honestly as UNKNOWN.
+            if (m.isUnsupported()) {
+                System.out.printf("[BCTerm] %s%s : %s  (%s)%n",
+                        m.getName(), m.getSignature(),
+                        TerminationResult.UNKNOWN, m.getUnsupportedReason());
+                continue;
+            }
+
             TerminationResult result;
             String via;
             switch (backend) {
@@ -147,6 +156,11 @@ public final class Main {
                 KoatProver koat = new KoatProver();
                 for (Method m : program.getMethods().values()) {
                     if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
+                    if (m.isUnsupported()) {
+                        System.out.printf("[KoAT] %s%s : %s  (%s)%n", m.getName(),
+                                m.getSignature(), ComplexityResult.UNAVAILABLE, m.getUnsupportedReason());
+                        continue;
+                    }
                     ComplexityResult c = complexityOf(koat, its, m.getName());
                     System.out.printf("[KoAT] %s%s : %s%n", m.getName(), m.getSignature(), c);
                 }
@@ -158,6 +172,7 @@ public final class Main {
             for (Method m : program.getMethods().values()) {
                 if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
                 if (methodFilter == null && !isEntryMethod(m)) continue;
+                if (m.isUnsupported()) continue;   // no report for an unmodelled body
                 System.out.println();
                 System.out.println("=== Termination report from entry " + m.getName() + " ===");
                 System.out.print(TerminationReporter.report(program, plFile, cti, m.getName()));

@@ -140,12 +140,23 @@ public final class ClassFileImporter {
         if ((mn.access & Opcodes.ACC_NATIVE) != 0) return;
         if (mn.instructions.size() == 0) return;
         try {
-            CFG cfg = buildCFG(mn);
+            // Fail-safe: any opcode BCTerm cannot model is collected here. We do NOT
+            // silently drop it — dropping corrupts the stack/frame model (an unsound
+            // verdict or a "no such variable" crash downstream). The method is still
+            // imported (so it is reported and its calls are seen) but marked
+            // unsupported, which makes its verdict UNKNOWN and skips its CLP/ITS body.
+            java.util.LinkedHashSet<String> unsupportedOps = new java.util.LinkedHashSet<>();
+            CFG cfg = buildCFG(mn, unsupportedOps);
             if (cfg != null && !cfg.getBlocks().isEmpty()) {
                 String sig = buildSignature(mn.desc);
                 String returnType = parseReturnType(sig);
                 Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
                 method.setAccessFlags(mn.access);
+                if (!unsupportedOps.isEmpty()) {
+                    method.markUnsupported("unmodelled opcodes: " + String.join(", ", unsupportedOps));
+                    logger.fine("Method " + mn.name + mn.desc
+                            + " marked UNKNOWN — " + method.getUnsupportedReason());
+                }
                 program.addMethod(method);
             }
         } catch (Exception e) {
@@ -157,7 +168,7 @@ public final class ClassFileImporter {
     // CFG construction — six phases
     // -------------------------------------------------------------------------
 
-    private static CFG buildCFG(MethodNode mn) {
+    private static CFG buildCFG(MethodNode mn, Set<String> unsupportedOps) {
 
         // Phase 1 — identify jump-target labels (and exception-handler labels, which
         // are block leaders too even though no jump instruction targets them)
@@ -388,7 +399,13 @@ public final class ClassFileImporter {
                 }
 
                 BytecodeInstruction translated = translate(insn);
-                if (translated != null) bcInstrs.add(translated);
+                if (translated != null) {
+                    bcInstrs.add(translated);
+                } else if (insn.getOpcode() >= 0 && !isBenignNull(insn)) {
+                    // A real opcode translate cannot model — record it so the method
+                    // is marked unsupported rather than analysed on a corrupted model.
+                    unsupportedOps.add(mnemonic(insn.getOpcode()));
+                }
             }
 
             if (!bcInstrs.isEmpty()) {
@@ -641,6 +658,76 @@ public final class ClassFileImporter {
             default:
                 if (op >= 0) logger.fine("Skipping unsupported opcode " + op);
                 return null;
+        }
+    }
+
+    /**
+     * Whether a {@code null} from {@link #translate} is a harmless skip rather
+     * than an unmodelled opcode: a bare {@code invokespecial Object.<init>}
+     * (the no-arg super constructor) carries no path-length effect.
+     */
+    private static boolean isBenignNull(AbstractInsnNode insn) {
+        if (insn instanceof MethodInsnNode) {
+            MethodInsnNode m = (MethodInsnNode) insn;
+            return "java/lang/Object".equals(m.owner) && "<init>".equals(m.name);
+        }
+        return false;
+    }
+
+    /** Readable mnemonic for an opcode (for the unsupported-opcode report). */
+    private static String mnemonic(int op) {
+        switch (op) {
+            case Opcodes.ARRAYLENGTH: return "arraylength";
+            case Opcodes.NEWARRAY: return "newarray";
+            case Opcodes.ANEWARRAY: return "anewarray";
+            case Opcodes.MULTIANEWARRAY: return "multianewarray";
+            case Opcodes.IALOAD: return "iaload";
+            case Opcodes.LALOAD: return "laload";
+            case Opcodes.FALOAD: return "faload";
+            case Opcodes.DALOAD: return "daload";
+            case Opcodes.AALOAD: return "aaload";
+            case Opcodes.BALOAD: return "baload";
+            case Opcodes.CALOAD: return "caload";
+            case Opcodes.SALOAD: return "saload";
+            case Opcodes.IASTORE: return "iastore";
+            case Opcodes.LASTORE: return "lastore";
+            case Opcodes.FASTORE: return "fastore";
+            case Opcodes.DASTORE: return "dastore";
+            case Opcodes.AASTORE: return "aastore";
+            case Opcodes.BASTORE: return "bastore";
+            case Opcodes.CASTORE: return "castore";
+            case Opcodes.SASTORE: return "sastore";
+            case Opcodes.CHECKCAST: return "checkcast";
+            case Opcodes.INSTANCEOF: return "instanceof";
+            case Opcodes.LDC: return "ldc";
+            case Opcodes.GETSTATIC: return "getstatic";
+            case Opcodes.PUTSTATIC: return "putstatic";
+            case Opcodes.SWAP: return "swap";
+            case Opcodes.DUP_X1: return "dup_x1";
+            case Opcodes.DUP_X2: return "dup_x2";
+            case Opcodes.DUP2: return "dup2";
+            case Opcodes.DUP2_X1: return "dup2_x1";
+            case Opcodes.DUP2_X2: return "dup2_x2";
+            case Opcodes.INEG: return "ineg";
+            case Opcodes.LNEG: return "lneg";
+            case Opcodes.FNEG: return "fneg";
+            case Opcodes.DNEG: return "dneg";
+            case Opcodes.LCMP: return "lcmp";
+            case Opcodes.FCMPL: return "fcmpl";
+            case Opcodes.FCMPG: return "fcmpg";
+            case Opcodes.DCMPL: return "dcmpl";
+            case Opcodes.DCMPG: return "dcmpg";
+            case Opcodes.MONITORENTER: return "monitorenter";
+            case Opcodes.MONITOREXIT: return "monitorexit";
+            case Opcodes.TABLESWITCH: return "tableswitch";
+            case Opcodes.LOOKUPSWITCH: return "lookupswitch";
+            case Opcodes.I2L: case Opcodes.I2F: case Opcodes.I2D:
+            case Opcodes.L2I: case Opcodes.L2F: case Opcodes.L2D:
+            case Opcodes.F2I: case Opcodes.F2L: case Opcodes.F2D:
+            case Opcodes.D2I: case Opcodes.D2L: case Opcodes.D2F:
+            case Opcodes.I2B: case Opcodes.I2C: case Opcodes.I2S:
+                return "conv(" + op + ")";
+            default: return "op" + op;
         }
     }
 

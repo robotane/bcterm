@@ -57,6 +57,9 @@ import fr.univreunion.bcterm.program.Program;
  */
 public final class ClpPlExporter {
 
+    private static final java.util.logging.Logger logger =
+            java.util.logging.Logger.getLogger(ClpPlExporter.class.getName());
+
     private ClpPlExporter() {}
 
     /**
@@ -83,40 +86,65 @@ public final class ClpPlExporter {
                 ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
 
         for (Method method : program.getMethods().values()) {
-            List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
-            Collections.sort(ordered);
-            for (ClpPlContext context : ordered) {
-                int locals = initLocals.get(method).intValue();
-                sb.append("% Method ").append(method.getName())
-                  .append(method.getSignature());
-                if (context != ClpPlContext.DEFAULT) {
-                    sb.append(" context ").append(context.suffix());
-                }
-                sb.append('\n');
-
-                BytecodeSharingAnalysis.Result sharing =
-                        BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
-                BytecodeCyclicityAnalysis.Result cyclicity =
-                        BytecodeCyclicityAnalysis.analyze(
-                                method, locals, context.nonCyclicInputs(), sharing, cycEffects);
-                BytecodeAliasingAnalysis.Result aliasing =
-                        BytecodeAliasingAnalysis.analyze(method, locals);
-                BytecodeTypeAnalysis.Result typing =
-                        BytecodeTypeAnalysis.analyze(method, locals);
-                // Default builder: the polyhedral, paper-faithful PolyClpRelationBuilder
-                // (Def 36/37/53, Spoto-Mesnard-Payet TOPLAS 2010). It composes the
-                // per-instruction path-length denotations into one polyhedron per block
-                // and emits Def 53 clauses (5)/(6) with the faithful strict/non-strict
-                // getfield decrease. The legacy symbolic builder B
-                // (ClpPlRelationBuilder) is retained for comparison/regression only.
-                List<ClpPlClause> clauses = PolyClpRelationBuilder.build(
-                        method, locals, cyclicity, sharing, aliasing, typing, context,
-                        resolver, program, returnSummaries);
-                for (ClpPlClause clause : clauses) {
-                    sb.append(clause).append('\n');
-                }
-                sb.append('\n');
+            if (method.isUnsupported()) {
+                // Fail-safe: emit no clauses for a method with unmodelled opcodes.
+                // Analysing its (necessarily corrupted) body would be unsound; its
+                // verdict is reported UNKNOWN by the driver instead.
+                sb.append("% Method ").append(method.getName()).append(method.getSignature())
+                  .append(" — UNKNOWN (").append(method.getUnsupportedReason()).append(")\n\n");
+                continue;
             }
+            // Build the whole method into a local buffer first. If the body builder
+            // throws (a model corruption the opcode check failed to predict — e.g. an
+            // opcode we translate but mis-model the stack effect of), we treat it as a
+            // second-line fail-safe: mark the method unsupported and emit no clauses,
+            // rather than crashing the whole export.
+            StringBuilder methodSb = new StringBuilder();
+            try {
+                List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
+                Collections.sort(ordered);
+                for (ClpPlContext context : ordered) {
+                    int locals = initLocals.get(method).intValue();
+                    methodSb.append("% Method ").append(method.getName())
+                      .append(method.getSignature());
+                    if (context != ClpPlContext.DEFAULT) {
+                        methodSb.append(" context ").append(context.suffix());
+                    }
+                    methodSb.append('\n');
+
+                    BytecodeSharingAnalysis.Result sharing =
+                            BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
+                    BytecodeCyclicityAnalysis.Result cyclicity =
+                            BytecodeCyclicityAnalysis.analyze(
+                                    method, locals, context.nonCyclicInputs(), sharing, cycEffects);
+                    BytecodeAliasingAnalysis.Result aliasing =
+                            BytecodeAliasingAnalysis.analyze(method, locals);
+                    BytecodeTypeAnalysis.Result typing =
+                            BytecodeTypeAnalysis.analyze(method, locals);
+                    // Default builder: the polyhedral, paper-faithful PolyClpRelationBuilder
+                    // (Def 36/37/53, Spoto-Mesnard-Payet TOPLAS 2010). It composes the
+                    // per-instruction path-length denotations into one polyhedron per block
+                    // and emits Def 53 clauses (5)/(6) with the faithful strict/non-strict
+                    // getfield decrease. The legacy symbolic builder B
+                    // (ClpPlRelationBuilder) is retained for comparison/regression only.
+                    List<ClpPlClause> clauses = PolyClpRelationBuilder.build(
+                            method, locals, cyclicity, sharing, aliasing, typing, context,
+                            resolver, program, returnSummaries);
+                    for (ClpPlClause clause : clauses) {
+                        methodSb.append(clause).append('\n');
+                    }
+                    methodSb.append('\n');
+                }
+            } catch (RuntimeException ex) {
+                method.markUnsupported("analysis failed (" + ex.getClass().getSimpleName()
+                        + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + ")");
+                logger.warning("Method " + method.getName() + method.getSignature()
+                        + " marked UNKNOWN — body build threw " + ex);
+                sb.append("% Method ").append(method.getName()).append(method.getSignature())
+                  .append(" — UNKNOWN (").append(method.getUnsupportedReason()).append(")\n\n");
+                continue;
+            }
+            sb.append(methodSb);
         }
 
         return sb.toString();
@@ -154,6 +182,7 @@ public final class ClpPlExporter {
 
         while (!work.isEmpty()) {
             MethodContext current = work.pollFirst();
+            if (current.method.isUnsupported()) continue;   // don't simulate a corrupted body
             Integer locals = initLocals.get(current.method);
             if (locals == null) continue;
             Set<MethodContext> discovered = discoverCallContexts(
