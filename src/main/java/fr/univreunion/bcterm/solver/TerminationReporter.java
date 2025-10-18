@@ -76,8 +76,8 @@ public final class TerminationReporter {
         Map<String, Method> owner = predicateOwners(program, graph.keySet());
 
         // Reachable predicates from the entry method's default predicate.
-        String entrySani = sanitize(entryMethod);
-        Set<String> reachable = reachableFrom("m_" + entrySani, graph);
+        // entryMethod is already a functor base (Method.functorBase()).
+        Set<String> reachable = reachableFrom("m_" + entryMethod, graph);
 
         // Predicates that lie on a cycle of the call graph (own-loop detection).
         Set<String> onCycle = predicatesOnCycle(graph, reachable);
@@ -266,7 +266,7 @@ public final class TerminationReporter {
             Method best = null;
             int bestLen = -1;
             for (Method m : methods) {
-                String s = sanitize(m.getName());
+                String s = m.functorBase();
                 if (s.length() > bestLen && belongsTo(pred, s)) { best = m; bestLen = s.length(); }
             }
             if (best != null) owner.put(pred, best);

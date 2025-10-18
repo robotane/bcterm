@@ -84,11 +84,15 @@ public final class CyclicityEffects {
     }
 
     public static Summary compute(Program program, Map<String, Integer> initLocals) {
+        // Keyed by bare method name to match the call-site lookups
+        // (summary.mutatedOf(call.getMethodName())). Same-named methods in
+        // different classes share an entry: their effects are merged (addAll),
+        // a sound over-approximation. initLocals is likewise keyed by bare name.
         Map<String, Set<Integer>> mutated = new LinkedHashMap<String, Set<Integer>>();
         Map<String, Set<Integer>> returnReaches = new LinkedHashMap<String, Set<Integer>>();
-        for (String name : program.getMethodNames()) {
-            mutated.put(name, new LinkedHashSet<Integer>());
-            returnReaches.put(name, new LinkedHashSet<Integer>());
+        for (Method m : program.getMethods().values()) {
+            mutated.putIfAbsent(m.getName(), new LinkedHashSet<Integer>());
+            returnReaches.putIfAbsent(m.getName(), new LinkedHashSet<Integer>());
         }
         Summary summary = new Summary(mutated, returnReaches);
 

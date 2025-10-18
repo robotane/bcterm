@@ -211,21 +211,25 @@ public final class ClpPlExporter {
             @Override
             public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
                                                            List<String> callArgs, NC ncBefore, Sh shBefore) {
-                String calleeName = ClpPlRelationBuilder.sanitizeMethodName(call.getMethodName());
-                ClpPlContext context = ClpPlContext.DEFAULT;
-                try {
-                    Method callee = program.getMethod(call.getMethodName());
-                    Integer locals = initLocals.get(callee);
-                    if (locals != null) context = contextForCall(callArgs, ncBefore, shBefore, locals.intValue());
-                    String methodFunctor = "m_" + calleeName + context.suffix();
-                    String firstBlock = callee.getStartBlock() == null
-                            ? "b_" + calleeName + "_1" + context.suffix()
-                            : ClpPlRelationBuilder.blockFunctor(calleeName, callee.getStartBlock(), context);
-                    return new ClpPlRelationBuilder.CallTarget(methodFunctor, firstBlock);
-                } catch (IllegalArgumentException ignored) {
-                    return new ClpPlRelationBuilder.CallTarget(
-                            "m_" + calleeName, "b_" + calleeName + "_1");
+                Method callee = program.resolve(call.getImplementationClasses(),
+                        call.getMethodName(), call.getSignature());
+                if (callee == null) {
+                    // External / unresolved callee: a stable token from the call site.
+                    String ext = Program.sanitize(call.getImplementationClasses().isEmpty()
+                            ? call.getMethodName()
+                            : call.getImplementationClasses().get(0) + "." + call.getMethodName()
+                              + call.getSignature());
+                    return new ClpPlRelationBuilder.CallTarget("m_" + ext, "b_" + ext + "_1");
                 }
+                String calleeName = callee.functorBase();
+                ClpPlContext context = ClpPlContext.DEFAULT;
+                Integer locals = initLocals.get(callee);
+                if (locals != null) context = contextForCall(callArgs, ncBefore, shBefore, locals.intValue());
+                String methodFunctor = "m_" + calleeName + context.suffix();
+                String firstBlock = callee.getStartBlock() == null
+                        ? "b_" + calleeName + "_1" + context.suffix()
+                        : ClpPlRelationBuilder.blockFunctor(calleeName, callee.getStartBlock(), context);
+                return new ClpPlRelationBuilder.CallTarget(methodFunctor, firstBlock);
             }
         };
     }
@@ -251,17 +255,16 @@ public final class ClpPlExporter {
                 BytecodeInstruction instr = instrs.get(i);
                 if (instr instanceof CallInstruction) {
                     CallInstruction call = (CallInstruction) instr;
-                    try {
-                        Method callee = program.getMethod(call.getMethodName());
-                        Integer calleeLocals = initLocals.get(callee);
-                        if (calleeLocals != null) {
-                            List<String> callArgs = callArgs(sim, call);
-                            ClpPlContext calleeContext = contextForCall(
-                                    callArgs, cyclicity.before(block, i), sharing.before(block, i),
-                                    calleeLocals.intValue());
-                            result.add(new MethodContext(callee, calleeContext));
-                        }
-                    } catch (IllegalArgumentException ignored) {}
+                    Method callee = program.resolve(call.getImplementationClasses(),
+                            call.getMethodName(), call.getSignature());
+                    Integer calleeLocals = callee == null ? null : initLocals.get(callee);
+                    if (calleeLocals != null) {
+                        List<String> callArgs = callArgs(sim, call);
+                        ClpPlContext calleeContext = contextForCall(
+                                callArgs, cyclicity.before(block, i), sharing.before(block, i),
+                                calleeLocals.intValue());
+                        result.add(new MethodContext(callee, calleeContext));
+                    }
                 }
                 apply(instr, sim);
             }

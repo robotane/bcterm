@@ -112,6 +112,9 @@ public final class ClassFileImporter {
 
     public static Program fromFile(File classFile) throws IOException {
         String fileName = classFile.getName();
+        if (fileName.endsWith(".jar")) {
+            return fromJar(classFile);          // whole-program load
+        }
         String programName = fileName.endsWith(".class")
                 ? fileName.substring(0, fileName.length() - 6)
                 : fileName;
@@ -131,18 +134,50 @@ public final class ClassFileImporter {
         String simpleName = simpleClassName(cn.name);
         String name = (programName == null || programName.isEmpty()) ? simpleName : programName;
         Program program = new Program(name);
+        addClass(program, cn);
+        return program;
+    }
 
-        for (MethodNode mn : cn.methods) {
-            importMethod(mn, program);
+    /**
+     * Whole-program load: imports every {@code .class} entry of a jar into a
+     * single {@link Program}, so interprocedural analysis sees every callee
+     * (the open-world gap behind e.g. the Init benchmark). Methods carry their
+     * declaring class, so same-named methods in different classes do not collide.
+     */
+    public static Program fromJar(File jarFile) throws IOException {
+        String fileName = jarFile.getName();
+        String programName = fileName.endsWith(".jar")
+                ? fileName.substring(0, fileName.length() - 4) : fileName;
+        Program program = new Program(programName);
+        try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jarFile)) {
+            java.util.Enumeration<java.util.jar.JarEntry> entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                java.util.jar.JarEntry entry = entries.nextElement();
+                if (entry.isDirectory() || !entry.getName().endsWith(".class")) continue;
+                try (InputStream is = jar.getInputStream(entry)) {
+                    ClassNode cn = new ClassNode();
+                    new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                    addClass(program, cn);
+                } catch (Exception e) {
+                    logger.warning("Skipping class " + entry.getName() + " — " + e.getMessage());
+                }
+            }
         }
         return program;
+    }
+
+    private static void addClass(Program program, ClassNode cn) {
+        String declaringClass = simpleClassName(cn.name);
+        for (MethodNode mn : cn.methods) {
+            importMethod(mn, program, declaringClass);
+        }
     }
 
     // -------------------------------------------------------------------------
     // Method import
     // -------------------------------------------------------------------------
 
-    private static void importMethod(MethodNode mn, Program program) {
+    private static void importMethod(MethodNode mn, Program program, String declaringClass) {
         if ((mn.access & Opcodes.ACC_ABSTRACT) != 0) return;
         if ((mn.access & Opcodes.ACC_NATIVE) != 0) return;
         if (mn.instructions.size() == 0) return;
@@ -159,6 +194,7 @@ public final class ClassFileImporter {
                 String returnType = parseReturnType(sig);
                 Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
                 method.setAccessFlags(mn.access);
+                method.setDeclaringClass(declaringClass);
                 if (!unsupportedOps.isEmpty()) {
                     method.markUnsupported("unmodelled opcodes: " + String.join(", ", unsupportedOps));
                     logger.fine("Method " + mn.name + mn.desc

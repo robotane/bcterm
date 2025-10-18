@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.program;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -17,7 +18,10 @@ import java.util.Set;
 public final class Program {
 
     private final String name;
+    /** Methods keyed by their immutable identity {@link Method#qualifiedName()}. */
     private final Map<String, Method> methods = new LinkedHashMap<>();
+    /** How many loaded methods share each bare name — drives {@link #presentationName}. */
+    private final Map<String, Integer> bareNameCounts = new LinkedHashMap<>();
     private String mainMethodName;
 
     public Program(String name) {
@@ -28,20 +32,91 @@ public final class Program {
         return name;
     }
 
+    /**
+     * View of the methods keyed by their <em>presentation</em> name (bare when
+     * unique, qualified on collision) — preserving insertion order. Identity is
+     * stored qualified internally; this rendering is what callers and the
+     * single-class tests expect (e.g. {@code containsKey("size")}).
+     */
     public Map<String, Method> getMethods() {
-        return methods;
+        Map<String, Method> view = new LinkedHashMap<>();
+        for (Method m : methods.values()) view.put(presentationName(m), m);
+        return view;
     }
 
     public Set<String> getMethodNames() {
-        return methods.keySet();
+        return getMethods().keySet();
     }
 
-    public Method getMethod(String methodName) {
-        Method m = methods.get(methodName);
+    /**
+     * Presentation name of a method: its bare {@link Method#getName()} when that
+     * name is unique among loaded methods, otherwise its {@link Method#qualifiedName()}.
+     * Pure function of the current method set; no per-method mutable state.
+     */
+    public String presentationName(Method m) {
+        Integer c = bareNameCounts.get(m.getName());
+        return (c != null && c == 1) ? m.getName() : m.qualifiedName();
+    }
+
+    /**
+     * Looks up a method by its whole-program key. The key is the
+     * {@link Method#qualifiedName()} ({@code Class.name(sig)}). For backward
+     * compatibility with callers that only know a bare {@code name(sig)} (no
+     * class), a unique match on the bare suffix is also accepted.
+     */
+    public Method getMethod(String methodKey) {
+        Method m = methods.get(methodKey);
+        if (m == null) m = resolveBare(methodKey);
         if (m == null) {
-            throw new IllegalArgumentException("Method " + methodName + " does not exist in program " + name);
+            throw new IllegalArgumentException("Method " + methodKey + " does not exist in program " + name);
         }
         return m;
+    }
+
+    /** As {@link #getMethod} but returns {@code null} instead of throwing. */
+    public Method findMethod(String methodKey) {
+        Method m = methods.get(methodKey);
+        return m != null ? m : resolveBare(methodKey);
+    }
+
+    /**
+     * Class-aware call resolution: among the receiver classes {@code implClasses}
+     * of a virtual call, return the first that declares {@code name+signature}.
+     * Falls back to a unique bare {@code name+signature} match when no class
+     * qualifies (e.g. a call whose owner was not loaded). Returns {@code null}
+     * when unresolved (an external/library method).
+     */
+    public Method resolve(List<String> implClasses, String name, String signature) {
+        String sig = signature == null ? "" : signature;
+        if (implClasses != null) {
+            for (String cls : implClasses) {
+                Method m = methods.get(cls + "." + name + sig);
+                if (m != null) return m;
+            }
+        }
+        return resolveBare(name + sig);
+    }
+
+    /**
+     * Unique match on a bare key, which may be {@code name(sig)} or just
+     * {@code name}; {@code null} when absent or ambiguous across classes.
+     */
+    private Method resolveBare(String bareKey) {
+        Method hit = methods.get(bareKey);
+        if (hit != null) return hit;
+        Method unique = null;
+        for (Method m : methods.values()) {
+            if ((m.getName() + m.getSignature()).equals(bareKey) || m.getName().equals(bareKey)) {
+                if (unique != null) return null;   // ambiguous across classes
+                unique = m;
+            }
+        }
+        return unique;
+    }
+
+    /** Shared identifier sanitiser for CLP/ITS predicate names. */
+    public static String sanitize(String s) {
+        return s == null ? "" : s.replaceAll("[^A-Za-z0-9_]", "_");
     }
 
     public String getMainMethodName() {
@@ -49,17 +124,23 @@ public final class Program {
     }
 
     public void setMainMethodName(String methodName) {
-        if (!methods.containsKey(methodName)) {
+        if (findMethod(methodName) == null) {
             throw new IllegalArgumentException("Method " + methodName + " does not exist in program " + name);
         }
         this.mainMethodName = methodName;
     }
 
+    /**
+     * Adds a method under its immutable qualified identity. Same-named methods of
+     * different classes coexist without collision; bare-name presentation is then
+     * resolved per {@link #presentationName}.
+     */
     public void addMethod(Method method) {
         method.setProgram(this);
-        methods.put(method.getName(), method);
+        methods.put(method.qualifiedName(), method);
+        bareNameCounts.merge(method.getName(), 1, Integer::sum);
         if (mainMethodName == null) {
-            mainMethodName = method.getName();
+            mainMethodName = method.qualifiedName();
         }
     }
 

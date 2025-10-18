@@ -148,9 +148,7 @@ public final class ReturnSummaries {
             boolean nonVoid = !"void".equals(method.getOutputType());
             int soc = nonVoid ? 1 : 0;
             for (ClpPlContext context : e.getValue()) {
-                String functor = "m_"
-                        + ClpPlRelationBuilder.sanitizeMethodName(method.getName())
-                        + context.suffix();
+                String functor = "m_" + method.functorBase() + context.suffix();
                 table.put(functor, PLPolyhedron.bottom(argc, 0, n, soc));
                 Unit unit = buildUnit(program, method, argc, n, nonVoid, context,
                         cycEffects, functor, resolver);

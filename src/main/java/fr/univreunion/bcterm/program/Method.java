@@ -25,6 +25,13 @@ public final class Method {
     private final TypeEnvironment inputTypes;
     private final String outputType;
     private Program program;
+    /**
+     * Simple name of the class that declares this method (e.g. {@code "LinkedList"}).
+     * Empty until the importer sets it. Together with {@link #name} and
+     * {@link #signature} it forms the method's whole-program identity, so two
+     * classes can declare a method of the same bare name without colliding.
+     */
+    private String declaringClass = "";
     /** JVM access flags ({@link java.lang.reflect.Modifier}); -1 when unknown. */
     private int accessFlags = -1;
     /**
@@ -51,6 +58,45 @@ public final class Method {
 
     public String getSignature() {
         return signature;
+    }
+
+    public String getDeclaringClass() {
+        return declaringClass;
+    }
+
+    public void setDeclaringClass(String declaringClass) {
+        this.declaringClass = declaringClass == null ? "" : declaringClass;
+    }
+
+    /**
+     * Fully-qualified, immutable identity {@code Class.name(signature)} — the key
+     * under which the {@link Program} stores this method. Distinguishes overloads
+     * and same-named methods in different classes. This is the method's <em>identity</em>;
+     * how it is <em>rendered</em> is a separate concern ({@link #presentationName()}).
+     */
+    public String qualifiedName() {
+        return (declaringClass.isEmpty() ? "" : declaringClass + ".") + name + signature;
+    }
+
+    /**
+     * How this method is presented in CLP/ITS predicate names and reports: the bare
+     * {@link #name} when that name is unique in the program (paper-faithful, the
+     * common single-class case), falling back to the qualified identity only when a
+     * same-named method elsewhere would collide. Pure function of the program's
+     * method set — no mutable per-method state.
+     */
+    public String presentationName() {
+        return program != null ? program.presentationName(this)
+                               : (declaringClass.isEmpty() ? name : qualifiedName());
+    }
+
+    /**
+     * Collision-free token used to build this method's CLP/ITS predicate names
+     * ({@code m_<token>}, {@code b_<token>_<block>}), derived from
+     * {@link #presentationName()}.
+     */
+    public String functorBase() {
+        return Program.sanitize(presentationName());
     }
 
     public CFG getCfg() {

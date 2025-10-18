@@ -106,7 +106,7 @@ public final class PolyClpRelationBuilder {
             Map<String, PLPolyhedron> returnSummaries) {
 
         List<ClpPlClause> result = new ArrayList<ClpPlClause>();
-        String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
+        String mName = method.functorBase();
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return result;
@@ -196,7 +196,7 @@ public final class PolyClpRelationBuilder {
             CallTargetResolver callResolver,
             Program program) {
 
-        String mName = ClpPlRelationBuilder.sanitizeMethodName(method.getName());
+        String mName = method.functorBase();
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return;
@@ -1345,8 +1345,8 @@ public final class PolyClpRelationBuilder {
 
     private static Method lookup(Program program, CallInstruction call) {
         if (program == null) return null;
-        try { return program.getMethod(call.getMethodName()); }
-        catch (IllegalArgumentException e) { return null; }
+        return program.resolve(call.getImplementationClasses(),
+                call.getMethodName(), call.getSignature());
     }
 
     /** Entry-stack depth per block (locals fixed); BFS over the CFG. */

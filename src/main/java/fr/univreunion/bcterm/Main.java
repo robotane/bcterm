@@ -126,13 +126,13 @@ public final class Main {
             String via;
             switch (backend) {
                 case CTI:
-                    result = cti.prove(plFile, methodPredicate(m.getName())); via = "cTI"; break;
+                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI"; break;
                 case IRANKFINDER:
-                    result = proveIrf(irf, its, m.getName(), irfAvailable); via = "iRankFinder"; break;
+                    result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
                 default: { // PORTFOLIO
-                    result = cti.prove(plFile, methodPredicate(m.getName())); via = "cTI";
+                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
-                        TerminationResult r2 = proveIrf(irf, its, m.getName(), true);
+                        TerminationResult r2 = proveIrf(irf, its, m.presentationName(), true);
                         if (r2 == TerminationResult.TERMINATES) { result = r2; via = "iRankFinder"; }
                     }
                 }
@@ -146,6 +146,8 @@ public final class Main {
                     + (methodFilter != null ? " '" + methodFilter + "'" : ""));
             System.exit(1);
         }
+
+        printCoverage(program);
 
         // --- Complexity bounds (KoAT) on the same ITS ---
         if (complexity) {
@@ -161,7 +163,7 @@ public final class Main {
                                 m.getSignature(), ComplexityResult.UNAVAILABLE, m.getUnsupportedReason());
                         continue;
                     }
-                    ComplexityResult c = complexityOf(koat, its, m.getName());
+                    ComplexityResult c = complexityOf(koat, its, m.presentationName());
                     System.out.printf("[KoAT] %s%s : %s%n", m.getName(), m.getSignature(), c);
                 }
             }
@@ -175,7 +177,7 @@ public final class Main {
                 if (m.isUnsupported()) continue;   // no report for an unmodelled body
                 System.out.println();
                 System.out.println("=== Termination report from entry " + m.getName() + " ===");
-                System.out.print(TerminationReporter.report(program, plFile, cti, m.getName()));
+                System.out.print(TerminationReporter.report(program, plFile, cti, m.functorBase()));
             }
         }
     }
@@ -227,7 +229,35 @@ public final class Main {
         return new File(classFile.getParentFile(), base + ext);
     }
 
-    private static String methodPredicate(String name) {
-        return "m_" + name.replaceAll("[^A-Za-z0-9_]", "_");
+    private static String methodPredicate(Method m) {
+        return "m_" + m.functorBase();
+    }
+
+    /**
+     * Whole-program coverage summary: how many classes/methods were loaded and how
+     * many could actually be modelled vs. reported UNKNOWN because of an unmodelled
+     * opcode or an analysis failure (the fail-safe). Makes the open-world / opcode
+     * gaps explicit instead of hiding them behind a clean-looking verdict list.
+     */
+    private static void printCoverage(Program program) {
+        java.util.Set<String> classes = new java.util.TreeSet<String>();
+        int total = 0, modelled = 0;
+        java.util.Map<String, Integer> unsupportedReasons = new java.util.LinkedHashMap<String, Integer>();
+        for (Method m : program.getMethods().values()) {
+            total++;
+            classes.add(m.getDeclaringClass());
+            if (m.isUnsupported()) {
+                String reason = m.getUnsupportedReason() == null ? "unknown" : m.getUnsupportedReason();
+                unsupportedReasons.merge(reason, 1, Integer::sum);
+            } else {
+                modelled++;
+            }
+        }
+        System.out.println();
+        System.out.printf("[BCTerm] Coverage: %d class(es), %d method(s) — %d modelled, %d UNKNOWN%n",
+                classes.size(), total, modelled, total - modelled);
+        for (java.util.Map.Entry<String, Integer> e : unsupportedReasons.entrySet()) {
+            System.out.printf("           %d × %s%n", e.getValue(), e.getKey());
+        }
     }
 }

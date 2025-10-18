@@ -101,9 +101,8 @@ public final class ItsExporter {
 
             BasicBlock entry = entryBlock(method);
             if (entry != null) {
-                entryByMethod.put(method.getName(), ClpPlRelationBuilder.blockFunctor(
-                        ClpPlRelationBuilder.sanitizeMethodName(method.getName()),
-                        entry, ClpPlContext.DEFAULT));
+                entryByMethod.put(method.presentationName(), ClpPlRelationBuilder.blockFunctor(
+                        method.functorBase(), entry, ClpPlContext.DEFAULT));
             }
         }
         return new Result(its, entryByMethod);
