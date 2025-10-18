@@ -39,3 +39,11 @@ build/
 ### Mac OS ###
 .DS_Store
 
+
+### BCTerm benchmark / example generated artifacts ###
+# Generated CLP(PL) and extracted class dirs from running BCTerm on the corpus
+benchmarks/**/*.pl
+benchmarks/**/*_classes/
+# Figure-16 reconstructions: build outputs (reproducible via examples/fig16/build.sh)
+examples/fig16/classes/
+examples/fig16/jars/
