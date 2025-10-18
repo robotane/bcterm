@@ -419,6 +419,120 @@ public final class PathLengthDenotation {
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
+    // =========================================================================
+    // Arrays — Spoto-Mesnard-Payet TOPLAS 2010, footnote 2 (p.32): an array's
+    // path-length is the length of the array.
+    // =========================================================================
+
+    /**
+     * {@code arraylength}: pop array reference, push its length. Input (n,m) → (n,m).
+     * The array's path-length <em>is</em> its length, so the pushed int equals the
+     * popped reference's path-length: {@code so_{m-1} = si_{m-1}} (and {@code ≥ 0}).
+     * This identity makes an {@code i < a.length} loop rankable (a.length is the
+     * array's loop-invariant, non-negative path-length).
+     */
+    public static PLPolyhedron denotArrayLength(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m);
+            Set<Integer> S = Collections.singleton(m - 1);
+            PLPolyhedron unch = Unchanged.of(n, m, m,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            Lincons1 eq = Unchanged.makeEq(env, PLPolyhedron.so(m - 1), PLPolyhedron.si(m - 1));
+            Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(m - 1));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{eq, nn});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code newarray}/{@code anewarray}/{@code multianewarray}: pop {@code dims}
+     * length operands, push the new array reference. Input (n,m) → (n, m-dims+1).
+     * The new array's path-length equals the outermost requested length (the
+     * deepest count on the stack, {@code si_{m-dims}}): {@code so_{m-dims} =
+     * si_{m-dims}} and {@code ≥ 0}.
+     */
+    public static PLPolyhedron denotNewArray(int n, int m, int dims,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            int out = m - dims + 1;
+            int top = out - 1;                       // = m - dims
+            Environment env = PLPolyhedron.buildEnv(n, m, n, out);
+            Set<Integer> S = Collections.singleton(top);
+            PLPolyhedron unch = Unchanged.of(n, m, out,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            Lincons1 eq = Unchanged.makeEq(env, PLPolyhedron.so(top), PLPolyhedron.si(top));
+            Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(top));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, new Lincons1[]{eq, nn});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Array element load ({@code i/l/f/d/b/c/s/a aload}): pop index and array,
+     * push element. Input (n,m) → (n,m-1). The element is not bounded by the
+     * array's length, so the new top is left free — a free integer for a
+     * primitive element, a fresh non-negative reference for {@code aaload}.
+     */
+    public static PLPolyhedron denotArrayLoad(int n, int m, boolean referenceElement,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            int out = m - 1;
+            int top = out - 1;                       // = m - 2
+            Set<Integer> S = Collections.singleton(top);
+            PLPolyhedron unch = Unchanged.of(n, m, out,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            if (!referenceElement) return unch;      // free integer element
+            Environment env = PLPolyhedron.buildEnv(n, m, n, out);
+            Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(top));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, new Lincons1[]{nn});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Array element store ({@code i/l/f/d/b/c/s/a astore}): pop value, index and
+     * array. Input (n,m) → (n,m-3). Storing into an existing slot does not change
+     * the array's length, so every surviving stack slot and local is unchanged.
+     */
+    public static PLPolyhedron denotArrayStore(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        return Unchanged.of(n, m, Math.max(0, m - 3),
+                Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
+                localRef, stackRef, aliases);
+    }
+
+    /**
+     * {@code getstatic f}: push the static field value (pops nothing).
+     * Input (n,m) → (n,m+1). Left free — a free integer for a primitive field, a
+     * fresh non-negative reference otherwise. A static field is not a fixed bound,
+     * so it must not be modelled as a constant.
+     */
+    public static PLPolyhedron denotGetStatic(int n, int m, boolean primitive,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            Set<Integer> S = Collections.singleton(m);
+            PLPolyhedron unch = Unchanged.of(n, m, m + 1,
+                    Collections.<Integer>emptySet(), S, localRef, stackRef, aliases);
+            if (primitive) return unch;              // free integer
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m + 1);
+            Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(m));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{nn});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code putstatic f}: pop a value into a static field. Input (n,m) → (n,m-1).
+     * No stack/local path-length changes; survivors unchanged.
+     */
+    public static PLPolyhedron denotPutStatic(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        return Unchanged.of(n, m, Math.max(0, m - 1),
+                Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
+                localRef, stackRef, aliases);
+    }
+
     /**
      * {@code ifeq of type t}: pop top, branch when it is null/zero.
      * Def 37: {@code Unchanged(n, m-1) ∪ {si_{m-1} = 0}}.

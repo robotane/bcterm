@@ -27,12 +27,19 @@ import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -598,7 +605,11 @@ public final class ClassFileImporter {
             case Opcodes.LDC: {
                 Object cst = ((LdcInsnNode) insn).cst;
                 if (cst instanceof Integer) return new ConstInstruction((Integer) cst);
-                return null;
+                // A String/Class/float/long/double constant: push a fresh, finite
+                // reference. Its path-length is a fixed leaf value, so modelling it
+                // as `new` (length 1) is sound — a constant is never a loop bound
+                // that varies. Keeps the stack depth correct (the value is pushed).
+                return new NewInstruction("constant");
             }
 
             case Opcodes.NEW:
@@ -616,6 +627,42 @@ public final class ClassFileImporter {
             }
             case Opcodes.PUTFIELD:
                 return new PutFieldInstruction(((FieldInsnNode) insn).name);
+
+            case Opcodes.GETSTATIC: {
+                FieldInsnNode f = (FieldInsnNode) insn;
+                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)));
+            }
+            case Opcodes.PUTSTATIC:
+                return new PutStaticInstruction();
+
+            // Arrays — Spoto-Mesnard-Payet TOPLAS 2010, footnote 2: an array's
+            // path-length is its length.
+            case Opcodes.ARRAYLENGTH:
+                return new ArrayLengthInstruction();
+            case Opcodes.NEWARRAY:        // primitive element array
+            case Opcodes.ANEWARRAY:       // reference element array
+                return new NewArrayInstruction(1);
+            case Opcodes.MULTIANEWARRAY:
+                return new NewArrayInstruction(((MultiANewArrayInsnNode) insn).dims);
+            case Opcodes.IALOAD: case Opcodes.LALOAD: case Opcodes.FALOAD:
+            case Opcodes.DALOAD: case Opcodes.BALOAD: case Opcodes.CALOAD:
+            case Opcodes.SALOAD:
+                return new ArrayLoadInstruction(false);
+            case Opcodes.AALOAD:
+                return new ArrayLoadInstruction(true);
+            case Opcodes.IASTORE: case Opcodes.LASTORE: case Opcodes.FASTORE:
+            case Opcodes.DASTORE: case Opcodes.BASTORE: case Opcodes.CASTORE:
+            case Opcodes.SASTORE:
+                return new ArrayStoreInstruction(false);
+            case Opcodes.AASTORE:
+                return new ArrayStoreInstruction(true);
+
+            // checkcast / instanceof: net-zero stack effect (pop a reference, push
+            // the same reference resp. a 0/1 int). Dropping them keeps the stack
+            // depth consistent and is sound for path-length — see isBenignNull.
+            case Opcodes.CHECKCAST:
+            case Opcodes.INSTANCEOF:
+                return null;
 
             case Opcodes.IADD: case Opcodes.LADD:
             case Opcodes.FADD: case Opcodes.DADD:
@@ -667,6 +714,11 @@ public final class ClassFileImporter {
      * (the no-arg super constructor) carries no path-length effect.
      */
     private static boolean isBenignNull(AbstractInsnNode insn) {
+        int op = insn.getOpcode();
+        // checkcast (pop ref / push same ref) and instanceof (pop ref / push 0/1)
+        // are net-zero on stack depth; dropping them keeps the model consistent and
+        // is a sound over-approximation for path-length.
+        if (op == Opcodes.CHECKCAST || op == Opcodes.INSTANCEOF) return true;
         if (insn instanceof MethodInsnNode) {
             MethodInsnNode m = (MethodInsnNode) insn;
             return "java/lang/Object".equals(m.owner) && "<init>".equals(m.name);
@@ -755,6 +807,14 @@ public final class ClassFileImporter {
             case Opcodes.INVOKESTATIC:
             case Opcodes.INVOKEINTERFACE:
             case Opcodes.ATHROW:
+            // Array accesses raise NullPointerException / ArrayIndexOutOfBounds.
+            case Opcodes.ARRAYLENGTH:
+            case Opcodes.IALOAD: case Opcodes.LALOAD: case Opcodes.FALOAD:
+            case Opcodes.DALOAD: case Opcodes.AALOAD: case Opcodes.BALOAD:
+            case Opcodes.CALOAD: case Opcodes.SALOAD:
+            case Opcodes.IASTORE: case Opcodes.LASTORE: case Opcodes.FASTORE:
+            case Opcodes.DASTORE: case Opcodes.AASTORE: case Opcodes.BASTORE:
+            case Opcodes.CASTORE: case Opcodes.SASTORE:
                 return true;
             default:
                 return false;

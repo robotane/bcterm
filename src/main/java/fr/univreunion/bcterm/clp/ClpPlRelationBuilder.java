@@ -18,6 +18,12 @@ import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -650,6 +656,38 @@ public final class ClpPlRelationBuilder {
 
         } else if (instr instanceof IfCmpInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
+
+        } else if (instr instanceof ArrayLengthInstruction) {
+            String array = stack.isEmpty() ? ("T" + fresh[0]++) : stack.pollLast();
+            String v = "T" + fresh[0]++;
+            cs.add(v + " = " + array);          // length = array's path-length
+            cs.add(v + " >= 0");
+            stack.addLast(v);
+
+        } else if (instr instanceof NewArrayInstruction) {
+            for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions()
+                    && !stack.isEmpty(); d++) stack.pollLast();
+            String v = "T" + fresh[0]++;
+            cs.add(v + " >= 0");                 // new array length ≥ 0
+            stack.addLast(v);
+
+        } else if (instr instanceof ArrayLoadInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();   // index
+            if (!stack.isEmpty()) stack.pollLast();   // array
+            String v = "T" + fresh[0]++;
+            if (((ArrayLoadInstruction) instr).isReferenceElement()) cs.add(v + " >= 0");
+            stack.addLast(v);
+
+        } else if (instr instanceof ArrayStoreInstruction) {
+            for (int d = 0; d < 3 && !stack.isEmpty(); d++) stack.pollLast();
+
+        } else if (instr instanceof GetStaticInstruction) {
+            String v = "T" + fresh[0]++;
+            if (!((GetStaticInstruction) instr).isPrimitive()) cs.add(v + " >= 0");
+            stack.addLast(v);
+
+        } else if (instr instanceof PutStaticInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
         }
     }
 
@@ -802,6 +840,18 @@ public final class ClpPlRelationBuilder {
             } else if (instr instanceof IfEqOfTypeInstruction
                     || instr instanceof IfNeOfTypeInstruction
                     || instr instanceof IfCmpInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof ArrayLengthInstruction) {
+                /* net 0 */
+            } else if (instr instanceof NewArrayInstruction) {
+                mStack = Math.max(0, mStack - ((NewArrayInstruction) instr).getDimensions() + 1);
+            } else if (instr instanceof ArrayLoadInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof ArrayStoreInstruction) {
+                mStack = Math.max(0, mStack - 3);
+            } else if (instr instanceof GetStaticInstruction) {
+                mStack++;
+            } else if (instr instanceof PutStaticInstruction) {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;

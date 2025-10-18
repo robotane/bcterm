@@ -11,6 +11,12 @@ import java.util.Map;
 import java.util.Set;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -315,6 +321,61 @@ public final class BytecodeAliasingAnalysis {
             mStack -= pops;
             aliases = normalize(aliases, nLocals);
 
+        } else if (instr instanceof ArrayLengthInstruction
+                || instr instanceof NewArrayInstruction) {
+            // pop the array ref / the dimension counts, push a fresh value (no must-alias)
+            int dims = instr instanceof NewArrayInstruction
+                    ? ((NewArrayInstruction) instr).getDimensions() : 1;
+            Set<String> removed = new LinkedHashSet<String>();
+            for (int i = 0; i < dims && i < mStack; i++) removed.add("s" + (mStack - 1 - i));
+            aliases = removeVarsAndFields(aliases, removed, Collections.<String>emptySet());
+            int pops = Math.min(dims, mStack);
+            aliases = aliases.retractTo(aliases.size() - pops);
+            mStack -= pops;
+            aliases = aliases.extend();
+            mStack++;
+            aliases = normalize(aliases, nLocals);
+
+        } else if (instr instanceof ArrayLoadInstruction) {
+            // pop index + array, push a fresh element (no must-alias)
+            Set<String> removed = new LinkedHashSet<String>();
+            if (mStack > 0) removed.add("s" + (mStack - 1));
+            if (mStack > 1) removed.add("s" + (mStack - 2));
+            aliases = removeVarsAndFields(aliases, removed, Collections.<String>emptySet());
+            int pops = Math.min(2, mStack);
+            aliases = aliases.retractTo(aliases.size() - pops);
+            mStack -= pops;
+            aliases = aliases.extend();
+            mStack++;
+            aliases = normalize(aliases, nLocals);
+
+        } else if (instr instanceof ArrayStoreInstruction) {
+            // pop value + index + array. A reference store can change heap reachability,
+            // so conservatively invalidate field must-aliases (allFieldsMarker).
+            Set<String> removed = new LinkedHashSet<String>();
+            for (int i = 0; i < 3 && i < mStack; i++) removed.add("s" + (mStack - 1 - i));
+            Set<String> fields = ((ArrayStoreInstruction) instr).isReferenceElement()
+                    ? allFieldsMarker() : Collections.<String>emptySet();
+            aliases = removeVarsAndFields(aliases, removed, fields);
+            int pops = Math.min(3, mStack);
+            aliases = aliases.retractTo(aliases.size() - pops);
+            mStack -= pops;
+            aliases = normalize(aliases, nLocals);
+
+        } else if (instr instanceof GetStaticInstruction) {
+            aliases = aliases.extend();          // push fresh static value
+            mStack++;
+            aliases = normalize(aliases, nLocals);
+
+        } else if (instr instanceof PutStaticInstruction) {
+            Set<String> removed = new LinkedHashSet<String>();
+            if (mStack > 0) removed.add("s" + (mStack - 1));
+            aliases = removeVarsAndFields(aliases, removed, Collections.<String>emptySet());
+            int pops = Math.min(1, mStack);
+            aliases = aliases.retractTo(aliases.size() - pops);
+            mStack -= pops;
+            aliases = normalize(aliases, nLocals);
+
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;
             int pops = Math.min(mStack, call.getParameterCount() + 1);
@@ -498,6 +559,18 @@ public final class BytecodeAliasingAnalysis {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IfCmpInstruction) {
                 mStack = Math.max(0, mStack - 2);
+            } else if (instr instanceof ArrayLengthInstruction) {
+                /* net 0 */
+            } else if (instr instanceof NewArrayInstruction) {
+                mStack = Math.max(0, mStack - ((NewArrayInstruction) instr).getDimensions() + 1);
+            } else if (instr instanceof ArrayLoadInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof ArrayStoreInstruction) {
+                mStack = Math.max(0, mStack - 3);
+            } else if (instr instanceof GetStaticInstruction) {
+                mStack++;
+            } else if (instr instanceof PutStaticInstruction) {
+                mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
                 mStack = Math.max(0, mStack - (call.getParameterCount() + 1));

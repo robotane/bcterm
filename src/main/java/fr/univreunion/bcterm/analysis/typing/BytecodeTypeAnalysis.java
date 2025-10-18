@@ -9,6 +9,12 @@ import java.util.List;
 import java.util.Map;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -254,6 +260,24 @@ public final class BytecodeTypeAnalysis {
             if (!stack.isEmpty()) stack.pollLast();
         } else if (instr instanceof IfCmpInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
+            if (!stack.isEmpty()) stack.pollLast();
+        } else if (instr instanceof ArrayLengthInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
+            stack.addLast(Ty.INT);                       // length is an int
+        } else if (instr instanceof NewArrayInstruction) {
+            for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions() && !stack.isEmpty(); d++) {
+                stack.pollLast();
+            }
+            stack.addLast(Ty.REF);                       // array reference
+        } else if (instr instanceof ArrayLoadInstruction) {
+            if (!stack.isEmpty()) stack.pollLast();
+            if (!stack.isEmpty()) stack.pollLast();
+            stack.addLast(((ArrayLoadInstruction) instr).isReferenceElement() ? Ty.REF : Ty.INT);
+        } else if (instr instanceof ArrayStoreInstruction) {
+            for (int d = 0; d < 3 && !stack.isEmpty(); d++) stack.pollLast();
+        } else if (instr instanceof GetStaticInstruction) {
+            stack.addLast(((GetStaticInstruction) instr).isPrimitive() ? Ty.INT : Ty.REF);
+        } else if (instr instanceof PutStaticInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;

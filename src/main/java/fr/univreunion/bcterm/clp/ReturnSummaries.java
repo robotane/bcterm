@@ -18,6 +18,12 @@ import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -503,6 +509,19 @@ public final class ReturnSummaries {
                 pop();
             } else if (instr instanceof IfCmpInstruction) {
                 pop(); pop();
+            } else if (instr instanceof ArrayLengthInstruction) {
+                pop(); push(fresh());
+            } else if (instr instanceof NewArrayInstruction) {
+                for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions(); d++) pop();
+                push(fresh());
+            } else if (instr instanceof ArrayLoadInstruction) {
+                pop(); pop(); push(fresh());
+            } else if (instr instanceof ArrayStoreInstruction) {
+                pop(); pop(); pop();
+            } else if (instr instanceof GetStaticInstruction) {
+                push(fresh());
+            } else if (instr instanceof PutStaticInstruction) {
+                pop();
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
                 for (int k = 0; k <= call.getParameterCount(); k++) pop();

@@ -31,6 +31,12 @@ import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsLocation;
 import fr.univreunion.bcterm.its.ItsTransition;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -1181,6 +1187,27 @@ public final class PolyClpRelationBuilder {
             // up-counter (i < n) ranks on n − i.
             return PathLengthDenotation.denotIfcmp(n, m, mapCmpOp(((IfCmpInstruction) instr).getOp()));
         }
+        if (instr instanceof ArrayLengthInstruction) {
+            return PathLengthDenotation.denotArrayLength(n, m, null, null, null);
+        }
+        if (instr instanceof NewArrayInstruction) {
+            return PathLengthDenotation.denotNewArray(n, m,
+                    ((NewArrayInstruction) instr).getDimensions(), null, null, null);
+        }
+        if (instr instanceof ArrayLoadInstruction) {
+            return PathLengthDenotation.denotArrayLoad(n, m,
+                    ((ArrayLoadInstruction) instr).isReferenceElement(), null, null, null);
+        }
+        if (instr instanceof ArrayStoreInstruction) {
+            return PathLengthDenotation.denotArrayStore(n, m, null, null, null);
+        }
+        if (instr instanceof GetStaticInstruction) {
+            return PathLengthDenotation.denotGetStatic(n, m,
+                    ((GetStaticInstruction) instr).isPrimitive(), null, null, null);
+        }
+        if (instr instanceof PutStaticInstruction) {
+            return PathLengthDenotation.denotPutStatic(n, m, null, null, null);
+        }
         // Unknown instruction: identity (sound).
         return identity(n, m, null, null);
     }
@@ -1354,7 +1381,14 @@ public final class PolyClpRelationBuilder {
             else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
             else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
-            else if (in instanceof GetFieldInstruction || in instanceof IncInstruction) { /* net 0 */ }
+            else if (in instanceof GetFieldInstruction || in instanceof IncInstruction
+                    || in instanceof ArrayLengthInstruction) { /* net 0 */ }
+            else if (in instanceof GetStaticInstruction) m++;            // pop 0, push 1
+            else if (in instanceof PutStaticInstruction) m = Math.max(0, m - 1);
+            else if (in instanceof ArrayLoadInstruction) m = Math.max(0, m - 1);   // pop 2, push 1
+            else if (in instanceof ArrayStoreInstruction) m = Math.max(0, m - 3);  // pop 3
+            else if (in instanceof NewArrayInstruction)
+                m = Math.max(0, m - ((NewArrayInstruction) in).getDimensions() + 1); // pop dims, push 1
             else if (in instanceof CallInstruction) {
                 CallInstruction c = (CallInstruction) in;
                 m = Math.max(0, m - (c.getParameterCount() + 1));

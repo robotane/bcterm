@@ -22,6 +22,12 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConstInstruction;
 import fr.univreunion.bcterm.bytecode.DupInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
 import fr.univreunion.bcterm.bytecode.IfCmpInstruction;
 import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
@@ -291,6 +297,46 @@ public final class BytecodeSharingAnalysis {
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
 
+        } else if (instr instanceof ArrayLengthInstruction) {
+            // pop array ref, push its length (an int — shares with nothing)
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+            frame.stack.addLast(frame.fresh());
+
+        } else if (instr instanceof NewArrayInstruction) {
+            for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions()
+                    && !frame.stack.isEmpty(); d++) frame.stack.pollLast();
+            String v = frame.fresh();
+            sh = sh.union(Sh.pair(v, v));          // fresh array reference
+            frame.stack.addLast(v);
+
+        } else if (instr instanceof ArrayLoadInstruction) {
+            String index = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            String array = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            if (((ArrayLoadInstruction) instr).isReferenceElement()) {
+                // element reachable from the array — may share with it (like a field read)
+                String res = frame.fresh();
+                sh = fieldReadSharing(sh, array, res);
+                frame.stack.addLast(res);
+            } else {
+                frame.stack.addLast(frame.fresh());      // primitive element: no sharing
+            }
+
+        } else if (instr instanceof ArrayStoreInstruction) {
+            String value = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();   // index
+            String array = frame.stack.isEmpty() ? frame.fresh() : frame.stack.pollLast();
+            if (((ArrayStoreInstruction) instr).isReferenceElement()) {
+                sh = fieldWriteSharing(sh, array, value); // value becomes reachable from array
+            }
+
+        } else if (instr instanceof GetStaticInstruction) {
+            String v = frame.fresh();
+            if (!((GetStaticInstruction) instr).isPrimitive()) sh = sh.union(Sh.pair(v, v));
+            frame.stack.addLast(v);
+
+        } else if (instr instanceof PutStaticInstruction) {
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+
         } else if (instr instanceof CallInstruction) {
             sh = applyCall((CallInstruction) instr, frame, sh);
         }
@@ -473,6 +519,18 @@ public final class BytecodeSharingAnalysis {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof IfCmpInstruction) {
                 mStack = Math.max(0, mStack - 2);
+            } else if (instr instanceof ArrayLengthInstruction) {
+                /* net 0 */
+            } else if (instr instanceof NewArrayInstruction) {
+                mStack = Math.max(0, mStack - ((NewArrayInstruction) instr).getDimensions() + 1);
+            } else if (instr instanceof ArrayLoadInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (instr instanceof ArrayStoreInstruction) {
+                mStack = Math.max(0, mStack - 3);
+            } else if (instr instanceof GetStaticInstruction) {
+                mStack++;
+            } else if (instr instanceof PutStaticInstruction) {
+                mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
                 mStack = Math.max(0, mStack - (call.getParameterCount() + 1));

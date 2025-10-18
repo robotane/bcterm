@@ -11,6 +11,12 @@ import java.util.Map;
 import java.util.Set;
 
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -193,6 +199,30 @@ public final class CyclicityEffects {
                 pop(stack);
             } else if (instr instanceof IfCmpInstruction) {
                 pop(stack); pop(stack);
+            } else if (instr instanceof ArrayLengthInstruction) {
+                pop(stack);
+                stack.addLast(new LinkedHashSet<Integer>());   // length: int, reaches no params
+            } else if (instr instanceof NewArrayInstruction) {
+                for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions(); d++) pop(stack);
+                stack.addLast(new LinkedHashSet<Integer>());   // fresh array reaches no caller params
+            } else if (instr instanceof ArrayLoadInstruction) {
+                pop(stack);                                     // index
+                Set<Integer> array = pop(stack);
+                stack.addLast(((ArrayLoadInstruction) instr).isReferenceElement()
+                        ? new LinkedHashSet<Integer>(array)     // element reaches the array's params
+                        : new LinkedHashSet<Integer>());        // primitive: reaches none
+            } else if (instr instanceof ArrayStoreInstruction) {
+                Set<Integer> value = pop(stack);                // value
+                pop(stack);                                     // index
+                Set<Integer> array = pop(stack);                // array
+                if (((ArrayStoreInstruction) instr).isReferenceElement()) {
+                    mutatedOut.addAll(array);                   // writing mutates the array's params
+                    mutatedOut.addAll(value);
+                }
+            } else if (instr instanceof GetStaticInstruction) {
+                stack.addLast(new LinkedHashSet<Integer>());   // static field: reaches no caller params
+            } else if (instr instanceof PutStaticInstruction) {
+                pop(stack);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
                 int p = call.getParameterCount();
@@ -304,6 +334,18 @@ public final class CyclicityEffects {
                 mStack = Math.max(0, mStack - 2);
             } else if (in instanceof IncInstruction) {
                 nLocals = Math.max(nLocals, ((IncInstruction) in).getIndex() + 1);
+            } else if (in instanceof ArrayLengthInstruction) {
+                /* net 0 */
+            } else if (in instanceof NewArrayInstruction) {
+                mStack = Math.max(0, mStack - ((NewArrayInstruction) in).getDimensions() + 1);
+            } else if (in instanceof ArrayLoadInstruction) {
+                mStack = Math.max(0, mStack - 1);
+            } else if (in instanceof ArrayStoreInstruction) {
+                mStack = Math.max(0, mStack - 3);
+            } else if (in instanceof GetStaticInstruction) {
+                mStack++;
+            } else if (in instanceof PutStaticInstruction) {
+                mStack = Math.max(0, mStack - 1);
             } else if (in instanceof CallInstruction) {
                 CallInstruction c = (CallInstruction) in;
                 mStack = Math.max(0, mStack - (c.getParameterCount() + 1));

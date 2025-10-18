@@ -18,6 +18,12 @@ import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
 import fr.univreunion.bcterm.bytecode.MulInstruction;
 import fr.univreunion.bcterm.bytecode.DivInstruction;
@@ -407,6 +413,23 @@ public final class ClpPlExporter {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
         } else if (instr instanceof IfCmpInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+        } else if (instr instanceof ArrayLengthInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();   // pop array ref
+            sim.stack.addLast(sim.fresh());                   // push length
+        } else if (instr instanceof NewArrayInstruction) {
+            int dims = ((NewArrayInstruction) instr).getDimensions();
+            for (int i = 0; i < dims && !sim.stack.isEmpty(); i++) sim.stack.pollLast();
+            sim.stack.addLast(sim.fresh());                   // push array ref
+        } else if (instr instanceof ArrayLoadInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();   // pop index
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();   // pop array
+            sim.stack.addLast(sim.fresh());                   // push element
+        } else if (instr instanceof ArrayStoreInstruction) {
+            for (int i = 0; i < 3 && !sim.stack.isEmpty(); i++) sim.stack.pollLast();
+        } else if (instr instanceof GetStaticInstruction) {
+            sim.stack.addLast(sim.fresh());                   // push static value
+        } else if (instr instanceof PutStaticInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;

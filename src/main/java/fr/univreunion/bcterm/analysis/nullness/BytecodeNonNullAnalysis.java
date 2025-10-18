@@ -9,6 +9,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
+import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.CatchInstruction;
@@ -178,6 +184,27 @@ public final class BytecodeNonNullAnalysis {
                 pop(stack); pop(stack);
             } else if (in instanceof PopInstruction) {
                 for (int k = 0; k < ((PopInstruction) in).getCount(); k++) pop(stack);
+            } else if (in instanceof ArrayLengthInstruction) {
+                boolean recv = pop(stack);              // array ref
+                if (throwFlag != null && !recv) throwFlag[0] = true;   // NPE on null array
+                stack.addLast(Boolean.FALSE);           // length is an int
+            } else if (in instanceof NewArrayInstruction) {
+                for (int k = 0; k < ((NewArrayInstruction) in).getDimensions(); k++) pop(stack);
+                stack.addLast(Boolean.TRUE);            // fresh array is non-null
+            } else if (in instanceof ArrayLoadInstruction) {
+                pop(stack);                             // index
+                boolean recv = pop(stack);              // array ref
+                if (throwFlag != null && !recv) throwFlag[0] = true;
+                stack.addLast(Boolean.FALSE);           // element may be null
+            } else if (in instanceof ArrayStoreInstruction) {
+                pop(stack);                             // value
+                pop(stack);                             // index
+                boolean recv = pop(stack);              // array ref
+                if (throwFlag != null && !recv) throwFlag[0] = true;
+            } else if (in instanceof GetStaticInstruction) {
+                stack.addLast(Boolean.FALSE);           // static value may be null
+            } else if (in instanceof PutStaticInstruction) {
+                pop(stack);
             } else {
                 // add/sub/mul/div/shl/shr/opaque: pop two ints, push one (not non-null)
                 pop(stack); pop(stack);
