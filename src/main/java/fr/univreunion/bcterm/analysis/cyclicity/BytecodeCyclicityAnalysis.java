@@ -360,9 +360,11 @@ public final class BytecodeCyclicityAnalysis {
 
     private static NC applyCall(CallInstruction call, Frame frame, NC nc, Sh sh,
                                 CyclicityEffects.Summary summary) {
-        int p = call.getParameterCount();
+        // Actuals: p params, plus the receiver unless static. The arg index then
+        // aligns with the callee's local index in both cases (static local k = param k).
+        int argc = call.getActualCount();
         List<String> args = new ArrayList<String>();
-        for (int i = 0; i <= p; i++) {
+        for (int i = 0; i < argc; i++) {
             if (!frame.stack.isEmpty()) args.add(0, frame.stack.pollLast());
         }
 
@@ -472,7 +474,7 @@ public final class BytecodeCyclicityAnalysis {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                mStack = Math.max(0, mStack - call.getActualCount());
                 if (!"void".equals(call.getReturnType())) mStack++;
             }
         }

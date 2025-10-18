@@ -170,11 +170,13 @@ public final class BytecodeNonNullAnalysis {
                 if (throwFlag != null && !recv) throwFlag[0] = true;
             } else if (in instanceof CallInstruction) {
                 CallInstruction c = (CallInstruction) in;
-                int argc = c.getParameterCount();
-                boolean[] args = new boolean[argc];
-                for (int k = argc - 1; k >= 0; k--) args[k] = pop(stack);
-                boolean recv = pop(stack);              // receiver below the args
-                if (throwFlag != null && !recv) throwFlag[0] = true;
+                int np = c.getParameterCount();
+                boolean[] args = new boolean[np];
+                for (int k = np - 1; k >= 0; k--) args[k] = pop(stack);
+                if (!c.isStatic()) {
+                    boolean recv = pop(stack);          // receiver below the args
+                    if (throwFlag != null && !recv) throwFlag[0] = true;   // NPE on null receiver
+                }
                 if (!"void".equals(c.getReturnType())) stack.addLast(Boolean.FALSE);
             } else if (in instanceof IncInstruction) {
                 // no stack effect

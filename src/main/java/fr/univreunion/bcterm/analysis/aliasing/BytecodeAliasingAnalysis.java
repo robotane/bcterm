@@ -378,7 +378,7 @@ public final class BytecodeAliasingAnalysis {
 
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;
-            int pops = Math.min(mStack, call.getParameterCount() + 1);
+            int pops = Math.min(mStack, call.getActualCount());
             Set<String> removed = new LinkedHashSet<String>();
             for (int i = 0; i < pops; i++) removed.add("s" + (mStack - 1 - i));
             aliases = removeVarsAndFields(aliases, removed, allFieldsMarker());
@@ -573,7 +573,7 @@ public final class BytecodeAliasingAnalysis {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                mStack = Math.max(0, mStack - call.getActualCount());
                 if (!"void".equals(call.getReturnType())) mStack++;
             }
         }

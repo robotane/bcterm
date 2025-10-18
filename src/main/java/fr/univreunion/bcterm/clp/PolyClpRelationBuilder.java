@@ -287,11 +287,11 @@ public final class PolyClpRelationBuilder {
         if (callResolver == null) return null;
         PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
         int mPre = cPre.getSo();
-        int p = call.getParameterCount();
-        int argBase = mPre - (p + 1);
+        int argc = call.getActualCount();
+        int argBase = mPre - argc;
         if (argBase < 0) return null;                               // malformed frame
         List<String> resolverArgs = new ArrayList<String>();
-        for (int k = 0; k <= p; k++) resolverArgs.add("S" + (argBase + k));
+        for (int k = 0; k < argc; k++) resolverArgs.add("S" + (argBase + k));
         try {
             CallTarget target = callResolver.resolve(method, call, resolverArgs,
                     cyclicity.before(b, ci), sharing.before(b, ci));
@@ -322,7 +322,8 @@ public final class PolyClpRelationBuilder {
             PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
             int mPre = cPre.getSo();
             int p = call.getParameterCount();
-            int argBase = mPre - (p + 1);
+            int argc = call.getActualCount();
+            int argBase = mPre - argc;
             if (argBase < 0) return upd;
             Sh sh = sharing != null ? sharing.before(b, ci) : null;
             Set<Integer> modParams = modifiedParams(program, call, p);
@@ -459,29 +460,33 @@ public final class PolyClpRelationBuilder {
         int mPre = cPre.getSo();
         CallInstruction call = (CallInstruction) instrs.get(callIdx);
         int p = call.getParameterCount();
-        int argBase = mPre - (p + 1);
+        // Slots the call consumes: p params, plus a receiver unless static. Using
+        // p+1 for a static call shifts every later slot by one (the LinkedList.size
+        // `invokestatic access$000` crash).
+        int argc = call.getActualCount();
+        int argBase = mPre - argc;
 
         List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
         PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
         boolean calleeNonVoid = !"void".equals(call.getReturnType());
 
-        // Actual-argument variables (top p+1 of the pre-call output stack),
+        // Actual-argument variables (top `argc` of the pre-call output stack),
         // compacted to their representatives.
         List<String> calleeArgs = new ArrayList<String>();
-        for (int k = 0; k <= p; k++) calleeArgs.add(emPre.repr("SO" + (argBase + k)));
+        for (int k = 0; k < argc; k++) calleeArgs.add(emPre.repr("SO" + (argBase + k)));
         int calleeN = calleeMaxLocals(program, call);
-        // Uninitialised callee locals (beyond the p+1 actuals) are bound to 0,
+        // Uninitialised callee locals (beyond the `argc` actuals) are bound to 0,
         // NOT free variables: cTI's specialised CLP(PL) semantics forbids free
         // variables in a predicate call. These slots are overwritten before use
         // in valid bytecode, so binding them to 0 is sound.
-        for (int k = p + 1; k < calleeN; k++) calleeArgs.add("0");
+        for (int k = argc; k < calleeN; k++) calleeArgs.add("0");
 
         // Context detection (acyclic + disjointness specialisation) keys off the
         // cyclicity status and pairwise sharing of the actual arguments, named by
         // stack position so the resolver's name mapping ("S<pos>" -> "s<pos>")
         // matches the NC set and the sharing state's canonical block-entry names.
         List<String> resolverArgs = new ArrayList<String>();
-        for (int k = 0; k <= p; k++) resolverArgs.add("S" + (argBase + k));
+        for (int k = 0; k < argc; k++) resolverArgs.add("S" + (argBase + k));
         CallTarget target = callResolver.resolve(method, call, resolverArgs,
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx));
 
@@ -502,7 +507,7 @@ public final class PolyClpRelationBuilder {
         // delegation. Clause 6 above still captures a non-terminating callee.
         PLPolyhedron summary = returnSummaries == null ? null
                 : returnSummaries.get(target.methodFunctor);
-        if (extendPlCalls && isOnlyCall(instrs, callIdx)
+        if (extendPlCalls && !call.isStatic() && isOnlyCall(instrs, callIdx)
                 && usableSummary(summary, p, calleeNonVoid)
                 && actualsAcyclic(cyclicity, block, callIdx, p)) {
             PLPolyhedron composed = composeCall(cPre, n, p, calleeNonVoid, summary,
@@ -523,7 +528,7 @@ public final class PolyClpRelationBuilder {
         }
 
         // Clause 5 — complete call: run m_callee, continue through a fallthrough.
-        int mPost = (mPre - (p + 1)) + (calleeNonVoid ? 1 : 0);
+        int mPost = (mPre - argc) + (calleeNonVoid ? 1 : 0);
 
         // Which caller vars survive unchanged across the call (extend US/UL):
         // a var is unchanged iff it cannot share with any modified parameter.
@@ -546,13 +551,13 @@ public final class PolyClpRelationBuilder {
         List<String> retBound = new ArrayList<String>();
         if (calleeNonVoid && retCallee != null && returnSummaries != null) {
             PLPolyhedron sum = returnSummaries.get(target.methodFunctor);
-            if (sum != null && !sum.isBottom() && sum.getLi() == p + 1 && sum.getSo() == 1) {
+            if (sum != null && !sum.isBottom() && sum.getLi() == argc && sum.getSo() == 1) {
                 // Project the full body summary PL_{argc,0→n,1} onto the input→return
                 // relation, then instantiate li_k → actual arg, so0 → retCallee.
                 PLPolyhedron rel = sum.projectToReturn(0);
                 if (!rel.isTop() && !rel.isBottom()) {
                     Map<String, String> nm = new LinkedHashMap<String, String>();
-                    for (int k = 0; k <= p; k++) nm.put("li" + k, calleeArgs.get(k));
+                    for (int k = 0; k < argc; k++) nm.put("li" + k, calleeArgs.get(k));
                     nm.put("so0", retCallee);
                     retBound = PolyToClp.constraintsMapped(rel, nm);
                 }
@@ -566,7 +571,7 @@ public final class PolyClpRelationBuilder {
             ftActual.add(localUnchanged(j, modParams, shAtCall, argBase, p)
                     ? emPre.repr("LO" + j) : "T" + (fresh[0]++));
         }
-        for (int k = 0; k < mPre - (p + 1); k++) {
+        for (int k = 0; k < mPre - argc; k++) {
             ftActual.add(stackUnchanged(k, modParams, shAtCall, argBase, p)
                     ? emPre.repr("SO" + k) : "T" + (fresh[0]++));
         }
@@ -1298,17 +1303,20 @@ public final class PolyClpRelationBuilder {
     }
 
     private static Set<Integer> modifiedParams(Program program, CallInstruction call, int p) {
+        // Callee input locals are 0..argc-1 (argc = p+1 virtual / p static); a store
+        // to one of them is a modified parameter.
+        int argc = call.getActualCount();
         Set<Integer> modified = new LinkedHashSet<Integer>();
         Method callee = lookup(program, call);
         if (callee == null) {
-            for (int k = 0; k <= p; k++) modified.add(k);  // unknown callee: all modified
+            for (int k = 0; k < argc; k++) modified.add(k);  // unknown callee: all modified
             return modified;
         }
         for (BasicBlock b : callee.getCfg().getBlocks()) {
             for (BytecodeInstruction in : b.getInstructions()) {
                 if (in instanceof StoreInstruction) {
                     int i = ((StoreInstruction) in).getIndex();
-                    if (i >= 0 && i <= p) modified.add(i);
+                    if (i >= 0 && i < argc) modified.add(i);
                 }
             }
         }
@@ -1333,8 +1341,8 @@ public final class PolyClpRelationBuilder {
 
     private static int calleeMaxLocals(Program program, CallInstruction call) {
         Method callee = lookup(program, call);
-        if (callee == null) return call.getParameterCount() + 1;
-        return maxLocals(callee, initLocalsGuess(callee, call.getParameterCount() + 1));
+        if (callee == null) return call.getActualCount();
+        return maxLocals(callee, initLocalsGuess(callee, call.getActualCount()));
     }
 
     private static int initLocalsGuess(Method callee, int virtualGuess) {
@@ -1391,7 +1399,7 @@ public final class PolyClpRelationBuilder {
                 m = Math.max(0, m - ((NewArrayInstruction) in).getDimensions() + 1); // pop dims, push 1
             else if (in instanceof CallInstruction) {
                 CallInstruction c = (CallInstruction) in;
-                m = Math.max(0, m - (c.getParameterCount() + 1));
+                m = Math.max(0, m - c.getActualCount());
                 if (!"void".equals(c.getReturnType())) m++;
             }
         }

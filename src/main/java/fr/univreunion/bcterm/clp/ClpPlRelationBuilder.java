@@ -333,7 +333,7 @@ public final class ClpPlRelationBuilder {
         // The fallthrough predicate's head will carry THESE names, so subsequent
         // getfield/store constraints correctly reference the pre-call values.
         Sim simAfter = simBefore.snapshot();
-        for (int i = 0; i <= p; i++) if (!simAfter.stack.isEmpty()) simAfter.stack.pollLast();
+        for (int i = 0; i < call.getActualCount(); i++) if (!simAfter.stack.isEmpty()) simAfter.stack.pollLast();
         if (!"void".equals(call.getReturnType())) {
             simAfter.stack.addLast("T" + (simAfter.fresh[0]++));
         }
@@ -855,7 +855,7 @@ public final class ClpPlRelationBuilder {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                mStack = Math.max(0, mStack - call.getActualCount());
                 if (!"void".equals(call.getReturnType())) mStack++;
             }
         }

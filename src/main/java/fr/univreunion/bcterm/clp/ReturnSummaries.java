@@ -266,18 +266,23 @@ public final class ReturnSummaries {
             if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
                 int p = call.getParameterCount();
-                int x = m - (p + 1);
+                int argc = call.getActualCount();         // p (+1 receiver unless static)
+                int x = m - argc;
                 if (x < 0) return state;   // malformed frame: bail (sound: stops here)
                 boolean cNonVoid = !"void".equals(call.getReturnType());
                 int csc = cNonVoid ? 1 : 0;
 
                 List<String> resolverArgs = new ArrayList<String>();
-                for (int k = 0; k <= p; k++) resolverArgs.add("S" + (x + k));
+                for (int k = 0; k < argc; k++) resolverArgs.add("S" + (x + k));
                 CallTarget target = resolver.resolve(u.method, call, resolverArgs,
                         u.cyclicity.before(b, i), u.sharing.before(b, i));
                 PLPolyhedron calleeSum = table.get(target.methodFunctor);
 
-                if (calleeSum != null && calleeSum.getLi() == p + 1 && calleeSum.getSo() == csc) {
+                // The precise extend^PL path (ExtendPL.of) is built around the
+                // p+1 receiver+params shape (Def 44); for a static call (no receiver)
+                // take the conservative branch — sound, result unconstrained.
+                if (!call.isStatic() && calleeSum != null
+                        && calleeSum.getLi() == p + 1 && calleeSum.getSo() == csc) {
                     // Precise extend with the callee body summary. Definite aliases
                     // (value numbering) let a modified param's growth reach the
                     // caller. A callee that mutates NO parameter
@@ -297,9 +302,12 @@ public final class ReturnSummaries {
                             stackShares, localShares, stackAliases, localAliases);
                     state = state.seqCompose(callT);
                 } else {
-                    // Unknown callee: conservative extend (result unconstrained).
-                    PLPolyhedron callT = ExtendPL.of(u.n, x, p,
-                            PLPolyhedron.top(p + 1, 0, 0, csc));
+                    // Unknown callee (or a static call): conservative extend (result
+                    // unconstrained). `pEff` makes extend^PL consume exactly `argc`
+                    // actuals (argc = pEff+1) for both the virtual and static shapes.
+                    int pEff = argc - 1;
+                    PLPolyhedron callT = ExtendPL.of(u.n, x, pEff,
+                            PLPolyhedron.top(argc, 0, 0, csc));
                     state = state.seqCompose(callT);
                 }
                 m = x + csc;
@@ -522,7 +530,7 @@ public final class ReturnSummaries {
                 pop();
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                for (int k = 0; k <= call.getParameterCount(); k++) pop();
+                for (int k = 0; k < call.getActualCount(); k++) pop();
                 if (!"void".equals(call.getReturnType())) push(fresh());
             }
         }

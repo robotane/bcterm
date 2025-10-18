@@ -281,7 +281,7 @@ public final class BytecodeTypeAnalysis {
             if (!stack.isEmpty()) stack.pollLast();
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;
-            for (int k = 0; k <= call.getParameterCount(); k++) {
+            for (int k = 0; k < call.getActualCount(); k++) {
                 if (!stack.isEmpty()) stack.pollLast();
             }
             String ret = call.getReturnType();

@@ -735,7 +735,7 @@ public final class ClassFileImporter {
                 MethodInsnNode m = (MethodInsnNode) insn;
                 if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
                 String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
-                return new CallInstruction(callStr);
+                return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC);
             }
 
             default:

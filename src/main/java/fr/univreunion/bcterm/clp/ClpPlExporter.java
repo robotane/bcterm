@@ -436,7 +436,7 @@ public final class ClpPlExporter {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
         } else if (instr instanceof CallInstruction) {
             CallInstruction call = (CallInstruction) instr;
-            for (int i = 0; i <= call.getParameterCount(); i++) {
+            for (int i = 0; i < call.getActualCount(); i++) {
                 if (!sim.stack.isEmpty()) sim.stack.pollLast();
             }
             if (!"void".equals(call.getReturnType())) sim.stack.addLast(sim.fresh());

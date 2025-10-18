@@ -344,9 +344,10 @@ public final class BytecodeSharingAnalysis {
     }
 
     private static Sh applyCall(CallInstruction call, Frame frame, Sh sh) {
-        int p = call.getParameterCount();
+        int argc = call.getActualCount();        // p (+1 receiver unless static)
+        boolean hasReceiver = !call.isStatic();
         List<String> args = new ArrayList<String>();
-        for (int i = 0; i <= p; i++) {
+        for (int i = 0; i < argc; i++) {
             if (!frame.stack.isEmpty()) args.add(0, frame.stack.pollLast());
         }
 
@@ -374,9 +375,12 @@ public final class BytecodeSharingAnalysis {
                 sh = sh.union(Sh.pair(res, res));
                 List<String> ptypes = parameterTypes(call);
                 for (int i = 0; i < args.size(); i++) {
-                    // args[0] = receiver (always a reference); args[k+1] = param k.
-                    boolean ref = (i == 0)
-                            || (i - 1 < ptypes.size() && isReferenceLike(ptypes.get(i - 1)));
+                    // Virtual: args[0] = receiver (a reference), args[k+1] = param k.
+                    // Static: args[k] = param k (no receiver).
+                    int paramIdx = hasReceiver ? i - 1 : i;
+                    boolean ref = (hasReceiver && i == 0)
+                            || (paramIdx >= 0 && paramIdx < ptypes.size()
+                                && isReferenceLike(ptypes.get(paramIdx)));
                     if (ref) sh = sh.union(Sh.pair(res, args.get(i)));
                 }
             }
@@ -533,7 +537,7 @@ public final class BytecodeSharingAnalysis {
                 mStack = Math.max(0, mStack - 1);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - (call.getParameterCount() + 1));
+                mStack = Math.max(0, mStack - call.getActualCount());
                 if (!"void".equals(call.getReturnType())) mStack++;
             }
         }

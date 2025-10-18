@@ -229,9 +229,8 @@ public final class CyclicityEffects {
                 pop(stack);
             } else if (instr instanceof CallInstruction) {
                 CallInstruction call = (CallInstruction) instr;
-                int p = call.getParameterCount();
                 List<Set<Integer>> args = new ArrayList<Set<Integer>>();
-                for (int i = 0; i <= p; i++) args.add(0, pop(stack));
+                for (int i = 0; i < call.getActualCount(); i++) args.add(0, pop(stack));
                 Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
                 if (calleeMut != null) {
                     for (int j : calleeMut) if (j < args.size()) mutatedOut.addAll(args.get(j));
@@ -352,7 +351,7 @@ public final class CyclicityEffects {
                 mStack = Math.max(0, mStack - 1);
             } else if (in instanceof CallInstruction) {
                 CallInstruction c = (CallInstruction) in;
-                mStack = Math.max(0, mStack - (c.getParameterCount() + 1));
+                mStack = Math.max(0, mStack - c.getActualCount());
                 if (!"void".equals(c.getReturnType())) mStack++;
             }
         }

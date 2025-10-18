@@ -28,9 +28,16 @@ public final class CallInstruction extends BytecodeInstruction {
     private final List<String> implementationClasses;
     private final String methodName;
     private final String signature;
+    /** {@code true} for {@code invokestatic} — no receiver, so it consumes only {@code p} stack slots. */
+    private final boolean isStatic;
 
     public CallInstruction(String callString) {
+        this(callString, false);
+    }
+
+    public CallInstruction(String callString, boolean isStatic) {
         this.callString = callString;
+        this.isStatic = isStatic;
         this.implementationClasses = new ArrayList<>();
 
         String firstMethodName = null;
@@ -92,6 +99,21 @@ public final class CallInstruction extends BytecodeInstruction {
     /** Signature substring, e.g. {@code "(int,Object):boolean"}. */
     public String getSignature() {
         return signature;
+    }
+
+    /** {@code true} for {@code invokestatic}: the call has no receiver operand. */
+    public boolean isStatic() {
+        return isStatic;
+    }
+
+    /**
+     * Number of operand-stack slots the call consumes: {@code p} formal parameters
+     * plus one receiver, unless the call is {@code static} (no receiver). This is the
+     * value the abstract stack must pop — using {@code p+1} for a static call shifts
+     * every later slot by one and corrupts the model.
+     */
+    public int getActualCount() {
+        return getParameterCount() + (isStatic ? 0 : 1);
     }
 
     /** Number of formal parameters {@code p} (excludes the receiver). */
