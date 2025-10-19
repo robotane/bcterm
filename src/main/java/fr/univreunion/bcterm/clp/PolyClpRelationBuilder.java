@@ -1303,24 +1303,64 @@ public final class PolyClpRelationBuilder {
     }
 
     private static Set<Integer> modifiedParams(Program program, CallInstruction call, int p) {
-        // Callee input locals are 0..argc-1 (argc = p+1 virtual / p static); a store
-        // to one of them is a modified parameter.
+        // A call changes a caller variable's path-length only through the HEAP — the
+        // callee mutating (a structure reachable from) a REFERENCE argument. An int
+        // argument is passed by value: the callee reassigning its own int local can
+        // never be observed by the caller, so it must NOT havoc the caller's copy
+        // (otherwise a down-counter loop calling a pure int helper — FactSum.factSum
+        // calling fact(n) — loses its counter and is wrongly UNKNOWN).
         int argc = call.getActualCount();
         Set<Integer> modified = new LinkedHashSet<Integer>();
         Method callee = lookup(program, call);
         if (callee == null) {
-            for (int k = 0; k < argc; k++) modified.add(k);  // unknown callee: all modified
+            // Unknown callee: every REFERENCE argument may be mutated (int args never).
+            for (int k = 0; k < argc; k++) if (isReferenceArg(call, k)) modified.add(k);
             return modified;
         }
         for (BasicBlock b : callee.getCfg().getBlocks()) {
             for (BytecodeInstruction in : b.getInstructions()) {
                 if (in instanceof StoreInstruction) {
                     int i = ((StoreInstruction) in).getIndex();
-                    if (i >= 0 && i < argc) modified.add(i);
+                    if (i >= 0 && i < argc && isReferenceArg(call, i)) modified.add(i);
                 }
             }
         }
         return modified;
+    }
+
+    /**
+     * Whether actual argument {@code k} of {@code call} is a reference (so the
+     * callee could mutate the caller's view of it through the heap). For a virtual
+     * call argument 0 is the receiver (always a reference); the rest, and all
+     * arguments of a static call, are typed from the call signature. Primitive
+     * (int/long/…) arguments are pass-by-value and never affect the caller.
+     */
+    private static boolean isReferenceArg(CallInstruction call, int k) {
+        if (!call.isStatic() && k == 0) return true;          // receiver
+        int paramIdx = call.isStatic() ? k : k - 1;
+        List<String> ptypes = signatureParamTypes(call.getSignature());
+        if (paramIdx < 0 || paramIdx >= ptypes.size()) return true;   // unknown → conservative
+        return !isPrimitiveTypeName(ptypes.get(paramIdx));
+    }
+
+    private static List<String> signatureParamTypes(String signature) {
+        List<String> out = new ArrayList<String>();
+        if (signature == null) return out;
+        int open = signature.indexOf('('), close = signature.indexOf(')');
+        if (open < 0 || close <= open + 1) return out;
+        for (String t : signature.substring(open + 1, close).split(",")) {
+            String s = t.trim();
+            if (!s.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+
+    private static boolean isPrimitiveTypeName(String t) {
+        switch (t) {
+            case "int": case "long": case "float": case "double":
+            case "boolean": case "byte": case "char": case "short": return true;
+            default: return false;
+        }
     }
 
     // =========================================================================
