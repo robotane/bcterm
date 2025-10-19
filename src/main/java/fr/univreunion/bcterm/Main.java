@@ -124,21 +124,37 @@ public final class Main {
 
             TerminationResult result;
             String via;
+            // When only an acyclic-input specialisation of the method proves
+            // terminating (the default, possibly-cyclic context does not), the
+            // verdict is CONDITIONAL — the method terminates for acyclic inputs,
+            // the program's data structures being acyclic at the real call sites
+            // (the article's whole-program result). Surfaced as "(acyclic inputs)".
+            boolean conditional = false;
             switch (backend) {
                 case CTI:
-                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI"; break;
+                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
+                    if (result != TerminationResult.TERMINATES
+                            && proveAcyclicContext(cti, plFile, m)) {
+                        result = TerminationResult.TERMINATES; conditional = true;
+                    }
+                    break;
                 case IRANKFINDER:
                     result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
-                default: { // PORTFOLIO
+                default: { // PORTFOLIO — prefer an UNCONDITIONAL proof, then conditional.
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r2 = proveIrf(irf, its, m.presentationName(), true);
                         if (r2 == TerminationResult.TERMINATES) { result = r2; via = "iRankFinder"; }
                     }
+                    if (result != TerminationResult.TERMINATES
+                            && proveAcyclicContext(cti, plFile, m)) {
+                        result = TerminationResult.TERMINATES; via = "cTI"; conditional = true;
+                    }
                 }
             }
-            System.out.printf("[BCTerm] %s%s : %s  (via %s)%n",
-                    m.getName(), m.getSignature(), result, via);
+            System.out.printf("[BCTerm] %s%s : %s  (%svia %s)%n",
+                    m.getName(), m.getSignature(), result,
+                    conditional ? "acyclic inputs, " : "", via);
         }
 
         if (!anyResult) {
@@ -231,6 +247,37 @@ public final class Main {
 
     private static String methodPredicate(Method m) {
         return "m_" + m.functorBase();
+    }
+
+    /**
+     * Whether some acyclic-input specialisation {@code m_<base>__nc…} of the
+     * method proves terminating with cTI. These context predicates carry the
+     * STRICT path-length decrease that the default (possibly-cyclic) context
+     * lacks, so they prove list/tree traversals for acyclic inputs. Returns
+     * {@code true} as soon as one proves.
+     */
+    private static boolean proveAcyclicContext(BinTermProver cti, File plFile, Method m) {
+        for (String pred : acyclicContextPredicates(plFile, "m_" + m.functorBase())) {
+            if (cti.prove(plFile, pred) == TerminationResult.TERMINATES) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Method-entry predicate names {@code <base>__nc…} appearing as clause heads
+     * in the emitted CLP — the acyclic-input context specialisations of {@code base}.
+     */
+    private static java.util.List<String> acyclicContextPredicates(File plFile, String base) {
+        java.util.LinkedHashSet<String> preds = new java.util.LinkedHashSet<String>();
+        java.util.regex.Pattern head = java.util.regex.Pattern.compile(
+                "^(" + java.util.regex.Pattern.quote(base) + "__nc[A-Za-z0-9_]*)\\(");
+        try {
+            for (String line : Files.readAllLines(plFile.toPath(), StandardCharsets.UTF_8)) {
+                java.util.regex.Matcher mt = head.matcher(line);
+                if (mt.find()) preds.add(mt.group(1));
+            }
+        } catch (IOException ignored) {}
+        return new java.util.ArrayList<String>(preds);
     }
 
     /**
