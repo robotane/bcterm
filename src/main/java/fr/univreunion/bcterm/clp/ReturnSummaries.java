@@ -335,7 +335,7 @@ public final class ReturnSummaries {
      * predecessor</em> (no control-flow join is crossed, so equal names are
      * definite aliases). At a join the successor's slots get fresh, distinct names.
      */
-    private static Map<BasicBlock, Vn> valueNumbering(CFG cfg, BasicBlock entry,
+    static Map<BasicBlock, Vn> valueNumbering(CFG cfg, BasicBlock entry,
             int n, Map<BasicBlock, Integer> stackAt) {
         Map<BasicBlock, Integer> predCount = new HashMap<BasicBlock, Integer>();
         for (BasicBlock b : cfg.getBlocks()) {
@@ -373,8 +373,14 @@ public final class ReturnSummaries {
     // Helpers
     // =========================================================================
 
-    /** Callee params the callee may mutate; {@code null} summary ⇒ conservatively all. */
-    private static Set<Integer> modifiedParams(CyclicityEffects.Summary cyc,
+    /**
+     * Callee params the callee may mutate (its reachable HEAP), keyed by callee
+     * name; {@code null} summary ⇒ conservatively all {@code 0..p}. Package-visible
+     * so the builder's clause-(5) extend^PL uses the same heap-mutation set as the
+     * summary fixpoint (a {@code putfield} on a parameter, NOT a local {@code store},
+     * is what grows a caller-shared structure — Example 2 {@code Sharing.expand}).
+     */
+    static Set<Integer> modifiedParams(CyclicityEffects.Summary cyc,
             String calleeName, int p) {
         Set<Integer> mutated = cyc != null ? cyc.mutated.get(calleeName) : null;
         if (mutated == null) {
@@ -411,7 +417,7 @@ public final class ReturnSummaries {
      * name (a {@code dup}, a re-{@code load}). Two slots with equal names are
      * definite aliases.
      */
-    private static final class Vn {
+    static final class Vn {
         final String[] locals;
         final List<String> stack;
         final int[] counter;

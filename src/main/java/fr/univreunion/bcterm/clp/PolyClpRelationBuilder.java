@@ -14,6 +14,7 @@ import java.util.Set;
 import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
 import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
+import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
 import fr.univreunion.bcterm.analysis.pathlength.ExtendPL;
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
@@ -103,7 +104,8 @@ public final class PolyClpRelationBuilder {
             ClpPlContext context,
             CallTargetResolver callResolver,
             Program program,
-            Map<String, PLPolyhedron> returnSummaries) {
+            Map<String, PLPolyhedron> returnSummaries,
+            CyclicityEffects.Summary cycEffects) {
 
         List<ClpPlClause> result = new ArrayList<ClpPlClause>();
         String mName = method.functorBase();
@@ -134,9 +136,15 @@ public final class PolyClpRelationBuilder {
                 new ArrayList<String>(), one(entryAtom)));
 
         Set<BasicBlock> looping = blocksOnCycle(cfg);
+        // Per-block definite-alias frame (value numbering) for the clause-(5)
+        // extend^PL: the same machinery the summary fixpoint uses, so the builder's
+        // call composition carries MSA/MLA/MSA-out aliases (Def 44) instead of an
+        // unsound empty-alias shortcut.
+        Map<BasicBlock, ReturnSummaries.Vn> entryVn =
+                ReturnSummaries.valueNumbering(cfg, entry, n, stackAt);
         EmitCtx ctx = new EmitCtx(cfg, stackAt, predecessorCounts(cfg), entry, n,
                 methodNonVoid, mName, context, cyclicity, sharing, aliasing, typing,
-                constantIntLocals(cfg, entry));
+                constantIntLocals(cfg, entry), cycEffects, entryVn);
         for (BasicBlock block : blocks) {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
@@ -519,34 +527,63 @@ public final class PolyClpRelationBuilder {
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx));
 
         Set<BasicBlock> succs = cfg.successorsOf(block);
-        Set<Integer> modParams = modifiedParams(program, call, p);
 
-        // Opt-in (Def 50/51): bake the callee summary into the block polyhedron via
-        // extend^PL and emit a SINGLE complete-call clause — no m_callee atom, no
-        // _ft split, and the call result's path length is carried by the polyhedron
-        // (so a post-call putfield over it keeps its growth bound). Fires only for a
-        // single-call block with a usable summary; otherwise fall through to CLP
-        // delegation.
+        // Clause (5) of TOPLAS 2010 Def 53 — COMPLETE call: bake the call into the
+        // block relation via extend^PL (Def 44) and continue to the followers in a
+        // SINGLE clause (no m_callee atom). extend^PL needs the call's heap-mutation
+        // effect and the definite caller↔param aliases (US/UL/MSA/MLA/MSA-out): a
+        // putfield on a parameter grows a caller-shared structure (Example 2,
+        // Sharing.expand), so we use the SAME heap-mutation set and value-numbering
+        // aliases as the summary fixpoint — NOT an empty-alias shortcut, which would
+        // miss that growth and unsoundly prove a diverging traversal. extend^PL is
+        // sound for any callee denotation: a usable summary threads the input→output
+        // relation, an unavailable / ⊤ / ⊥ one falls back to the conservative extend.
         PLPolyhedron summary = returnSummaries == null ? null
                 : returnSummaries.get(target.methodFunctor);
-        boolean composedCall = extendPlCalls && isOnlyCall(instrs, callIdx)
-                && usableSummary(summary, argc, calleeNonVoid)
-                && actualsAcyclic(cyclicity, block, callIdx, argc);
+        boolean composedCall = isOnlyCall(instrs, callIdx);
 
-        // Clause 6 — divergent call: enter the callee's first block directly, so a
-        // non-terminating callee makes the caller non-terminating. The composed
-        // path keeps this clause UNLESS the callee is a certified universally
-        // terminating method ({@link #droppableCallees}): a callee that terminates
-        // for every input cannot be a source of divergence, so dropping its
-        // divergent clause is sound — and it removes the free-variable callee atom
-        // on the caller's loop that defeats cTI's level mapping (the cursor decrease
-        // is already in the composed polyhedron). A value-returning callee carries a
-        // return-output slot, bound by the callee (the divergent path never uses it).
+        // Def 44 extend^PL inputs at this call site: callee heap-mutation set
+        // (∅ for a pure callee, all params for an open-world one) and the definite
+        // caller↔param aliases from value numbering, in the 0..argc-1 actual order.
+        Set<Integer> modParams = ReturnSummaries.modifiedParams(
+                ctx.cycEffects, call.getMethodName(), argc - 1);
+        ReturnSummaries.Vn vnAtCall = callSiteVn(ctx, block, callIdx, mIn);
+        int xStack = mPre - argc;
+        Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
+        Map<Integer, Integer> localAliases = vnAtCall.localAliases(xStack, argc - 1);
+        // Precise US/UL share sets (Def 44): a caller slot is preserved unless the
+        // SHARING analysis says it may reach a modified actual — this is what lets a
+        // disjoint actual keep the caller's cursor decrease (Example 1) while a
+        // sharing one loses it (Example 2). modParams indices k sit at stack
+        // position argBase+k.
+        Sh shAtCallSite = sharing != null ? sharing.before(block, callIdx) : null;
+        Set<Integer> localShares = new LinkedHashSet<Integer>();
+        for (int j = 0; j < n; j++) {
+            if (!localUnchanged(j, modParams, shAtCallSite, argBase, p)) localShares.add(j);
+        }
+        Set<Integer> stackShares = new LinkedHashSet<Integer>();
+        for (int k = 0; k < xStack; k++) {
+            if (!stackUnchanged(k, modParams, shAtCallSite, argBase, p)) stackShares.add(k);
+        }
+
+        // Clause (6) of Def 53 — DIVERGENT call: enter the callee's first block
+        // directly, so a non-terminating callee makes the caller non-terminating.
+        // The paper keeps this clause always and proves the callee's SCC separately
+        // with BinTerm. We use cTI, which conflates SCCs and cannot rank a loop whose
+        // body holds this (free-variable) callee atom. So — as the sound cTI analogue
+        // of BinTerm's per-SCC ranking — we DROP clause (6) when the callee is
+        // certified universally terminating ({@link #droppableCallees}): a callee
+        // that terminates for every input can never be a source of divergence, so the
+        // obligation is vacuous. This recovers the paper's reported RESULTS (e.g.
+        // FactSumList.factSum terminates) that strict cTI cannot. Only on acyclic
+        // actuals, the validated drop condition.
         Method calleeMethod = lookup(program, call);
-        if (composedCall && calleeMethod != null && dropCandidates != null) {
+        boolean dropEligible = composedCall && calleeMethod != null
+                && actualsAcyclic(cyclicity, block, callIdx, argc);
+        if (dropEligible && dropCandidates != null) {
             dropCandidates.add(calleeMethod.functorBase());
         }
-        boolean dropDivergent = composedCall && calleeMethod != null
+        boolean dropDivergent = dropEligible
                 && droppableCallees.contains(calleeMethod.functorBase());
         if (!dropDivergent) {
             emitDivergentClause(result, functor, head, emPre, target, calleeArgs,
@@ -555,9 +592,7 @@ public final class PolyClpRelationBuilder {
 
         if (composedCall) {
             PLPolyhedron composed = composeCallArgc(cPre, n, argc, calleeNonVoid, summary,
-                    modParams,
-                    Collections.<Integer, Integer>emptyMap(),
-                    Collections.<Integer, Integer>emptyMap());
+                    modParams, stackShares, localShares, stackAliases, localAliases);
             // Compose the post-call tail with composeTail (NOT compose): inside a
             // loop it suppresses the putfield growth bound over a free post-call
             // value. Re-introducing that bound here was unsound — a copy loop over a
@@ -761,6 +796,34 @@ public final class PolyClpRelationBuilder {
             Set<Integer> modified,
             Map<Integer, Integer> stackAliases,
             Map<Integer, Integer> localAliases) {
+        // Worst-case share sets (every caller slot may share a modified param) —
+        // the conservative default used by the public façade and the summary
+        // fixpoint. The builder's clause-(5) path supplies PRECISE share sets from
+        // the sharing analysis via the overload below (so a disjoint actual keeps
+        // its caller's cursor decrease — Example 1 vs 2).
+        int x = state.getSo() - argc;
+        Set<Integer> stackShares = modified.isEmpty()
+                ? Collections.<Integer>emptySet() : allBelow(Math.max(x, 0));
+        Set<Integer> localShares = modified.isEmpty()
+                ? Collections.<Integer>emptySet() : allBelow(n);
+        return composeCallArgc(state, n, argc, calleeNonVoid, calleeSummary, modified,
+                stackShares, localShares, stackAliases, localAliases);
+    }
+
+    /**
+     * Arity-explicit {@code extend^PL} with caller-supplied share sets. A caller
+     * variable preserves its path length (US/UL fires) unless it is in the
+     * corresponding share set — the slots the sharing analysis says MAY reach a
+     * modified parameter. Definite aliases of modified params still inherit the
+     * param's grown output length (MSA-out/MLA-out), regardless of the share sets.
+     */
+    static PLPolyhedron composeCallArgc(
+            PLPolyhedron state, int n, int argc, boolean calleeNonVoid,
+            PLPolyhedron calleeSummary,
+            Set<Integer> modified,
+            Set<Integer> stackShares, Set<Integer> localShares,
+            Map<Integer, Integer> stackAliases,
+            Map<Integer, Integer> localAliases) {
         int m = state.getSo();
         int x = m - argc;
         if (x < 0) return state;            // malformed frame: leave unchanged (sound)
@@ -774,21 +837,25 @@ public final class PolyClpRelationBuilder {
         boolean usable = calleeSummary != null
                 && calleeSummary.getLi() == argc
                 && calleeSummary.getSo() == csc
-                && !calleeSummary.isTop();
-        PLPolyhedron callT;
-        if (usable) {
-            // A callee that mutates no parameter preserves every caller variable
-            // (US/UL fire fully — this is what keeps a surviving `new` reference's
-            // length across an inner call); otherwise take the sound worst case
-            // (all slots may share a modified param, US/UL skipped) and rely on the
-            // definite aliases for MSA/MLA(-out).
-            Set<Integer> stackShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(x);
-            Set<Integer> localShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(n);
-            callT = ExtendPL.of(n, x, pEff, calleeSummary, modified,
-                    stackShares, localShares, stackAliases, localAliases);
-        } else {
-            callT = ExtendPL.of(n, x, pEff, PLPolyhedron.top(argc, 0, 0, csc));
-        }
+                && !calleeSummary.isTop()
+                && !calleeSummary.isBottom();
+        // Even without a usable summary (⊤/⊥/unknown callee) we still apply the
+        // aliasing-aware extend with a ⊤ body: a heap-mutating callee's growth must
+        // reach its caller-aliased variables (MSA-out) and its may-share variables
+        // must be havoced — dropping that (plain ⊤ extend) is what made a diverging
+        // traversal spuriously rankable. The ⊤ body carries argc unconstrained
+        // output locals so the MSA-out/MLA-out constraints (which reference the
+        // callee param-output locals Tl_k, k < argc) have variables to bind — with
+        // a 0-output-local ⊤ they would reference a non-existent variable (Apron
+        // "no such variable"). Unconstrained Tl_k = the aliased var's new length is
+        // unknown, which is the sound worst case.
+        PLPolyhedron body = usable ? calleeSummary : PLPolyhedron.top(argc, 0, argc, csc);
+        // The aliasing extend needs the body's param-output locals; if a summary
+        // unexpectedly lacks them, fall back to the no-alias conservative extend.
+        PLPolyhedron callT = body.getLo() >= argc
+                ? ExtendPL.of(n, x, pEff, body, modified,
+                        stackShares, localShares, stackAliases, localAliases)
+                : ExtendPL.of(n, x, pEff, body);
         return state.seqCompose(callT);
     }
 
@@ -797,6 +864,21 @@ public final class PolyClpRelationBuilder {
         Set<Integer> s = new LinkedHashSet<Integer>();
         for (int i = 0; i < bound; i++) s.add(Integer.valueOf(i));
         return s;
+    }
+
+    /**
+     * Definite-alias (value-numbering) frame at a call site: the block's entry
+     * names advanced over the instructions preceding the call, so two slots holding
+     * the same value share a name (the MSA/MLA/MSA-out source for {@code extend^PL}).
+     * Falls back to an all-distinct frame when no entry numbering is available.
+     */
+    private static ReturnSummaries.Vn callSiteVn(EmitCtx ctx, BasicBlock block,
+            int callIdx, int mIn) {
+        ReturnSummaries.Vn base = ctx.entryVn != null ? ctx.entryVn.get(block) : null;
+        ReturnSummaries.Vn vn = base != null ? base.copy() : new ReturnSummaries.Vn(ctx.n, mIn);
+        List<BytecodeInstruction> instrs = block.getInstructions();
+        for (int i = 0; i < callIdx && i < instrs.size(); i++) vn.apply(instrs.get(i));
+        return vn;
     }
 
     /**
@@ -881,17 +963,23 @@ public final class PolyClpRelationBuilder {
          *  Used to constant-fold {@code iload <const-local>} (see {@link
          *  #constantIntLocals} / {@link #denot}). */
         final Map<Integer, Integer> constLocals;
+        /** Heap-mutation effects (per callee) + per-block definite-alias frames,
+         *  for the clause-(5) extend^PL call composition (Def 44 MSA/MLA/US/UL). */
+        final CyclicityEffects.Summary cycEffects;
+        final Map<BasicBlock, ReturnSummaries.Vn> entryVn;
 
         EmitCtx(CFG cfg, Map<BasicBlock, Integer> stackAt, Map<BasicBlock, Integer> predCounts,
                 BasicBlock entry, int n, boolean methodNonVoid, String mName, ClpPlContext context,
                 BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
                 BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
-                Map<Integer, Integer> constLocals) {
+                Map<Integer, Integer> constLocals,
+                CyclicityEffects.Summary cycEffects,
+                Map<BasicBlock, ReturnSummaries.Vn> entryVn) {
             this.cfg = cfg; this.stackAt = stackAt; this.predCounts = predCounts;
             this.entry = entry; this.n = n; this.methodNonVoid = methodNonVoid;
             this.mName = mName; this.context = context; this.cyclicity = cyclicity;
             this.sharing = sharing; this.aliasing = aliasing; this.typing = typing;
-            this.constLocals = constLocals;
+            this.constLocals = constLocals; this.cycEffects = cycEffects; this.entryVn = entryVn;
         }
 
         /** A block inlinable into its single predecessor's edge. */

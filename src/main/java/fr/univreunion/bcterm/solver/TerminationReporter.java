@@ -98,17 +98,25 @@ public final class TerminationReporter {
         involved.addAll(entryPreds.keySet());
         involved.addAll(blockPreds.keySet());
         for (Method m : involved) {
-            boolean mightDiverge = anyUnknown(entryPreds.get(m), verdict);
-            if (!mightDiverge) {
-                kinds.put(m, Kind.TERMINATES);
-                continue;
-            }
+            // A method introduces non-termination if one of its OWN block predicates
+            // lies on a call-graph cycle and is unprovable. Under the faithful Def 53
+            // clause-(5) encoding the complete call carries NO m_callee atom, so a
+            // callee's method-entry predicate m_<callee> is no longer reachable from
+            // its caller — only the callee's block predicates are (via the divergent
+            // clause (6)). Hence own-loop detection must drive the verdict directly,
+            // not merely refine an entry-predicate "might diverge" that the composed
+            // encoding can leave unreachable.
             boolean ownLoop = false;
             for (String b : orEmpty(blockPreds.get(m))) {
                 if (onCycle.contains(b) && verdict.get(b) == TerminationResult.UNKNOWN) {
                     ownLoop = true;
                     break;
                 }
+            }
+            boolean mightDiverge = ownLoop || anyUnknown(entryPreds.get(m), verdict);
+            if (!mightDiverge) {
+                kinds.put(m, Kind.TERMINATES);
+                continue;
             }
             kinds.put(m, ownLoop ? Kind.INTRODUCES : Kind.INHERITS);
         }

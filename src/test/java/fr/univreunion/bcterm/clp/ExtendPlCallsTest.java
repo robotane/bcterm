@@ -45,22 +45,15 @@ public class ExtendPlCallsTest {
     }
 
     @Test
-    public void optInRemovesFallthroughPredicates() throws Exception {
+    public void compositionIsTheSoleEncoding_noFallthroughPredicates() throws Exception {
         Program p = load();
-
-        String delegated = ClpPlExporter.export(p);            // flag off
-        String inlined;
-        boolean saved = PolyClpRelationBuilder.extendPlCalls;
-        PolyClpRelationBuilder.extendPlCalls = true;
-        try {
-            inlined = ClpPlExporter.export(p);
-        } finally {
-            PolyClpRelationBuilder.extendPlCalls = saved;
-        }
-
-        assertTrue("opt-in must fire: fewer _ft predicates than delegation ("
-                        + countFt(inlined) + " vs " + countFt(delegated) + ")",
-                countFt(inlined) < countFt(delegated));
+        // The faithful TOPLAS Def 53 clause (5) composes every call via extend^PL
+        // and continues in a single clause — the m_callee + _ft delegation is gone,
+        // so the export carries NO _ft fallthrough predicate at all.
+        String clp = ClpPlExporter.export(p);
+        assertEquals("Def 53 composition leaves no _ft delegation predicate (found "
+                        + countFt(clp) + ")",
+                0, countFt(clp));
     }
 
     @Test

@@ -75,29 +75,34 @@ public class ExportTest {
      */
     @Test
     public void test_clause6_divergentCall_expandCallsInitFirstBlock() {
-        // expand block 4 calls <init>; clause #6 must call b__init__1 directly
-        assertTrue("expand must contain divergent call b__init__1",
+        // expand block 4 calls <init>; faithful TOPLAS Def 53: clause (6) enters
+        // the callee's first block b__init__1 directly, while clause (5) composes
+        // the call (extend^PL) and continues to the follower with NO m__init_ atom.
+        assertTrue("expand must contain divergent call b__init__1 (clause 6)",
                 clp.contains("b__init__1("));
-
-        // The divergent clause has the SAME head as clause #5 but calls b__init__1 not m__init_
-        // Verify both are present for the expand method
         String expandSection = extractMethodSection(clp, "% Method expand");
-        assertTrue("expand clause #5: calls m__init_",  expandSection.contains("m__init_"));
-        assertTrue("expand clause #6: calls b__init__1", expandSection.contains("b__init__1"));
+        assertTrue("expand clause (6): divergent call to b__init__1",
+                expandSection.contains("b__init__1"));
+        assertFalse("expand clause (5) is composed: no m__init_ delegation atom",
+                expandSection.contains("m__init_"));
     }
 
     @Test
     public void test_clause6_divergentCall_mainCycleCallsExpandFirstBlock() {
+        // Def 53: the call to expand is composed in clause (5) (no m_expand atom);
+        // clause (6) enters expand's first block b_expand_1 directly.
         String mainCycleSection = extractMethodSection(clp, "% Method main_cycle");
-        assertTrue("main_cycle clause #5: calls m_expand",  mainCycleSection.contains("m_expand"));
-        assertTrue("main_cycle clause #6: calls b_expand_1", mainCycleSection.contains("b_expand_1"));
+        assertTrue("main_cycle clause (6): calls b_expand_1", mainCycleSection.contains("b_expand_1"));
+        assertFalse("main_cycle clause (5) is composed: no m_expand delegation atom",
+                mainCycleSection.contains("m_expand"));
     }
 
     @Test
     public void test_clause6_divergentCall_mainTermCallsExpandFirstBlock() {
         String mainTermSection = extractMethodSection(clp, "% Method main_term");
-        assertTrue("main_term clause #5: calls m_expand",  mainTermSection.contains("m_expand"));
-        assertTrue("main_term clause #6: calls b_expand_1", mainTermSection.contains("b_expand_1"));
+        assertTrue("main_term clause (6): calls b_expand_1", mainTermSection.contains("b_expand_1"));
+        assertFalse("main_term clause (5) is composed: no m_expand delegation atom",
+                mainTermSection.contains("m_expand"));
     }
 
     // -----------------------------------------------------------------------

@@ -123,35 +123,61 @@ public class TerminationCasesTest {
 
     // -----------------------------------------------------------------------
     // Structural guard (no cTI) — regression test for the loop putfield-growth
-    // fix. In copyUntilNull's loop body the cursor getfield must be non-strict
-    // in the cyclic context and strict in the acyclic one, and the loop's
-    // post-call tail (_ft) must NOT carry a free-value growth bound (a free SI
-    // variable there derails cTI's ranking; see PolyClpRelationBuilder).
+    // fix, on the faithful TOPLAS Def 53 clause (5): the call is composed
+    // (extend^PL) into the SINGLE recursive loop-body clause — no _ft split — and
+    // that clause must keep a context-sensitive cursor decrease (non-strict cyclic,
+    // strict acyclic) and NOT carry a free-value growth bound (a free input-stack
+    // SI there derails cTI's ranking; see PolyClpRelationBuilder).
     // -----------------------------------------------------------------------
+
+    /**
+     * Constraint block of the COMPOSED (recursive) clause of a call-block head —
+     * the second clause emitted for it, the first being the Def 53 divergent
+     * clause (6) that enters the callee's first block.
+     */
+    private static String composedConstraintOf(String headFunctor) {
+        // Match clause HEADS only (functor at the start of a line), not body-atom
+        // occurrences of the same functor in another clause's body. The divergent
+        // clause (6) is emitted first, the composed clause (5) second.
+        String marker = "\n" + headFunctor;
+        int h1 = clp.indexOf(marker);
+        assertTrue(headFunctor + " divergent clause must be present", h1 >= 0);
+        int h2 = clp.indexOf(marker, h1 + 1);
+        assertTrue(headFunctor + " composed clause must be present", h2 >= 0);
+        int open = clp.indexOf('{', h2);
+        int close = clp.indexOf('}', open);
+        assertTrue(headFunctor + " composed clause must have a constraint block",
+                open >= 0 && close > open);
+        return clp.substring(open + 1, close);
+    }
 
     @Test
     public void structural_copyUntilNull_loopCursorDecrease() {
         // cyclic context [1]: non-strict cursor (LI2 - LO2 >= 0), no strict form.
-        String cyclic = constraintBlockOf("b_copyUntilNull_4__nc_l1__sj_0_1_ft(");
+        String cyclic = composedConstraintOf("b_copyUntilNull_4__nc_l1__sj_0_1(");
         assertTrue("cyclic copyUntilNull keeps a non-strict cursor bound",
                 cyclic.contains("LI2 - LO2 >= 0"));
         assertFalse("cyclic copyUntilNull must NOT have a strict cursor decrease",
                 cyclic.contains("LI2 - LO2 - 1 >= 0"));
         // acyclic context [0, 1]: strict cursor decrease (LI2 - LO2 - 1 >= 0).
-        String acyclic = constraintBlockOf("b_copyUntilNull_4__nc_l0_l1__sj_0_1_ft(");
+        String acyclic = composedConstraintOf("b_copyUntilNull_4__nc_l0_l1__sj_0_1(");
         assertTrue("acyclic copyUntilNull has a strict cursor decrease",
                 acyclic.contains("LI2 - LO2 - 1 >= 0"));
     }
 
     @Test
     public void structural_copyUntilNull_noFreeValueGrowthInLoop() {
-        // The loop _ft tail's growth bound over the freshly-built node (a free
-        // post-call value) must be suppressed: its constraint block references
-        // only locals/outputs, never an input-stack SI value.
-        assertFalse("cyclic copyUntilNull loop tail must drop the free-value growth bound",
-                constraintBlockOf("b_copyUntilNull_4__nc_l1__sj_0_1_ft(").contains("SI"));
-        assertFalse("acyclic copyUntilNull loop tail must drop the free-value growth bound",
-                constraintBlockOf("b_copyUntilNull_4__nc_l0_l1__sj_0_1_ft(").contains("SI"));
+        // The composed loop-body clause must not carry a free-value growth bound
+        // over the freshly-built node: the only input-stack (SI) references allowed
+        // are benign non-negativity bounds (SIk >= 0); no SI may feed a growth
+        // inequality on the cursor output.
+        for (String head : new String[]{
+                "b_copyUntilNull_4__nc_l1__sj_0_1(",
+                "b_copyUntilNull_4__nc_l0_l1__sj_0_1("}) {
+            String body = composedConstraintOf(head).replaceAll("SI\\d+ >= 0", "");
+            assertFalse(head + " composed loop clause must drop the free-value growth bound",
+                    body.contains("SI"));
+        }
     }
 
     @Test

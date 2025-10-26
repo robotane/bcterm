@@ -135,7 +135,7 @@ public final class ClpPlExporter {
                     // (ClpPlRelationBuilder) is retained for comparison/regression only.
                     List<ClpPlClause> clauses = PolyClpRelationBuilder.build(
                             method, locals, cyclicity, sharing, aliasing, typing, context,
-                            resolver, program, returnSummaries);
+                            resolver, program, returnSummaries, cycEffects);
                     for (ClpPlClause clause : clauses) {
                         methodSb.append(clause).append('\n');
                     }
