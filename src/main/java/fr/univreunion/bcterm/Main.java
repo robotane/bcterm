@@ -283,22 +283,27 @@ public final class Main {
     private static java.util.Set<String> certifyUniversalCallees(Program program) {
         java.util.Set<String> saved = PolyClpRelationBuilder.droppableCallees;
         PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
+        // Collect the candidate callees (those at composed-eligible sites) DURING the
+        // pass-1 export, so we prove only that small set — not every method.
+        PolyClpRelationBuilder.dropCandidates = new java.util.LinkedHashSet<String>();
         java.util.Set<String> certified = new java.util.LinkedHashSet<String>();
         try {
             File tmp = File.createTempFile("bcterm-pass1-", ".pl");
             tmp.deleteOnExit();
             try (PrintWriter pw = new PrintWriter(tmp)) { pw.print(ClpPlExporter.export(program)); }
+            java.util.Set<String> candidates =
+                    new java.util.LinkedHashSet<String>(PolyClpRelationBuilder.dropCandidates);
             BinTermProver cti = new BinTermProver();
-            for (Method m : program.getMethods().values()) {
-                if (m.isUnsupported()) continue;
-                if (cti.prove(tmp, "m_" + m.functorBase()) == TerminationResult.TERMINATES) {
-                    certified.add(m.functorBase());
+            for (String base : candidates) {
+                if (cti.prove(tmp, "m_" + base) == TerminationResult.TERMINATES) {
+                    certified.add(base);
                 }
             }
         } catch (IOException e) {
             return java.util.Collections.emptySet();
         } finally {
             PolyClpRelationBuilder.droppableCallees = saved;
+            PolyClpRelationBuilder.dropCandidates = null;
         }
         return certified;
     }

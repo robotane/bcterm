@@ -405,6 +405,17 @@ public final class PolyClpRelationBuilder {
      */
     public static java.util.Set<String> droppableCallees = java.util.Collections.emptySet();
 
+    /**
+     * When non-null, the builder records into it the {@code functorBase()} of every
+     * callee that sits at a composed-eligible site (where the divergent clause WOULD
+     * be dropped if the callee were certified universally terminating). Lets
+     * {@link fr.univreunion.bcterm.Main}'s first pass certify only this small set of
+     * candidate callees (e.g. {@code fact}, {@code access$000}) instead of every
+     * method — the difference between a couple of cTI calls and one per method.
+     * Set to a fresh collection before the pass-1 export, read after, then nulled.
+     */
+    public static java.util.Set<String> dropCandidates = null;
+
     /** Appends the method's return-output variable to an argument list when non-void. */
     private static List<String> withRet(List<String> args, boolean nonVoid) {
         if (!nonVoid) return args;
@@ -532,6 +543,9 @@ public final class PolyClpRelationBuilder {
         // is already in the composed polyhedron). A value-returning callee carries a
         // return-output slot, bound by the callee (the divergent path never uses it).
         Method calleeMethod = lookup(program, call);
+        if (composedCall && calleeMethod != null && dropCandidates != null) {
+            dropCandidates.add(calleeMethod.functorBase());
+        }
         boolean dropDivergent = composedCall && calleeMethod != null
                 && droppableCallees.contains(calleeMethod.functorBase());
         if (!dropDivergent) {
