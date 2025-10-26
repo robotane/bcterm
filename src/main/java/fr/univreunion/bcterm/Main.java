@@ -9,6 +9,7 @@ import java.util.Map;
 
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ItsExporter;
+import fr.univreunion.bcterm.clp.PolyClpRelationBuilder;
 import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
@@ -76,6 +77,19 @@ public final class Main {
         }
 
         Program program = ClassFileImporter.fromFile(classFile);
+
+        // --- Def 50/51 first pass: certify universally terminating callees ---
+        // When the composed extend^PL encoding is on, a call to a callee that
+        // terminates for EVERY input can have its divergent clause dropped (sound:
+        // such a callee never causes divergence), which lets cTI rank a
+        // loop-with-call traversal. We certify those callees here over the FULL,
+        // sound CLP (all divergent clauses present) by proving each m_<method> in
+        // the default = most-general context. The set is then consumed by the real
+        // export below. Off → set stays empty → encoding unchanged.
+        if (PolyClpRelationBuilder.extendPlCalls && backend != Backend.IRANKFINDER
+                && BinTermProver.findCtiSrc() != null) {
+            PolyClpRelationBuilder.droppableCallees = certifyUniversalCallees(program);
+        }
 
         // --- CLP(PL) export (always; the cTI artifact + paper-faithful output) ---
         File plFile = siblingFile(classFile, ".pl");
@@ -256,6 +270,39 @@ public final class Main {
      * lacks, so they prove list/tree traversals for acyclic inputs. Returns
      * {@code true} as soon as one proves.
      */
+    /**
+     * Def 50/51 first pass: the {@code functorBase()}s of methods that terminate
+     * for EVERY input — their default-context predicate {@code m_<base>} proves
+     * terminating over the full, sound CLP (all divergent clauses present). These
+     * are exactly the callees whose divergent clause the composed extend^PL path
+     * may soundly drop (a universally terminating callee can never cause the caller
+     * to diverge). Best-effort: any I/O failure yields an empty set, leaving the
+     * encoding unchanged. Runs cTI once per method, so only when {@code extendPlCalls}
+     * is on.
+     */
+    private static java.util.Set<String> certifyUniversalCallees(Program program) {
+        java.util.Set<String> saved = PolyClpRelationBuilder.droppableCallees;
+        PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
+        java.util.Set<String> certified = new java.util.LinkedHashSet<String>();
+        try {
+            File tmp = File.createTempFile("bcterm-pass1-", ".pl");
+            tmp.deleteOnExit();
+            try (PrintWriter pw = new PrintWriter(tmp)) { pw.print(ClpPlExporter.export(program)); }
+            BinTermProver cti = new BinTermProver();
+            for (Method m : program.getMethods().values()) {
+                if (m.isUnsupported()) continue;
+                if (cti.prove(tmp, "m_" + m.functorBase()) == TerminationResult.TERMINATES) {
+                    certified.add(m.functorBase());
+                }
+            }
+        } catch (IOException e) {
+            return java.util.Collections.emptySet();
+        } finally {
+            PolyClpRelationBuilder.droppableCallees = saved;
+        }
+        return certified;
+    }
+
     private static boolean proveAcyclicContext(BinTermProver cti, File plFile, Method m) {
         for (String pred : acyclicContextPredicates(plFile, "m_" + m.functorBase())) {
             if (cti.prove(plFile, pred) == TerminationResult.TERMINATES) return true;

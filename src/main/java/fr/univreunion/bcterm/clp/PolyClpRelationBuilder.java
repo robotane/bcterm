@@ -386,7 +386,24 @@ public final class PolyClpRelationBuilder {
      * corpus, but several structural tests still pin the delegation encoding —
      * updating those is step 3 (the default switch + {@code _ft} removal).
      */
-    static boolean extendPlCalls = Boolean.getBoolean("bcterm.extendPlCalls");
+    public static boolean extendPlCalls = Boolean.getBoolean("bcterm.extendPlCalls");
+
+    /**
+     * Method {@code functorBase()}s of callees proven to terminate for EVERY input
+     * (universally terminating). In the composed {@code extend^PL} path, a call to
+     * such a callee has its divergent clause (clause 6) dropped: a universally
+     * terminating callee can never cause the caller to diverge, so the obligation
+     * is vacuous, and removing the free-variable callee atom from the caller's loop
+     * lets cTI rank the loop (a loop-with-call traversal such as
+     * {@code FactSumList.factSum → fact} or {@code LinkedList.size → access$000}).
+     *
+     * <p>Populated by a sound first pass (the full CLP with all divergent clauses,
+     * over which cTI proves each {@code m_method} in the most general / default
+     * context = all inputs). Empty by default ⇒ no clause is dropped, the encoding
+     * stays exactly as before. Set only by {@link fr.univreunion.bcterm.Main}'s
+     * two-pass orchestration when {@link #extendPlCalls} is on.
+     */
+    public static java.util.Set<String> droppableCallees = java.util.Collections.emptySet();
 
     /** Appends the method's return-output variable to an argument list when non-void. */
     private static List<String> withRet(List<String> args, boolean nonVoid) {
@@ -493,24 +510,37 @@ public final class PolyClpRelationBuilder {
         Set<BasicBlock> succs = cfg.successorsOf(block);
         Set<Integer> modParams = modifiedParams(program, call, p);
 
-        // Clause 6 — divergent call: enter the callee's first block directly. A
-        // value-returning callee carries a return-output slot, bound by the
-        // callee (the divergent path never uses it).
-        emitDivergentClause(result, functor, head, emPre, target, calleeArgs,
-                calleeNonVoid, fresh);
-
         // Opt-in (Def 50/51): bake the callee summary into the block polyhedron via
         // extend^PL and emit a SINGLE complete-call clause — no m_callee atom, no
         // _ft split, and the call result's path length is carried by the polyhedron
         // (so a post-call putfield over it keeps its growth bound). Fires only for a
         // single-call block with a usable summary; otherwise fall through to CLP
-        // delegation. Clause 6 above still captures a non-terminating callee.
+        // delegation.
         PLPolyhedron summary = returnSummaries == null ? null
                 : returnSummaries.get(target.methodFunctor);
-        if (extendPlCalls && !call.isStatic() && isOnlyCall(instrs, callIdx)
-                && usableSummary(summary, p, calleeNonVoid)
-                && actualsAcyclic(cyclicity, block, callIdx, p)) {
-            PLPolyhedron composed = composeCall(cPre, n, p, calleeNonVoid, summary,
+        boolean composedCall = extendPlCalls && isOnlyCall(instrs, callIdx)
+                && usableSummary(summary, argc, calleeNonVoid)
+                && actualsAcyclic(cyclicity, block, callIdx, argc);
+
+        // Clause 6 — divergent call: enter the callee's first block directly, so a
+        // non-terminating callee makes the caller non-terminating. The composed
+        // path keeps this clause UNLESS the callee is a certified universally
+        // terminating method ({@link #droppableCallees}): a callee that terminates
+        // for every input cannot be a source of divergence, so dropping its
+        // divergent clause is sound — and it removes the free-variable callee atom
+        // on the caller's loop that defeats cTI's level mapping (the cursor decrease
+        // is already in the composed polyhedron). A value-returning callee carries a
+        // return-output slot, bound by the callee (the divergent path never uses it).
+        Method calleeMethod = lookup(program, call);
+        boolean dropDivergent = composedCall && calleeMethod != null
+                && droppableCallees.contains(calleeMethod.functorBase());
+        if (!dropDivergent) {
+            emitDivergentClause(result, functor, head, emPre, target, calleeArgs,
+                    calleeNonVoid, fresh);
+        }
+
+        if (composedCall) {
+            PLPolyhedron composed = composeCallArgc(cPre, n, argc, calleeNonVoid, summary,
                     modParams,
                     Collections.<Integer, Integer>emptyMap(),
                     Collections.<Integer, Integer>emptyMap());
@@ -692,13 +722,43 @@ public final class PolyClpRelationBuilder {
             Set<Integer> modified,
             Map<Integer, Integer> stackAliases,
             Map<Integer, Integer> localAliases) {
+        // Receiver-call façade: a virtual/special call consumes p+1 actuals (this
+        // + p params). Delegates to the arity-explicit core. Pins the public Def 44
+        // contract the ComposeCallTest suite exercises.
+        return composeCallArgc(state, n, p + 1, calleeNonVoid, calleeSummary,
+                modified, stackAliases, localAliases);
+    }
+
+    /**
+     * Arity-explicit {@code extend^PL} call composition: {@code argc} is the exact
+     * number of actuals the call consumes (p+1 for a virtual/special call, p for a
+     * static one — no receiver). Generalises {@link #composeCall} so the static
+     * loop-with-call traversals (FactSumList.factSum → fact, LinkedList.size →
+     * access$000) compose into a single self-recursive predicate instead of the
+     * {@code _ft} split cTI cannot rank.
+     *
+     * <p>The callee's {@code argc} inputs map to {@code li0..li_{argc-1}}; param
+     * indices in {@code modified}/{@code *Aliases} are in this 0-based actual order
+     * (the receiver, when present, is index 0), matching {@link #modifiedParams}.
+     */
+    static PLPolyhedron composeCallArgc(
+            PLPolyhedron state, int n, int argc, boolean calleeNonVoid,
+            PLPolyhedron calleeSummary,
+            Set<Integer> modified,
+            Map<Integer, Integer> stackAliases,
+            Map<Integer, Integer> localAliases) {
         int m = state.getSo();
-        int x = m - (p + 1);
+        int x = m - argc;
         if (x < 0) return state;            // malformed frame: leave unchanged (sound)
         int csc = calleeNonVoid ? 1 : 0;
+        // ExtendPL's `p` argument means "callee has p+1 inputs / param indices 0..p".
+        // For argc actuals that is pEff = argc - 1 — there is no receiver-specific
+        // logic inside ExtendPL, so a static call (argc = p) and a virtual call
+        // (argc = p+1) share the same composition with the right pEff.
+        int pEff = argc - 1;
 
         boolean usable = calleeSummary != null
-                && calleeSummary.getLi() == p + 1
+                && calleeSummary.getLi() == argc
                 && calleeSummary.getSo() == csc
                 && !calleeSummary.isTop();
         PLPolyhedron callT;
@@ -710,10 +770,10 @@ public final class PolyClpRelationBuilder {
             // definite aliases for MSA/MLA(-out).
             Set<Integer> stackShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(x);
             Set<Integer> localShares = modified.isEmpty() ? Collections.<Integer>emptySet() : allBelow(n);
-            callT = ExtendPL.of(n, x, p, calleeSummary, modified,
+            callT = ExtendPL.of(n, x, pEff, calleeSummary, modified,
                     stackShares, localShares, stackAliases, localAliases);
         } else {
-            callT = ExtendPL.of(n, x, p, PLPolyhedron.top(p + 1, 0, 0, csc));
+            callT = ExtendPL.of(n, x, pEff, PLPolyhedron.top(argc, 0, 0, csc));
         }
         return state.seqCompose(callT);
     }
@@ -738,13 +798,13 @@ public final class PolyClpRelationBuilder {
      * {@code m_callee} call keeps the cyclic case correctly UNKNOWN.
      */
     private static boolean actualsAcyclic(BytecodeCyclicityAnalysis.Result cyclicity,
-            BasicBlock block, int callIdx, int p) {
+            BasicBlock block, int callIdx, int argc) {
         if (cyclicity == null) return false;
         NC nc = cyclicity.before(block, callIdx);
         List<String> stk = cyclicity.stackBefore(block, callIdx);
-        if (nc == null || stk == null || stk.size() < p + 1) return false;
-        for (int k = 0; k < p + 1; k++) {
-            String name = stk.get(stk.size() - 1 - k);   // the top p+1 stack entries
+        if (nc == null || stk == null || stk.size() < argc) return false;
+        for (int k = 0; k < argc; k++) {
+            String name = stk.get(stk.size() - 1 - k);   // the top argc stack entries
             if (name == null || !nc.contains(name)) return false;
         }
         return true;
@@ -765,10 +825,10 @@ public final class PolyClpRelationBuilder {
      * an unconstrained result — strictly weaker than CLP delegation (which calls
      * the callee's own precise predicate) — so we fall back in that case.
      */
-    private static boolean usableSummary(PLPolyhedron summary, int p, boolean calleeNonVoid) {
+    private static boolean usableSummary(PLPolyhedron summary, int argc, boolean calleeNonVoid) {
         int csc = calleeNonVoid ? 1 : 0;
         return summary != null
-                && summary.getLi() == p + 1
+                && summary.getLi() == argc
                 && summary.getSo() == csc
                 && !summary.isTop()
                 && !summary.isBottom();
