@@ -78,22 +78,29 @@ public final class Main {
 
         Program program = ClassFileImporter.fromFile(classFile);
 
-        // --- Def 50/51 first pass: certify universally terminating callees ---
-        // When the composed extend^PL encoding is on, a call to a callee that
-        // terminates for EVERY input can have its divergent clause dropped (sound:
-        // such a callee never causes divergence), which lets cTI rank a
-        // loop-with-call traversal. We certify those callees here over the FULL,
-        // sound CLP (all divergent clauses present) by proving each m_<method> in
-        // the default = most-general context. The set is then consumed by the real
-        // export below. Off → set stays empty → encoding unchanged.
-        if (PolyClpRelationBuilder.extendPlCalls && backend != Backend.IRANKFINDER
-                && BinTermProver.findCtiSrc() != null) {
-            PolyClpRelationBuilder.droppableCallees = certifyUniversalCallees(program);
-        }
-
         // --- CLP(PL) export (always; the cTI artifact + paper-faithful output) ---
+        // The faithful Def 53 clause (5)/(6) encoding is unconditional. On top of it,
+        // the divergent-clause DROP (sound cTI analogue of BinTerm's per-SCC ranking)
+        // is on by default: a first cTI pass over the FULL sound CLP certifies which
+        // callees terminate for EVERY input (their clause (6) is then redundant and
+        // omitted, letting cTI rank a loop-with-call traversal). Skipped for the ITS
+        // backend or when cTI is absent, and disable-able with -Dbcterm.divergentDrop=false.
         File plFile = siblingFile(classFile, ".pl");
-        try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
+        boolean dropOn = PolyClpRelationBuilder.divergentDrop
+                && backend != Backend.IRANKFINDER && BinTermProver.findCtiSrc() != null;
+        if (dropOn) {
+            // Pass 1 writes the full sound CLP to plFile and returns the certified
+            // callees. Only if some callee qualifies do we re-export with drops —
+            // otherwise plFile already holds the correct (drop-free) program.
+            java.util.Set<String> certified = certifyUniversalCallees(program, plFile);
+            if (!certified.isEmpty()) {
+                PolyClpRelationBuilder.droppableCallees = certified;
+                try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
+                PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
+            }
+        } else {
+            try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
+        }
         System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
@@ -271,16 +278,17 @@ public final class Main {
      * {@code true} as soon as one proves.
      */
     /**
-     * Def 50/51 first pass: the {@code functorBase()}s of methods that terminate
-     * for EVERY input — their default-context predicate {@code m_<base>} proves
-     * terminating over the full, sound CLP (all divergent clauses present). These
-     * are exactly the callees whose divergent clause the composed extend^PL path
-     * may soundly drop (a universally terminating callee can never cause the caller
-     * to diverge). Best-effort: any I/O failure yields an empty set, leaving the
-     * encoding unchanged. Runs cTI once per method, so only when {@code extendPlCalls}
-     * is on.
+     * Def 50/51 first pass: writes the FULL sound CLP (all divergent clauses present)
+     * to {@code plFile} and returns the {@code functorBase()}s of the callees that
+     * terminate for EVERY input — their default-context predicate {@code m_<base>}
+     * proves terminating over that CLP. Those are exactly the callees whose divergent
+     * clause (6) may be soundly dropped (a universally terminating callee can never
+     * cause the caller to diverge). Only the small set of candidate callees collected
+     * at composed-eligible sites is proved, not every method. Best-effort: any I/O
+     * failure yields an empty set (no drop). When the returned set is empty, the CLP
+     * already in {@code plFile} is the final one (no re-export needed).
      */
-    private static java.util.Set<String> certifyUniversalCallees(Program program) {
+    private static java.util.Set<String> certifyUniversalCallees(Program program, File plFile) {
         java.util.Set<String> saved = PolyClpRelationBuilder.droppableCallees;
         PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
         // Collect the candidate callees (those at composed-eligible sites) DURING the
@@ -288,14 +296,12 @@ public final class Main {
         PolyClpRelationBuilder.dropCandidates = new java.util.LinkedHashSet<String>();
         java.util.Set<String> certified = new java.util.LinkedHashSet<String>();
         try {
-            File tmp = File.createTempFile("bcterm-pass1-", ".pl");
-            tmp.deleteOnExit();
-            try (PrintWriter pw = new PrintWriter(tmp)) { pw.print(ClpPlExporter.export(program)); }
+            try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
             java.util.Set<String> candidates =
                     new java.util.LinkedHashSet<String>(PolyClpRelationBuilder.dropCandidates);
             BinTermProver cti = new BinTermProver();
             for (String base : candidates) {
-                if (cti.prove(tmp, "m_" + base) == TerminationResult.TERMINATES) {
+                if (cti.prove(plFile, "m_" + base) == TerminationResult.TERMINATES) {
                     certified.add(base);
                 }
             }

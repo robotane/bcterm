@@ -16,18 +16,17 @@ import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
- * Step 2 of the Def 50/51 chantier: the opt-in {@code extend^PL} call encoding
- * ({@link PolyClpRelationBuilder#extendPlCalls}) bakes the callee summary into
- * the block polyhedron and emits a single complete-call clause instead of the
- * CLP delegation (clause 5 {@code m_callee} + {@code _ft}).
+ * The faithful TOPLAS Def 53 clause (5) {@code extend^PL} call composition (now the
+ * sole, unconditional call encoding) bakes the callee summary into the block
+ * polyhedron and continues in a single clause — no {@code m_callee} delegation, no
+ * {@code _ft} split.
  *
  * <p>Two properties are checked on {@code ReturnValueCases} (a method that calls
  * the value-returning {@code getTail()} and walks its result):
  * <ol>
- *   <li>the opt-in actually fires — the exported program has strictly fewer
- *       {@code _ft} fallthrough predicates than under delegation;</li>
+ *   <li>the encoding carries NO {@code _ft} fallthrough predicate at all;</li>
  *   <li>it preserves termination — cTI still proves {@code main_use_get_tail}
- *       and {@code main_last_tail} terminating with the call inlined.</li>
+ *       and {@code main_last_tail} terminating with the call composed.</li>
  * </ol>
  */
 public class ExtendPlCallsTest {
@@ -57,25 +56,20 @@ public class ExtendPlCallsTest {
     }
 
     @Test
-    public void optInPreservesTermination() throws Exception {
+    public void compositionPreservesTermination() throws Exception {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
         Program p = load();
 
-        String inlined;
-        boolean saved = PolyClpRelationBuilder.extendPlCalls;
-        PolyClpRelationBuilder.extendPlCalls = true;
-        try {
-            inlined = ClpPlExporter.export(p);
-        } finally {
-            PolyClpRelationBuilder.extendPlCalls = saved;
-        }
+        // The faithful Def 53 clause (5) composition (unconditional now) must keep
+        // a caller that traverses a value-returning call's result rankable.
+        String clp = ClpPlExporter.export(p);
         File plFile = File.createTempFile("bcterm-extendpl-", ".pl");
-        Files.write(plFile.toPath(), inlined.getBytes(StandardCharsets.UTF_8));
+        Files.write(plFile.toPath(), clp.getBytes(StandardCharsets.UTF_8));
 
         BinTermProver prover = new BinTermProver();
-        assertEquals("main_use_get_tail terminates under extend^PL inlining",
+        assertEquals("main_use_get_tail terminates under extend^PL composition",
                 TerminationResult.TERMINATES, prover.prove(plFile, "m_main_use_get_tail"));
-        assertEquals("main_last_tail terminates under extend^PL inlining",
+        assertEquals("main_last_tail terminates under extend^PL composition",
                 TerminationResult.TERMINATES, prover.prove(plFile, "m_main_last_tail"));
     }
 }

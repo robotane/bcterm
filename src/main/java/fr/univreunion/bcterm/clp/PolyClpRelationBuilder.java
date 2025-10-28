@@ -375,26 +375,22 @@ public final class PolyClpRelationBuilder {
 
     /**
      * Opt-in (Def 50/51): encode a call by baking the callee's body summary into
-     * the block polyhedron via {@code extend^PL} ({@link #composeCall}) and
-     * emitting a single complete-call clause, instead of the CLP delegation
-     * (clause 5 {@code m_callee} + {@code _ft}). The divergent clause 6 still
-     * captures a non-terminating callee.
+     * the divergent clause (6) when the callee is certified universally terminating
+     * (see {@link #droppableCallees}). This is the sound cTI analogue of BinTerm's
+     * per-SCC ranking — NOT a change of encoding (clauses (5) and (6) are always the
+     * faithful Def 53 ones), only the omission of a logically-redundant clause (6)
+     * for a callee that can never diverge. It recovers the paper's reported RESULTS
+     * (e.g. FactSumList.factSum terminates) that strict cTI cannot, because cTI
+     * rejects the free-variable callee atom clause (6) puts on a caller's loop.
      *
-     * <p><b>Soundness conditions</b> (both found necessary by the corpus
-     * measurement — without them cyclic non-terminating programs were wrongly
-     * proved TERMINATES): the opt-in fires only for a single-call block whose
-     * callee has a usable (bounded, arity-matched) summary AND whose actual
-     * arguments are provably acyclic ({@link #actualsAcyclic} — a finite-length
-     * summary is invalid for a cyclic input), and the post-call tail is composed
-     * with {@link #composeTail} so a loop's putfield growth over a free value
-     * stays suppressed. Everything else falls back to delegation.
-     *
-     * <p>Toggle with {@code -Dbcterm.extendPlCalls=true} or by setting
-     * {@link #extendPlCalls} in a test. Default off: when on it is sound across the
-     * corpus, but several structural tests still pin the delegation encoding —
-     * updating those is step 3 (the default switch + {@code _ft} removal).
+     * <p>On by default. Disable with {@code -Dbcterm.divergentDrop=false} (or by
+     * setting this field in a test) for the strict, drop-free Def 53 encoding —
+     * then a loop-with-call traversal stays UNKNOWN under cTI, a documented prover
+     * limitation. Driving the drop is {@link fr.univreunion.bcterm.Main}'s two-pass
+     * (a first cTI pass over the full sound CLP certifies the universal callees).
      */
-    public static boolean extendPlCalls = Boolean.getBoolean("bcterm.extendPlCalls");
+    public static boolean divergentDrop =
+            Boolean.parseBoolean(System.getProperty("bcterm.divergentDrop", "true"));
 
     /**
      * Method {@code functorBase()}s of callees proven to terminate for EVERY input
@@ -407,9 +403,9 @@ public final class PolyClpRelationBuilder {
      *
      * <p>Populated by a sound first pass (the full CLP with all divergent clauses,
      * over which cTI proves each {@code m_method} in the most general / default
-     * context = all inputs). Empty by default ⇒ no clause is dropped, the encoding
-     * stays exactly as before. Set only by {@link fr.univreunion.bcterm.Main}'s
-     * two-pass orchestration when {@link #extendPlCalls} is on.
+     * context = all inputs). Empty ⇒ no clause is dropped (strict Def 53). Set only
+     * by {@link fr.univreunion.bcterm.Main}'s two-pass orchestration when
+     * {@link #divergentDrop} is on.
      */
     public static java.util.Set<String> droppableCallees = java.util.Collections.emptySet();
 
