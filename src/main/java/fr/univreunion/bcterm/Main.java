@@ -17,6 +17,7 @@ import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
+import fr.univreunion.bcterm.solver.ItsRankingProver;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
@@ -33,12 +34,14 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  *          → TERMINATES / UNKNOWN per method
  * </pre>
  *
- * <p>Usage: {@code bcterm <Example.class> [method] [--cti|--irankfinder|--portfolio] [--koat]}
+ * <p>Usage: {@code bcterm <Example.class> [method] [--cti|--irankfinder|--ranking|--portfolio] [--koat]}
  * <ul>
- *   <li>{@code --portfolio} (default): cTI first, iRankFinder as a fallback for the
- *       methods cTI leaves UNKNOWN.</li>
+ *   <li>{@code --portfolio} (default): cTI first, then the in-house linear-ranking
+ *       synthesiser, then iRankFinder, as fallbacks for the methods cTI leaves
+ *       UNKNOWN.</li>
  *   <li>{@code --cti}: cTI only (the paper-faithful CLP(PL) backend).</li>
- *   <li>{@code --irankfinder}: iRankFinder only (ranking-function backend).</li>
+ *   <li>{@code --irankfinder}: iRankFinder only (external ranking backend, needs Docker).</li>
+ *   <li>{@code --ranking}: in-house Farkas/ADFG lexicographic ranking only (no external tool).</li>
  *   <li>{@code --koat}: also write each method's KoAT-format ITS next to the .class.</li>
  * </ul>
  * The CLP(PL) source is always written to a {@code .pl} next to the {@code .class}.
@@ -47,7 +50,7 @@ public final class Main {
 
     private Main() {}
 
-    private enum Backend { CTI, IRANKFINDER, PORTFOLIO }
+    private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
     public static void main(String[] args) throws IOException {
         String classArg = null, methodFilter = null;
@@ -58,6 +61,7 @@ public final class Main {
         for (String a : args) {
             if (a.equals("--cti")) backend = Backend.CTI;
             else if (a.equals("--irankfinder") || a.equals("--irf")) backend = Backend.IRANKFINDER;
+            else if (a.equals("--ranking")) backend = Backend.RANKING;
             else if (a.equals("--portfolio")) backend = Backend.PORTFOLIO;
             else if (a.equals("--koat")) dumpKoat = true;
             else if (a.equals("--complexity")) complexity = true;
@@ -67,7 +71,7 @@ public final class Main {
         }
         if (classArg == null) {
             System.err.println("Usage: bcterm <Example.class> [method] "
-                    + "[--cti|--irankfinder|--portfolio] [--koat] [--complexity]");
+                    + "[--cti|--irankfinder|--ranking|--portfolio] [--koat] [--complexity]");
             System.exit(64);
         }
         File classFile = new File(classArg);
@@ -87,7 +91,8 @@ public final class Main {
         // backend or when cTI is absent, and disable-able with -Dbcterm.divergentDrop=false.
         File plFile = siblingFile(classFile, ".pl");
         boolean dropOn = PolyClpRelationBuilder.divergentDrop
-                && backend != Backend.IRANKFINDER && BinTermProver.findCtiSrc() != null;
+                && backend != Backend.IRANKFINDER && backend != Backend.RANKING
+                && BinTermProver.findCtiSrc() != null;
         if (dropOn) {
             // Pass 1 writes the full sound CLP to plFile and returns the certified
             // callees. Only if some callee qualifies do we re-export with drops —
@@ -121,8 +126,10 @@ public final class Main {
 
         BinTermProver cti = new BinTermProver();
         IRankFinderProver irf = new IRankFinderProver();
-        boolean irfAvailable = backend != Backend.CTI && IRankFinderProver.isAvailable();
-        if (backend != Backend.CTI && !irfAvailable) {
+        ItsRankingProver ranking = new ItsRankingProver();
+        boolean usesIrf = backend == Backend.IRANKFINDER || backend == Backend.PORTFOLIO;
+        boolean irfAvailable = usesIrf && IRankFinderProver.isAvailable();
+        if (usesIrf && !irfAvailable) {
             System.err.println("[BCTerm] iRankFinder image '" + IRankFinderProver.IMAGE
                     + "' not found — build it with:");
             System.err.println("           docker build -t " + IRankFinderProver.IMAGE
@@ -161,8 +168,15 @@ public final class Main {
                     break;
                 case IRANKFINDER:
                     result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
+                case RANKING:
+                    result = proveRanking(ranking, its, m.presentationName()); via = "ranking"; break;
                 default: { // PORTFOLIO — prefer an UNCONDITIONAL proof, then conditional.
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
+                    // In-house Farkas/ADFG ranking: free, local, lifts cTI's linear blind spots.
+                    if (result != TerminationResult.TERMINATES) {
+                        TerminationResult r2 = proveRanking(ranking, its, m.presentationName());
+                        if (r2 == TerminationResult.TERMINATES) { result = r2; via = "ranking"; }
+                    }
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r2 = proveIrf(irf, its, m.presentationName(), true);
                         if (r2 == TerminationResult.TERMINATES) { result = r2; via = "iRankFinder"; }
@@ -235,6 +249,13 @@ public final class Main {
         } catch (IOException e) {
             return ComplexityResult.UNAVAILABLE;
         }
+    }
+
+    /** Runs the in-house Farkas/ADFG ranking synthesiser on the method's ITS entry. */
+    private static TerminationResult proveRanking(ItsRankingProver ranking,
+            ItsExporter.Result its, String method) {
+        if (its == null) return TerminationResult.UNKNOWN;
+        return ranking.prove(its.its, its.entryByMethod.get(method));
     }
 
     /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */
