@@ -208,13 +208,26 @@ public final class FarkasRanking {
     private static Verdict rankScc(IntegerTransitionSystem its,
                                    Map<String, List<ItsLinearConstraint>> invariants,
                                    List<ItsTransition> cyclicTrans) {
-        // Locations of this SCC, in a stable order, each with a linear template.
+        // First the raw per-transition method (cheap; ranks single-block loops). If
+        // it fails — typically a multi-block diamond / nested loop where boundedness
+        // holds only after merging the body — retry on the cut-point loop summary.
+        if (rankTransitions(its, invariants, cyclicTrans) == Verdict.TERMINATES) return Verdict.TERMINATES;
+        List<ItsTransition> summary = LoopSummary.summarize(cyclicTrans);
+        if (summary == cyclicTrans) return Verdict.UNKNOWN;   // nothing new to try
+        if (DEBUG) System.err.println("  retry on loop summary (" + summary.size() + " transitions)");
+        return rankTransitions(its, invariants, summary);
+    }
+
+    /** ADFG peeling on a transition set: TERMINATES iff every transition is eventually oriented. */
+    private static Verdict rankTransitions(IntegerTransitionSystem its,
+                                   Map<String, List<ItsLinearConstraint>> invariants,
+                                   List<ItsTransition> transitions) {
         Set<String> locNames = new LinkedHashSet<String>();
-        for (ItsTransition t : cyclicTrans) { locNames.add(t.source().name()); locNames.add(t.target().name()); }
+        for (ItsTransition t : transitions) { locNames.add(t.source().name()); locNames.add(t.target().name()); }
         List<String> locs = new ArrayList<String>(locNames);
         java.util.Collections.sort(locs);
 
-        List<ItsTransition> active = new ArrayList<ItsTransition>(cyclicTrans);
+        List<ItsTransition> active = new ArrayList<ItsTransition>(transitions);
         while (!active.isEmpty()) {
             List<ItsTransition> strict = orientRound(its, invariants, locs, active);
             if (DEBUG) {
