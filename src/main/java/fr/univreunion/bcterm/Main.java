@@ -169,7 +169,13 @@ public final class Main {
                 case IRANKFINDER:
                     result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
                 case RANKING:
-                    result = proveRanking(ranking, its, m.presentationName()); via = "ranking"; break;
+                    result = proveRanking(ranking, its, m.presentationName()); via = "ranking";
+                    if (result != TerminationResult.TERMINATES && its != null) {
+                        TerminationResult r = ranking.proveAcyclic(its.its,
+                                its.entryByMethod.get(m.presentationName()));
+                        if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
+                    }
+                    break;
                 default: { // PORTFOLIO — prefer an UNCONDITIONAL proof, then conditional.
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
                     // In-house Farkas/ADFG ranking: free, local, lifts cTI's linear blind spots.
@@ -184,6 +190,15 @@ public final class Main {
                     if (result != TerminationResult.TERMINATES
                             && proveAcyclicContext(cti, plFile, m)) {
                         result = TerminationResult.TERMINATES; via = "cTI"; conditional = true;
+                    }
+                    // Acyclic-context ranking (BinTerm-style per-SCC): proves the
+                    // recursive list traversals cTI cannot even conditionally (e.g. reverse).
+                    if (result != TerminationResult.TERMINATES && its != null) {
+                        TerminationResult r3 = ranking.proveAcyclic(its.its,
+                                its.entryByMethod.get(m.presentationName()));
+                        if (r3 == TerminationResult.TERMINATES) {
+                            result = r3; via = "ranking"; conditional = true;
+                        }
                     }
                 }
             }

@@ -246,8 +246,20 @@ public final class PolyClpRelationBuilder {
                     String calleeEntry = resolveCalleeEntry(method, b, ci, call, n, mIn,
                             cyclicity, sharing, aliasing, typing, constLocals, callResolver);
                     if (calleeEntry != null) {
+                        // Divergent call (Def 53 clause 6): bind the callee's entry
+                        // arguments to the actual call arguments — exactly the CLP's
+                        // b_callee(SO_argBase…). Without this the recursive descent
+                        // (e.g. reverse on the tail) loses its decreasing argument and
+                        // no ranking can prove it. The pre-call composition is the
+                        // guard so the actuals (SO slots) are tied to the caller state.
+                        PLPolyhedron cPre = compose(b, n, mIn, 0, ci,
+                                cyclicity, sharing, aliasing, typing, constLocals);
+                        List<ItsLinearConstraint> argGuard =
+                                ItsConstraints.extract(cPre, "LI", "SI", "LO", "SO");
+                        List<ItsLinearExpression> argBind = divergentCallUpdates(
+                                cPre, call.getActualCount(), frameLocals, frameStack, havoc);
                         its.addTransition(new ItsTransition(src,
-                                new ItsLocation(calleeEntry, stateVars), noGuard, havoc));
+                                new ItsLocation(calleeEntry, stateVars), argGuard, argBind));
                     }
                 }
                 // Continuation: control returns to b's successors. Preserve the
@@ -361,6 +373,31 @@ public final class PolyClpRelationBuilder {
         List<ItsLinearExpression> e = new ArrayList<ItsLinearExpression>();
         for (String v : vars) e.add(ItsLinearExpression.variable(v));
         return e;
+    }
+
+    /**
+     * Updates for a divergent-call transition (Def 53 clause 6) into the callee's
+     * entry, over the global frame {@code (frameLocals, frameStack)}: the callee's
+     * first {@code argc} input locals receive the actual arguments — the top
+     * {@code argc} slots of the pre-call output stack {@code SO_argBase…} — exactly
+     * as the CLP's {@code b_callee(SO…)} does. The remaining callee locals are bound
+     * to 0 (uninitialised, overwritten before use in valid bytecode — sound, and
+     * cTI's specialised semantics forbids free variables in a call) and the callee's
+     * entry operand stack is empty (0). Falls back to {@code havoc} if the actuals
+     * are not on the stack as expected.
+     */
+    private static List<ItsLinearExpression> divergentCallUpdates(
+            PLPolyhedron cPre, int argc, int frameLocals, int frameStack,
+            List<ItsLinearExpression> havoc) {
+        int argBase = cPre.getSo() - argc;
+        if (argBase < 0) return havoc;
+        List<ItsLinearExpression> upd = new ArrayList<ItsLinearExpression>();
+        for (int k = 0; k < frameLocals; k++) {
+            upd.add(k < argc ? ItsLinearExpression.variable("SO" + (argBase + k))
+                             : ItsLinearExpression.constant(0));
+        }
+        for (int k = 0; k < frameStack; k++) upd.add(ItsLinearExpression.constant(0));
+        return upd;
     }
 
     private static boolean containsCall(BasicBlock b) {

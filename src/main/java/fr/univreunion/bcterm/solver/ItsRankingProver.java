@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm.solver;
 
 import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.its.ItsLocation;
 import fr.univreunion.bcterm.ranking.FarkasRanking;
 
 /**
@@ -32,5 +33,24 @@ public final class ItsRankingProver {
             System.err.println("[ranking] error: " + e.getMessage());
             return TerminationResult.UNKNOWN;
         }
+    }
+
+    /**
+     * Tries the ranking on the method's acyclic-input / disjointness context
+     * specialisations ({@code <entry>__nc…}). These carry the STRICT path-length
+     * decrease the default (possibly-cyclic) context lacks — e.g. {@code reverse}'s
+     * spine decrease {@code SO0 ≤ LI0−1} only holds for an acyclic receiver — so a
+     * recursive list traversal ranks there. Mirrors cTI's acyclic-context fallback;
+     * a TERMINATES here is the whole-program (acyclic-data) result, reported
+     * CONDITIONAL. Returns TERMINATES as soon as one context proves.
+     */
+    public TerminationResult proveAcyclic(IntegerTransitionSystem its, String defaultEntry) {
+        if (its == null || defaultEntry == null) return TerminationResult.UNKNOWN;
+        String prefix = defaultEntry + "__";
+        for (ItsLocation l : its.locations()) {
+            if (l.name().startsWith(prefix) && prove(its, l.name()) == TerminationResult.TERMINATES)
+                return TerminationResult.TERMINATES;
+        }
+        return TerminationResult.UNKNOWN;
     }
 }
