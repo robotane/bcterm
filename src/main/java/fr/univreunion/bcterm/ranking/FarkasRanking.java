@@ -219,11 +219,24 @@ public final class FarkasRanking {
             if (rankTransitions(its, invariants, summary) == Verdict.TERMINATES) return Verdict.TERMINATES;
             best = summary;
         }
-        // Last resort: a multiphase (MΦRF) ranking function — handles phase loops
-        // (a quantity grows while another is positive, then shrinks) that no single
-        // lexicographic linear ranking covers. Ben-Amram-Genaim nested-RF synthesis.
+        // A multiphase (MΦRF) ranking function — handles phase loops (a quantity
+        // grows while another is positive, then shrinks) that no single lexicographic
+        // linear ranking covers. Ben-Amram-Genaim nested-RF synthesis.
         if (MultiphaseRanking.ranks(best, invariants)) {
             if (DEBUG) System.err.println("  ranked by a multiphase (MΦRF) function");
+            return Verdict.TERMINATES;
+        }
+        // Last resort: disjunctive termination (Podelski-Rybalchenko transition
+        // invariants) — proves loops covered only by a UNION of well-founded
+        // relations (e.g. integer counters unbounded below, one per phase), which
+        // no single ranking function of any kind captures.
+        if (DEBUG) {
+            Set<String> ls = new LinkedHashSet<String>();
+            for (ItsTransition t : best) ls.add(t.source().name() + "->" + t.target().name());
+            System.err.println("  disjunctive input: " + best.size() + " transitions, edges=" + ls);
+        }
+        if (DisjunctiveTermination.terminates(best)) {
+            if (DEBUG) System.err.println("  proved by a transition invariant (disjunctive)");
             return Verdict.TERMINATES;
         }
         return Verdict.UNKNOWN;
