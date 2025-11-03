@@ -22,5 +22,14 @@ public enum ConditionalOperand {
      * compare-to-zero ({@code IFGT}/{@code IFLE}) onto the loop-continue edge so a
      * down-counter ({@code for (i = n; i > 0; i--)}) becomes rankable.
      */
-    INT_POSITIVE
+    INT_POSITIVE,
+    /**
+     * Top-of-stack is an {@code int} known to be {@code ≤ 0} on this branch — the
+     * complementary edge of an {@code IFGT}/{@code IFLE} compare-to-zero (the
+     * {@code else} branch of {@code if (i > 0)}). Injects {@code si ≤ 0} (integer
+     * path-length = value, TOPLAS 2010), the negated guard that keeps the false
+     * branch's relation precise. Always an {@code int} (signed compare-to-zero
+     * operands are never references), so the bound is sound.
+     */
+    INT_NONPOSITIVE
 }

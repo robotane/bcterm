@@ -579,6 +579,30 @@ public final class PathLengthDenotation {
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
+    /**
+     * Complementary edge of a signed compare-to-zero ({@code i ≤ 0}, the {@code else}
+     * of {@code if (i > 0)}): {@code Unchanged(n, m-1) ∧ {si_{m-1} ≤ 0}}. The popped
+     * operand is always an int (integer path-length = value), so {@code ≤ 0} is sound;
+     * it is the negation of {@link #denotIfne}'s {@code si ≥ 1} guard, keeping the
+     * false branch precise (e.g. the {@code x ≤ 0} guard of {@code multiphase}'s else).
+     */
+    public static PLPolyhedron denotIfTopNonPositive(int n, int m,
+            boolean[] localRef, boolean[] stackRef, AliasingState aliases) {
+        try {
+            PLPolyhedron unch = Unchanged.of(n, m, m - 1,
+                    Collections.<Integer>emptySet(), Collections.<Integer>emptySet(),
+                    localRef, stackRef, aliases);
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
+            // si_{m-1} ≤ 0  →  -si_{m-1} ≥ 0
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{new apron.Linterm1(PLPolyhedron.si(m-1), new apron.MpqScalar(-1))},
+                    new apron.MpqScalar(0));
+            Lincons1 le = new Lincons1(Lincons1.SUPEQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{le});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
     /** Relation a (signed) integer comparison asserts on its branch edge. */
     public enum IfCmpOp { EQ, NE, LT, LE, GT, GE }
 

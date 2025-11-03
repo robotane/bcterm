@@ -355,14 +355,14 @@ public final class ClassFileImporter {
                 // complementary edge stays neutral. IFLT/IFGE remain neutral (their
                 // {@code < 0}/{@code ≥ 0} bounds need the integer-sign handling not
                 // yet modelled).
-                case Opcodes.IFGT:   // taken edge: i > 0
+                case Opcodes.IFGT:   // taken edge: i > 0 ; fall edge: i ≤ 0
                     connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE),
-                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_NONPOSITIVE));
                     break;
-                case Opcodes.IFLE:   // fall edge: i > 0
+                case Opcodes.IFLE:   // taken edge: i ≤ 0 ; fall edge: i > 0
                     connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
-                            new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
+                            new IfNeOfTypeInstruction(ConditionalOperand.INT_NONPOSITIVE),
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE));
                     break;
                 case Opcodes.IFLT:

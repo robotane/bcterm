@@ -1375,11 +1375,17 @@ public final class PolyClpRelationBuilder {
         if (instr instanceof IfNeOfTypeInstruction) {
             TypeFrame tf = typing != null ? typing.before(block, idx) : null;
             boolean topRef = tf != null && tf.stack(m - 1) == Ty.REF;
+            ConditionalOperand op = ((IfNeOfTypeInstruction) instr).getOperand();
+            // The else edge of a compare-to-zero (i ≤ 0): inject si ≤ 0 (the negated
+            // guard). Always an int operand, so the bound is sound; skip if the slot
+            // is somehow a reference (length ≥ 0 makes ≤ 0 pin it to 0 — avoid).
+            if (op == ConditionalOperand.INT_NONPOSITIVE && !topRef) {
+                return PathLengthDenotation.denotIfTopNonPositive(n, m, null, null, null);
+            }
             // A non-null reference (length ≥ 1) OR a strictly-positive int guard
             // (i > 0 on this edge) gives si_{m-1} ≥ 1 — the latter ranks a
             // down-counter loop.
-            boolean topGeOne = topRef
-                    || ((IfNeOfTypeInstruction) instr).getOperand() == ConditionalOperand.INT_POSITIVE;
+            boolean topGeOne = topRef || op == ConditionalOperand.INT_POSITIVE;
             return PathLengthDenotation.denotIfne(n, m, topGeOne, null, null, null);
         }
         if (instr instanceof IfCmpInstruction) {
