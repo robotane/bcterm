@@ -213,9 +213,20 @@ public final class FarkasRanking {
         // holds only after merging the body — retry on the cut-point loop summary.
         if (rankTransitions(its, invariants, cyclicTrans) == Verdict.TERMINATES) return Verdict.TERMINATES;
         List<ItsTransition> summary = LoopSummary.summarize(cyclicTrans);
-        if (summary == cyclicTrans) return Verdict.UNKNOWN;   // nothing new to try
-        if (DEBUG) System.err.println("  retry on loop summary (" + summary.size() + " transitions)");
-        return rankTransitions(its, invariants, summary);
+        List<ItsTransition> best = cyclicTrans;
+        if (summary != cyclicTrans) {
+            if (DEBUG) System.err.println("  retry on loop summary (" + summary.size() + " transitions)");
+            if (rankTransitions(its, invariants, summary) == Verdict.TERMINATES) return Verdict.TERMINATES;
+            best = summary;
+        }
+        // Last resort: a multiphase (MΦRF) ranking function — handles phase loops
+        // (a quantity grows while another is positive, then shrinks) that no single
+        // lexicographic linear ranking covers. Ben-Amram-Genaim nested-RF synthesis.
+        if (MultiphaseRanking.ranks(best, invariants)) {
+            if (DEBUG) System.err.println("  ranked by a multiphase (MΦRF) function");
+            return Verdict.TERMINATES;
+        }
+        return Verdict.UNKNOWN;
     }
 
     /** ADFG peeling on a transition set: TERMINATES iff every transition is eventually oriented. */

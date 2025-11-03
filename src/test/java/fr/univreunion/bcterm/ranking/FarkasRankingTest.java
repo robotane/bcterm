@@ -100,6 +100,26 @@ public class FarkasRankingTest {
     }
 
     @Test
+    public void multiphaseLoop_rankedByMphiRF_notByLexicographic() {
+        // Ben-Amram-Genaim loop (1): while (x ≥ -z) do x'=x+y, y'=y+z, z'=z-1.
+        // No single/lexicographic LRF (y and z are unbounded below, so neither can
+        // bound a ranking function); it has the MΦRF ⟨z+1, y+1, x⟩ of depth 3.
+        ItsLocation l = new ItsLocation("L", Arrays.asList("X", "Y", "Z"));
+        IntegerTransitionSystem its = new IntegerTransitionSystem("t", "L");
+        its.addLocation(l);
+        its.addTransition(new ItsTransition(l, l,
+                Arrays.asList(ge(expr(0, "X", 1L, "Z", 1L))),       // X + Z ≥ 0  (x ≥ -z)
+                Arrays.asList(expr(0, "X", 1L, "Y", 1L),            // X' = X + Y
+                              expr(0, "Y", 1L, "Z", 1L),            // Y' = Y + Z
+                              expr(-1, "Z", 1L))));                 // Z' = Z - 1
+        // The MΦRF synthesiser proves it directly (no invariants needed here)…
+        assertEquals(true, MultiphaseRanking.ranks(its.transitions(),
+                new java.util.HashMap<String, java.util.List<ItsLinearConstraint>>()));
+        // …and the full prover discharges it via the MΦRF fallback.
+        assertEquals(FarkasRanking.Verdict.TERMINATES, FarkasRanking.prove(its, "L"));
+    }
+
+    @Test
     public void acyclicIsTrivallyTerminating() {
         // A -> B, no cycle: nothing to rank.
         ItsLocation a = new ItsLocation("A", Arrays.asList("N"));
