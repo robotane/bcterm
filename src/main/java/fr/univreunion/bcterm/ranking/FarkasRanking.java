@@ -53,7 +53,46 @@ public final class FarkasRanking {
 
     private FarkasRanking() {}
 
+    /**
+     * A termination certificate: the verdict plus, per non-trivial SCC, the
+     * proof that ranks it — its locations, the technique used, and (for the
+     * lexicographic-linear ADFG path) the ordered list of per-location ranking
+     * functions, one map per peeling round. Surfaced by {@link
+     * #proveWithCertificate} so the standalone solver can print a verifiable
+     * witness, not just a yes/no.
+     */
+    public static final class Certificate {
+        public final Verdict verdict;
+        public final List<SccProof> sccs;
+        Certificate(Verdict verdict, List<SccProof> sccs) {
+            this.verdict = verdict;
+            this.sccs = sccs;
+        }
+    }
+
+    /** Per-SCC proof: locations, ranking technique, and the lexicographic rounds. */
+    public static final class SccProof {
+        public final List<String> locations;
+        /** e.g. "lexicographic linear (ADFG)", "multiphase (MΦRF)", "transition invariant". */
+        public String method = "?";
+        /** One entry per peeling round: location name → rendered ranking function. */
+        public final List<Map<String, String>> rounds = new ArrayList<Map<String, String>>();
+        SccProof(List<String> locations) { this.locations = locations; }
+    }
+
+    /** Proves termination AND, on success, collects a {@link Certificate}. */
+    public static Certificate proveWithCertificate(IntegerTransitionSystem its, String entryLocation) {
+        List<SccProof> proofs = new ArrayList<SccProof>();
+        Verdict v = prove(its, entryLocation, proofs);
+        return new Certificate(v, proofs);
+    }
+
     public static Verdict prove(IntegerTransitionSystem its, String entryLocation) {
+        return prove(its, entryLocation, null);
+    }
+
+    private static Verdict prove(IntegerTransitionSystem its, String entryLocation,
+            List<SccProof> proofs) {
         if (entryLocation == null || its.location(entryLocation) == null) return Verdict.UNKNOWN;
 
         Set<String> reachable = reachableFrom(its, entryLocation);
@@ -98,7 +137,7 @@ public final class FarkasRanking {
                 ItsInvariants.compute(its, entryLocation, reachable);
 
         for (Integer comp : nonTrivial) {
-            if (rankScc(its, invariants, cyclic.get(comp)) != Verdict.TERMINATES)
+            if (rankScc(its, invariants, cyclic.get(comp), proofs) != Verdict.TERMINATES)
                 return Verdict.UNKNOWN;
         }
         return Verdict.TERMINATES;
@@ -207,16 +246,21 @@ public final class FarkasRanking {
 
     private static Verdict rankScc(IntegerTransitionSystem its,
                                    Map<String, List<ItsLinearConstraint>> invariants,
-                                   List<ItsTransition> cyclicTrans) {
+                                   List<ItsTransition> cyclicTrans, List<SccProof> proofs) {
+        SccProof proof = proofs == null ? null : new SccProof(sccLocations(cyclicTrans));
         // First the raw per-transition method (cheap; ranks single-block loops). If
         // it fails — typically a multi-block diamond / nested loop where boundedness
         // holds only after merging the body — retry on the cut-point loop summary.
-        if (rankTransitions(its, invariants, cyclicTrans) == Verdict.TERMINATES) return Verdict.TERMINATES;
+        List<Map<String, String>> rounds = proof == null ? null : new ArrayList<Map<String, String>>();
+        if (rankTransitions(its, invariants, cyclicTrans, rounds) == Verdict.TERMINATES)
+            return record(proofs, proof, "lexicographic linear (ADFG)", rounds);
         List<ItsTransition> summary = LoopSummary.summarize(cyclicTrans);
         List<ItsTransition> best = cyclicTrans;
         if (summary != cyclicTrans) {
             if (DEBUG) System.err.println("  retry on loop summary (" + summary.size() + " transitions)");
-            if (rankTransitions(its, invariants, summary) == Verdict.TERMINATES) return Verdict.TERMINATES;
+            List<Map<String, String>> sRounds = proof == null ? null : new ArrayList<Map<String, String>>();
+            if (rankTransitions(its, invariants, summary, sRounds) == Verdict.TERMINATES)
+                return record(proofs, proof, "lexicographic linear (ADFG, loop summary)", sRounds);
             best = summary;
         }
         // A multiphase (MΦRF) ranking function — handles phase loops (a quantity
@@ -224,7 +268,7 @@ public final class FarkasRanking {
         // linear ranking covers. Ben-Amram-Genaim nested-RF synthesis.
         if (MultiphaseRanking.ranks(best, invariants)) {
             if (DEBUG) System.err.println("  ranked by a multiphase (MΦRF) function");
-            return Verdict.TERMINATES;
+            return record(proofs, proof, "multiphase (MΦRF)", null);
         }
         // Last resort: disjunctive termination (Podelski-Rybalchenko transition
         // invariants) — proves loops covered only by a UNION of well-founded
@@ -237,15 +281,35 @@ public final class FarkasRanking {
         }
         if (DisjunctiveTermination.terminates(best)) {
             if (DEBUG) System.err.println("  proved by a transition invariant (disjunctive)");
-            return Verdict.TERMINATES;
+            return record(proofs, proof, "transition invariant (disjunctive)", null);
         }
         return Verdict.UNKNOWN;
+    }
+
+    /** Commits a completed SCC proof to the certificate (when collecting) and returns TERMINATES. */
+    private static Verdict record(List<SccProof> proofs, SccProof proof,
+            String method, List<Map<String, String>> rounds) {
+        if (proofs != null && proof != null) {
+            proof.method = method;
+            if (rounds != null) proof.rounds.addAll(rounds);
+            proofs.add(proof);
+        }
+        return Verdict.TERMINATES;
+    }
+
+    /** Sorted location names appearing in an SCC's transitions. */
+    private static List<String> sccLocations(List<ItsTransition> trans) {
+        Set<String> names = new LinkedHashSet<String>();
+        for (ItsTransition t : trans) { names.add(t.source().name()); names.add(t.target().name()); }
+        List<String> l = new ArrayList<String>(names);
+        java.util.Collections.sort(l);
+        return l;
     }
 
     /** ADFG peeling on a transition set: TERMINATES iff every transition is eventually oriented. */
     private static Verdict rankTransitions(IntegerTransitionSystem its,
                                    Map<String, List<ItsLinearConstraint>> invariants,
-                                   List<ItsTransition> transitions) {
+                                   List<ItsTransition> transitions, List<Map<String, String>> rounds) {
         Set<String> locNames = new LinkedHashSet<String>();
         for (ItsTransition t : transitions) { locNames.add(t.source().name()); locNames.add(t.target().name()); }
         List<String> locs = new ArrayList<String>(locNames);
@@ -253,13 +317,15 @@ public final class FarkasRanking {
 
         List<ItsTransition> active = new ArrayList<ItsTransition>(transitions);
         while (!active.isEmpty()) {
-            List<ItsTransition> strict = orientRound(its, invariants, locs, active);
+            Map<String, String> roundFn = rounds == null ? null : new LinkedHashMap<String, String>();
+            List<ItsTransition> strict = orientRound(its, invariants, locs, active, roundFn);
             if (DEBUG) {
                 StringBuilder sb = new StringBuilder();
                 for (ItsTransition t : strict) sb.append(t.source().name()).append("->").append(t.target().name()).append(' ');
                 System.err.println("  round: peeled " + strict.size() + " [" + sb.toString().trim() + "]");
             }
             if (strict.isEmpty()) return Verdict.UNKNOWN;     // no linear component peels
+            if (rounds != null) rounds.add(roundFn);
             active.removeAll(strict);
         }
         return Verdict.TERMINATES;
@@ -268,10 +334,12 @@ public final class FarkasRanking {
     /**
      * One ADFG round: builds and solves the Farkas LP that orients a maximal set
      * of the {@code active} transitions, and returns those it strictly decreases.
+     * When {@code roundFn} is non-null, also records each location's synthesised
+     * affine ranking function ρ (read off the λ coefficients) for the certificate.
      */
     private static List<ItsTransition> orientRound(IntegerTransitionSystem its,
             Map<String, List<ItsLinearConstraint>> invariants,
-            List<String> locs, List<ItsTransition> active) {
+            List<String> locs, List<ItsTransition> active, Map<String, String> roundFn) {
         Builder b = new Builder(its, invariants);
         b.allocLambdas(locs);
         for (ItsTransition t : active) b.allocEps(t);
@@ -284,6 +352,7 @@ public final class FarkasRanking {
         if (!sol.feasible || sol.x == null) return strict;
         for (ItsTransition t : active)
             if (sol.x[b.eps.get(t)].isPositive()) strict.add(t);    // certified positive decrease
+        if (roundFn != null) for (String loc : locs) roundFn.put(loc, b.renderRho(loc, sol.x, its));
         return strict;
     }
 
@@ -337,6 +406,35 @@ public final class FarkasRanking {
             Rational cur = eq.get(var);
             Rational nv = cur == null ? coeff : cur.add(coeff);
             if (nv.isZero()) eq.remove(var); else eq.put(var, nv);
+        }
+
+        /**
+         * Renders the affine ranking function ρ synthesised for {@code loc} from an
+         * LP solution: ρ = Σ_i λ_{loc,i}·formal_i + λ_{loc,arity}, where
+         * λ_{loc,i} = x[lamPos] − x[lamNeg] (the pos−neg split). For the certificate.
+         */
+        String renderRho(String loc, Rational[] x, IntegerTransitionSystem its) {
+            List<String> formals = its.location(loc).variables();
+            int arity = formals.size();
+            int[] pos = lamPos.get(loc), neg = lamNeg.get(loc);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < arity; i++) {
+                Rational c = x[pos[i]].subtract(x[neg[i]]);
+                if (!c.isZero()) appendTerm(sb, c, formals.get(i));
+            }
+            Rational k = x[pos[arity]].subtract(x[neg[arity]]);
+            if (!k.isZero() || sb.length() == 0) appendTerm(sb, k, null);
+            return sb.length() == 0 ? "0" : sb.toString();
+        }
+
+        /** Appends {@code ± c·var} (or {@code ± c} when {@code var} is null) with sign joining. */
+        private static void appendTerm(StringBuilder sb, Rational c, String var) {
+            boolean neg = c.isNegative();
+            Rational mag = neg ? c.negate() : c;
+            sb.append(sb.length() == 0 ? (neg ? "-" : "") : (neg ? " - " : " + "));
+            if (var == null) sb.append(mag);
+            else if (mag.equals(Rational.ONE)) sb.append(var);
+            else sb.append(mag).append('*').append(var);
         }
 
         // Premises of a transition as forms {@code p ≥ 0}: its guard PLUS the
