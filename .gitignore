@@ -47,3 +47,4 @@ benchmarks/**/*_classes/
 # Figure-16 reconstructions: build outputs (reproducible via examples/fig16/build.sh)
 examples/fig16/classes/
 examples/fig16/jars/
+cp.txt

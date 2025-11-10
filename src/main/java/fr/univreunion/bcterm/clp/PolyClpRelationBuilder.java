@@ -355,6 +355,19 @@ public final class PolyClpRelationBuilder {
             }
             // Padding locals beyond this method's n are unused — preserve (LI_j) harmlessly.
             for (int j = n; j < frameLocals; j++) upd.set(j, ItsLinearExpression.variable("LI" + j));
+            // Operand-stack slots BELOW the consumed actuals (k < argBase) survive the
+            // call: the call pops only the top `argc` slots and pushes its result above
+            // them. A surviving slot keeps its pre-call path length unless it shares with
+            // a mutated reference argument — exactly the CLP's b_cont(.. SI_k ..) threading.
+            // Without this the recursion receiver loaded before a prelude <init> (e.g.
+            // reverseAcc's `tail` before `new ListEx(head, acc)`) is havoced and the
+            // well-founded spine decrease is lost. The result slot at argBase (non-void
+            // call) and the consumed args stay havoced.
+            for (int k = 0; k < argBase && k < frameStack; k++) {
+                if (!stackUnchanged(k, modParams, sh, argBase, p)) continue;   // may change → havoc
+                ItsLinearExpression e = reprExpr(emPre.repr("SO" + k));
+                if (e != null) upd.set(frameLocals + k, e);                    // preserved value
+            }
         } catch (RuntimeException keepHavoc) {
             return exprs(outVars);
         }
