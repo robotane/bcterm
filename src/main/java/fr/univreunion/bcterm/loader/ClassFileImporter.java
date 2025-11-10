@@ -598,10 +598,26 @@ public final class ClassFileImporter {
         if (ambiguous[idx]) return;
         if (prefix[idx] == null) {
             prefix[idx] = cond;
-        } else {
+        } else if (!sameGuard(prefix[idx], cond)) {
+            // Conflicting guards from different predecessors: drop (sound).
             ambiguous[idx] = true;
             prefix[idx] = null;
         }
+        // Same guard from two predecessors (e.g. the body of while (x>0 || y>0),
+        // reached from both compare-to-zero edges, each tagged "pushed value > 0"):
+        // keep it. Both predecessors establish the same stack-top condition — exactly
+        // the disjunctive loop guard — so the prefix stays sound.
+    }
+
+    /** Whether two conditional guard instructions assert the same stack-top condition. */
+    private static boolean sameGuard(BytecodeInstruction a, BytecodeInstruction b) {
+        if (a instanceof IfNeOfTypeInstruction && b instanceof IfNeOfTypeInstruction)
+            return ((IfNeOfTypeInstruction) a).getOperand() == ((IfNeOfTypeInstruction) b).getOperand();
+        if (a instanceof IfEqOfTypeInstruction && b instanceof IfEqOfTypeInstruction)
+            return ((IfEqOfTypeInstruction) a).getOperand() == ((IfEqOfTypeInstruction) b).getOperand();
+        if (a instanceof IfCmpInstruction && b instanceof IfCmpInstruction)
+            return ((IfCmpInstruction) a).getOp() == ((IfCmpInstruction) b).getOp();
+        return false;
     }
 
     private static void addEdge(Map<Integer, List<Integer>> edges, int from, int to) {
