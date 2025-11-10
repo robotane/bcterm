@@ -1,4 +1,4 @@
-package fr.univreunion.bcterm.its;
+package fr.univreunion.bcterm.clp;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -9,16 +9,23 @@ import apron.Linterm1;
 import apron.Scalar;
 
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
+import fr.univreunion.bcterm.its.ItsLinearConstraint;
+import fr.univreunion.bcterm.its.ItsLinearExpression;
 
 /**
  * Extracts {@link ItsLinearConstraint}s from a path-length {@link PLPolyhedron}.
  *
- * <p>This is the structured sibling of {@link fr.univreunion.bcterm.clp.PolyToClp}:
- * where {@code PolyToClp} renders each Apron {@link Lincons1} to Prolog text for
- * cTI, this keeps coefficients explicit so ITS backends read the relation
- * directly. The internal variable names {@code li_k/si_k/lo_k/so_k} are mapped
- * with the caller-supplied prefixes (e.g. {@code "LI"/"SI"/"LO"/"SO"}), exactly
- * as in {@code PolyToClp}.
+ * <p>This is the structured sibling of {@link PolyToClp}: where {@code PolyToClp}
+ * renders each Apron {@link Lincons1} to Prolog text for cTI, this keeps
+ * coefficients explicit so ITS backends read the relation directly. The internal
+ * variable names {@code li_k/si_k/lo_k/so_k} are mapped with the caller-supplied
+ * prefixes (e.g. {@code "LI"/"SI"/"LO"/"SO"}), exactly as in {@code PolyToClp}.
+ *
+ * <p>This is the PL&rarr;ITS bridge: it is the ONLY dependency from the ITS data
+ * model onto the path-length / bytecode side, so it lives in the {@code clp}
+ * (bytecode-export) package rather than in {@code its} — keeping the {@code its}
+ * package (the standalone ranking solver's data model) free of any bytecode or
+ * Apron-pathlength coupling.
  *
  * <p>Unlike {@code PolyToClp.emit}, this does <em>not</em> compact away
  * {@code LOk = LIk} identity equalities: those define how a transition threads

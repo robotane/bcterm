@@ -26,7 +26,6 @@ import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.Ty;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis.TypeFrame;
 import fr.univreunion.bcterm.its.IntegerTransitionSystem;
-import fr.univreunion.bcterm.its.ItsConstraints;
 import fr.univreunion.bcterm.its.ItsLinearConstraint;
 import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsLocation;

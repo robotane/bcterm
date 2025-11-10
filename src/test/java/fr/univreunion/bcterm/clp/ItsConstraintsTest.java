@@ -1,4 +1,4 @@
-package fr.univreunion.bcterm.its;
+package fr.univreunion.bcterm.clp;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -17,6 +17,11 @@ import apron.Linexpr1;
 import apron.MpqScalar;
 
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
+import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.its.ItsLinearConstraint;
+import fr.univreunion.bcterm.its.ItsLinearExpression;
+import fr.univreunion.bcterm.its.ItsLocation;
+import fr.univreunion.bcterm.its.ItsTransition;
 
 /**
  * Validates {@link ItsConstraints} — the structured extraction of ITS linear
