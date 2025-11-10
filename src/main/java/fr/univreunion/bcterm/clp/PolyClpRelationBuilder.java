@@ -202,7 +202,9 @@ public final class PolyClpRelationBuilder {
             BytecodeTypeAnalysis.Result typing,
             ClpPlContext context,
             CallTargetResolver callResolver,
-            Program program) {
+            Program program,
+            CyclicityEffects.Summary cycEffects,
+            Map<String, PLPolyhedron> returnSummaries) {
 
         String mName = method.functorBase();
         CFG cfg = method.getCfg();
@@ -213,6 +215,11 @@ public final class PolyClpRelationBuilder {
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
         Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
+        // Value numbering + loop membership for the composed-call continuation guard
+        // (composedCallContinuation), mirroring buildBlock's EmitCtx.
+        Map<BasicBlock, ReturnSummaries.Vn> entryVn =
+                ReturnSummaries.valueNumbering(cfg, entry, n, stackAt);
+        Set<BasicBlock> onCycle = blocksOnCycle(cfg);
 
         List<String> stateVars = headArgs(frameLocals, frameStack);
         List<ItsLinearExpression> havoc = exprs(outArgs(frameLocals, frameStack));
@@ -263,22 +270,46 @@ public final class PolyClpRelationBuilder {
                     }
                 }
                 // Continuation: control returns to b's successors. Preserve the
-                // caller locals the call cannot change (Def 44: a local not sharing
-                // with a modified parameter keeps its pre-call path length), instead
-                // of havocing the whole frame — this keeps a loop counter alive
-                // across a prelude call (e.g. new/<init>), which the complexity
-                // backend needs to bound the loop. Multi-call blocks fall back to
-                // havoc (sound).
+                // caller locals/stack the call cannot change (Def 44 US/UL) via the
+                // per-slot survivor threading (continuationUpdates) — the explicit-
+                // update shape that keeps a loop counter alive across a PRE-LOOP
+                // prelude call (e.g. `e = new Exc()` before the up-counter loop in
+                // Exc.main_exc) and that iRankFinder's invariant propagation relies
+                // on (replacing it with a guarded-havoc edge there makes iRankFinder
+                // lose the loop's `19 - i` ranking — measured regression).
+                //
+                // BUT when the call block itself lies ON the loop cycle, the post-call
+                // tail can carry the loop's strict decrease: `cursor = cursor.next` in
+                // Sharing.expand sits in the tail after the `new Sharing(...)` <init>,
+                // on the loop back-edge. continuationUpdates encodes each local only as
+                // "kept (LI=LO)" or "free", never "LI2 - 1", so that decrease was lost
+                // as an empty guard. For a cyclic call block we instead reuse
+                // buildBlock's Def 53 clause-(5) relation (composedCallContinuation)
+                // verbatim and carry the WHOLE input→output relation as the edge guard
+                // with havoc updates — the same faithful shape the call-free loop edges
+                // use — surfacing the decrease the ranker needs. Multi-call blocks fall
+                // back to survivor threading (sound).
                 List<ItsLinearExpression> contUpd = havoc;
+                List<ItsLinearConstraint> contGuard = noGuard;
                 int otherCalls = 0;
                 for (BytecodeInstruction in : instrs) if (in instanceof CallInstruction) otherCalls++;
                 if (firstCall >= 0 && otherCalls == 1) {
-                    contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
-                            cyclicity, sharing, aliasing, typing, constLocals, program);
+                    PLPolyhedron whole = onCycle.contains(b)
+                            ? composedCallContinuation(program, method, b, firstCall, n, mIn,
+                                    true, cyclicity, sharing, aliasing, typing, constLocals,
+                                    cycEffects, entryVn, returnSummaries, callResolver, context)
+                            : null;
+                    if (whole != null) {
+                        contGuard = ItsConstraints.extract(whole, "LI", "SI", "LO", "SO");
+                        contUpd = havoc;
+                    } else {
+                        contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
+                                cyclicity, sharing, aliasing, typing, constLocals, program);
+                    }
                 }
                 for (BasicBlock s : succs) {
                     ItsLocation tgt = loc.get(s);
-                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, noGuard, contUpd));
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, contGuard, contUpd));
                 }
                 continue;
             }
@@ -637,17 +668,17 @@ public final class PolyClpRelationBuilder {
         }
 
         if (composedCall) {
-            PLPolyhedron composed = composeCallArgc(cPre, n, argc, calleeNonVoid, summary,
-                    modParams, stackShares, localShares, stackAliases, localAliases);
-            // Compose the post-call tail with composeTail (NOT compose): inside a
-            // loop it suppresses the putfield growth bound over a free post-call
-            // value. Re-introducing that bound here was unsound — a copy loop over a
-            // cyclic source became spuriously rankable (corpus measurement). The
-            // summary still threads the call result's length; only the free-value
-            // loop-growth stays suppressed.
-            PLPolyhedron whole = composed.seqCompose(
-                    composeTail(block, n, composed.getSo(), callIdx + 1, instrs.size(),
-                            blockInLoop, cyclicity, sharing, aliasing, typing, ctx.constLocals));
+            // Def 53 clause (5) composed call: bake the call into the block relation
+            // via extend^PL then compose the post-call tail (composeTail, NOT
+            // compose: inside a loop it suppresses the putfield growth bound over a
+            // free post-call value — re-introducing it was unsound, a copy loop over
+            // a cyclic source became spuriously rankable). The same computation feeds
+            // the ITS continuation edge (see addMethodToIts / composedCallContinuation),
+            // so the CLP clause and the ITS guard stay identical.
+            PLPolyhedron whole = composedCallContinuation(program, method, block, callIdx,
+                    n, mIn, blockInLoop, cyclicity, sharing, aliasing, typing,
+                    ctx.constLocals, ctx.cycEffects, ctx.entryVn, returnSummaries,
+                    callResolver, context);
             emitRelationClauses(result, functor, head, whole, succs, ctx);
             return;
         }
@@ -726,6 +757,75 @@ public final class PolyClpRelationBuilder {
                 emitEdge(result, ftFunctor, ftHead, cTail, s, ctx, new HashSet<BasicBlock>());
             }
         }
+    }
+
+    /**
+     * The post-call continuation relation of a single-call ("composed") block:
+     * {@code compose(prefix) ; extend^PL(call) ; composeTail(post-call)}. This is
+     * exactly the polyhedron {@link #buildBlock} emits as the Def 53 clause-(5)
+     * composed-call CLP clause — the faithful model that carries a post-call
+     * getfield decrease (e.g. {@code cursor = cursor.next} in {@code Sharing.expand},
+     * giving {@code LI2 - LO2 - 1 >= 0}).
+     *
+     * <p>Factored out so {@link #addMethodToIts} reuses the IDENTICAL composition
+     * — same precise share sets ({@link ReturnSummaries#modifiedParams}), value-
+     * numbering aliases ({@link #callSiteVn}) and callee summary — instead of an
+     * ad-hoc reimplementation that would drop the decrease (a disjoint actual must
+     * keep its caller's cursor decrease while a sharing one is havoced; getting
+     * {@code modParams}/aliases wrong loses that). The ITS continuation edge then
+     * extracts its guard from this relation, surfacing the strict decrease the
+     * ranker needs. Returns {@code null} on a malformed frame (caller falls back).
+     */
+    private static PLPolyhedron composedCallContinuation(Program program, Method method,
+            BasicBlock block, int callIdx, int n, int mIn, boolean blockInLoop,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals,
+            CyclicityEffects.Summary cycEffects,
+            Map<BasicBlock, ReturnSummaries.Vn> entryVn,
+            Map<String, PLPolyhedron> returnSummaries,
+            CallTargetResolver callResolver, ClpPlContext context) {
+        List<BytecodeInstruction> instrs = block.getInstructions();
+        PLPolyhedron cPre = compose(block, n, mIn, 0, callIdx,
+                cyclicity, sharing, aliasing, typing, constLocals);
+        int mPre = cPre.getSo();
+        CallInstruction call = (CallInstruction) instrs.get(callIdx);
+        int p = call.getParameterCount();
+        int argc = call.getActualCount();
+        int argBase = mPre - argc;
+        if (argBase < 0) return null;                  // malformed frame
+        boolean calleeNonVoid = !"void".equals(call.getReturnType());
+
+        List<String> resolverArgs = new ArrayList<String>();
+        for (int k = 0; k < argc; k++) resolverArgs.add("S" + (argBase + k));
+        CallTarget target = callResolver.resolve(method, call, resolverArgs,
+                cyclicity.before(block, callIdx), sharing.before(block, callIdx));
+        PLPolyhedron summary = returnSummaries == null ? null
+                : returnSummaries.get(target.methodFunctor);
+
+        Set<Integer> modParams = ReturnSummaries.modifiedParams(
+                cycEffects, call.getMethodName(), argc - 1);
+        ReturnSummaries.Vn vnAtCall = callSiteVn(entryVn, n, block, callIdx, mIn);
+        int xStack = mPre - argc;
+        Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
+        Map<Integer, Integer> localAliases = vnAtCall.localAliases(xStack, argc - 1);
+        Sh shAtCallSite = sharing != null ? sharing.before(block, callIdx) : null;
+        Set<Integer> localShares = new LinkedHashSet<Integer>();
+        for (int j = 0; j < n; j++) {
+            if (!localUnchanged(j, modParams, shAtCallSite, argBase, p)) localShares.add(j);
+        }
+        Set<Integer> stackShares = new LinkedHashSet<Integer>();
+        for (int k = 0; k < xStack; k++) {
+            if (!stackUnchanged(k, modParams, shAtCallSite, argBase, p)) stackShares.add(k);
+        }
+
+        PLPolyhedron composed = composeCallArgc(cPre, n, argc, calleeNonVoid, summary,
+                modParams, stackShares, localShares, stackAliases, localAliases);
+        return composed.seqCompose(composeTail(block, n, composed.getSo(),
+                callIdx + 1, instrs.size(), blockInLoop,
+                cyclicity, sharing, aliasing, typing, constLocals));
     }
 
     /** Returns a copy of {@code args} with {@code extra} appended. */
@@ -920,8 +1020,14 @@ public final class PolyClpRelationBuilder {
      */
     private static ReturnSummaries.Vn callSiteVn(EmitCtx ctx, BasicBlock block,
             int callIdx, int mIn) {
-        ReturnSummaries.Vn base = ctx.entryVn != null ? ctx.entryVn.get(block) : null;
-        ReturnSummaries.Vn vn = base != null ? base.copy() : new ReturnSummaries.Vn(ctx.n, mIn);
+        return callSiteVn(ctx.entryVn, ctx.n, block, callIdx, mIn);
+    }
+
+    /** Value-numbering frame just before {@code callIdx}, from a raw entry-Vn map. */
+    private static ReturnSummaries.Vn callSiteVn(Map<BasicBlock, ReturnSummaries.Vn> entryVn,
+            int n, BasicBlock block, int callIdx, int mIn) {
+        ReturnSummaries.Vn base = entryVn != null ? entryVn.get(block) : null;
+        ReturnSummaries.Vn vn = base != null ? base.copy() : new ReturnSummaries.Vn(n, mIn);
         List<BytecodeInstruction> instrs = block.getInstructions();
         for (int i = 0; i < callIdx && i < instrs.size(); i++) vn.apply(instrs.get(i));
         return vn;

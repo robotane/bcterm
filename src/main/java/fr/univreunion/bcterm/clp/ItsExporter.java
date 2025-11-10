@@ -54,6 +54,10 @@ public final class ItsExporter {
                 ClpPlExporter.computeContexts(program, initLocals, cycEffects);
         ClpPlRelationBuilder.CallTargetResolver resolver =
                 ClpPlExporter.callResolver(program, initLocals);
+        // Def 50/51 callee return summaries — the SAME table the CLP(PL) export uses,
+        // so the ITS composed-call continuation guard matches the .pl clause exactly.
+        Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries =
+                ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
 
         // Uniform global frame: KoAT requires one arity for every function symbol.
         int frameLocals = 0, frameStack = 0;
@@ -88,7 +92,8 @@ public final class ItsExporter {
                             BytecodeTypeAnalysis.analyze(method, locals);
 
                     PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
-                            cyclicity, sharing, aliasing, typing, ctx, resolver, program);
+                            cyclicity, sharing, aliasing, typing, ctx, resolver, program,
+                            cycEffects, returnSummaries);
                 }
             } catch (RuntimeException ex) {
                 // Second-line fail-safe (see ClpPlExporter): a body the opcode check
