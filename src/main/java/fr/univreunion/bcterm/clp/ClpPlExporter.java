@@ -184,6 +184,21 @@ public final class ClpPlExporter {
             set.add(ClpPlContext.DEFAULT);
             contexts.put(method, set);
             work.addLast(new MethodContext(method, ClpPlContext.DEFAULT));
+            // Speculative "all reference inputs acyclic (and pairwise disjoint)"
+            // context, so a method can be evaluated under acyclic inputs even when
+            // NO call site happens to pass it acyclic data. A recursive list
+            // traversal's spine decrease is strict only on an acyclic receiver, and
+            // whether some caller proves that should not decide if the method is
+            // (conditionally) terminating — otherwise two identical methods diverge
+            // purely on their callers (ListEx.reverse TERMINATES, ListFig2.reverse
+            // UNKNOWN). The verdict from this context is reported CONDITIONAL
+            // ("acyclic inputs"); it only ever helps a method whose sole obstacle
+            // was a possibly-cyclic input (an internal counter / cyclic loop stays
+            // UNKNOWN). Propagated through the fixpoint below like any context.
+            ClpPlContext acyclic = maximalAcyclicContext(method);
+            if (acyclic != null && set.add(acyclic)) {
+                work.addLast(new MethodContext(method, acyclic));
+            }
         }
 
         while (!work.isEmpty()) {
@@ -203,6 +218,63 @@ public final class ClpPlExporter {
             }
         }
         return contexts;
+    }
+
+    /**
+     * The maximal acyclic-input context for {@code method}: every reference-typed
+     * input local marked non-cyclic, and every such pair marked disjoint — the
+     * strongest "the inputs are acyclic" specialisation. {@code null} when the
+     * method has no reference input (nothing to specialise; DEFAULT already covers
+     * it). Mirrors the {@link #contextForCall} encoding so it is interchangeable
+     * with a call-site-derived context.
+     */
+    private static ClpPlContext maximalAcyclicContext(Method method) {
+        List<Integer> refs = referenceInputLocals(method);
+        if (refs.isEmpty()) return null;
+        Set<Integer> nc = new LinkedHashSet<Integer>(refs);
+        Set<Long> disjoint = new LinkedHashSet<Long>();
+        for (int i = 0; i < refs.size(); i++) {
+            for (int j = i + 1; j < refs.size(); j++) {
+                disjoint.add(Long.valueOf(ClpPlContext.pairKey(refs.get(i), refs.get(j))));
+            }
+        }
+        ClpPlContext ctx = ClpPlContext.of(nc, disjoint);
+        return ctx.equals(ClpPlContext.DEFAULT) ? null : ctx;
+    }
+
+    /**
+     * Input local indices holding a reference at method entry: slot 0 is the
+     * receiver {@code this} for an instance method, then one slot per parameter
+     * (this model does not double-slot longs/doubles — see {@link #computeInitLocals}).
+     */
+    private static List<Integer> referenceInputLocals(Method method) {
+        List<Integer> refs = new ArrayList<Integer>();
+        int idx = 0;
+        if (!method.isStatic()) { refs.add(Integer.valueOf(0)); idx = 1; }   // this
+        for (String t : paramTypeNames(method.getSignature())) {
+            if (!isPrimitiveTypeName(t)) refs.add(Integer.valueOf(idx));
+            idx++;
+        }
+        return refs;
+    }
+
+    /** Comma-separated parameter type names between the signature's parentheses. */
+    private static List<String> paramTypeNames(String signature) {
+        List<String> out = new ArrayList<String>();
+        if (signature == null) return out;
+        int open = signature.indexOf('('), close = signature.indexOf(')');
+        if (open < 0 || close <= open + 1) return out;
+        for (String t : signature.substring(open + 1, close).split(",")) {
+            String s = t.trim();
+            if (!s.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+
+    private static boolean isPrimitiveTypeName(String t) {
+        return "int".equals(t) || "long".equals(t) || "short".equals(t)
+                || "byte".equals(t) || "char".equals(t) || "boolean".equals(t)
+                || "float".equals(t) || "double".equals(t) || "void".equals(t);
     }
 
     static ClpPlRelationBuilder.CallTargetResolver callResolver(
