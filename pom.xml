@@ -22,6 +22,7 @@
         <version>3.5.2</version>
         <executions>
           <execution>
+            <id>bcterm-jar</id>
             <phase>package</phase>
             <goals><goal>shade</goal></goals>
             <configuration>
@@ -31,6 +32,45 @@
                   <mainClass>fr.univreunion.bcterm.Main</mainClass>
                 </transformer>
               </transformers>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+            </configuration>
+          </execution>
+          <!-- Standalone ranking solver (#17): a MINIMAL executable jar containing
+               only the externalisable engine — the ITS model (its.*), the ranking
+               engine (ranking.*) and the CLI (rank.*) — plus Apron/GMP. The class
+               filter excludes the whole bytecode pipeline (analysis/clp/loader/
+               program/examples/Main/solver), so rank.jar literally cannot depend on
+               it. Runtime still needs the Apron JNI native libs
+               (-Djava.library.path=lib). DecouplingArchitectureTest guards the
+               import invariant this packaging relies on. -->
+          <execution>
+            <id>rank-jar</id>
+            <phase>package</phase>
+            <goals><goal>shade</goal></goals>
+            <configuration>
+              <finalName>rank</finalName>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>fr.univreunion.bcterm.rank.RankMain</mainClass>
+                </transformer>
+              </transformers>
+              <artifactSet>
+                <includes>
+                  <include>fr.univreunion.bcterm:BCTerm</include>
+                  <include>fr.inria.apron:apron</include>
+                  <include>fr.inria.apron:gmp</include>
+                </includes>
+              </artifactSet>
+              <filters>
+                <filter>
+                  <artifact>fr.univreunion.bcterm:BCTerm</artifact>
+                  <includes>
+                    <include>fr/univreunion/bcterm/its/**</include>
+                    <include>fr/univreunion/bcterm/ranking/**</include>
+                    <include>fr/univreunion/bcterm/rank/**</include>
+                  </includes>
+                </filter>
+              </filters>
               <createDependencyReducedPom>false</createDependencyReducedPom>
             </configuration>
           </execution>
