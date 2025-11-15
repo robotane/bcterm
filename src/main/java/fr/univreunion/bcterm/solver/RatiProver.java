@@ -10,19 +10,19 @@ import java.util.concurrent.TimeUnit;
  * Termination prover backed by <b>RaTI</b> (Ranking-based Termination Inference,
  * <a href="https://github.com/robotane/rati">github.com/robotane/rati</a>), the
  * in-house ranking engine published as a standalone tool and pinned here as the
- * {@code rati/} git submodule. It consumes a KoAT-format integer transition system
+ * {@code solvers/rati} git submodule. It consumes a KoAT-format integer transition system
  * (produced by {@link fr.univreunion.bcterm.its.KoatPrinter} from the path-length
  * ITS) and synthesises a lexicographic ranking function — lifting cTI's ranking
  * blind spots (bounded up-counters, multi-location cycles, region-split loops).
  *
  * <p>Invoked as an external process exactly like {@link IRankFinderProver}, so the
  * engine stays fully decoupled from the bytecode analyser (single source of truth
- * in the submodule, no duplicated ranking code). The KoAT file is self-contained
+ * in the {@code solvers/rati} submodule, no duplicated ranking code). The KoAT file is self-contained
  * (its {@code (STARTTERM …)} fixes the entry), so to probe a method's acyclic-input
  * context specialisations the caller simply emits a separate KoAT file per context
  * (each starting at the {@code __nc…} location).
  *
- * <p>Apron (JNI) needs its native libraries on the path ({@code rati/lib}). A sound
+ * <p>Apron (JNI) needs its native libraries on the path ({@code solvers/rati/lib}). A sound
  * over-approximation: only {@code TERMINATES} is trusted; {@code UNKNOWN} is
  * inconclusive.
  */
@@ -32,16 +32,16 @@ public final class RatiProver {
 
     public String name() { return "RaTI"; }
 
-    /** The RaTI jar ({@code rati/target/rati.jar}, overridable via {@code -Dbcterm.ratiJar}). */
+    /** The RaTI jar ({@code solvers/rati/target/rati.jar}, overridable via {@code -Dbcterm.ratiJar}). */
     private static File jar() {
         String override = System.getProperty("bcterm.ratiJar");
-        return new File(override != null ? override : "rati/target/rati.jar").getAbsoluteFile();
+        return new File(override != null ? override : "solvers/rati/target/rati.jar").getAbsoluteFile();
     }
 
-    /** The Apron/GMP native-library directory ({@code rati/lib}, overridable via {@code -Dbcterm.ratiLib}). */
+    /** The Apron/GMP native-library directory ({@code solvers/rati/lib}, overridable via {@code -Dbcterm.ratiLib}). */
     private static File libDir() {
         String override = System.getProperty("bcterm.ratiLib");
-        return new File(override != null ? override : "rati/lib").getAbsoluteFile();
+        return new File(override != null ? override : "solvers/rati/lib").getAbsoluteFile();
     }
 
     /** True iff the RaTI jar has been built (submodule initialised + {@code mvn package}). */

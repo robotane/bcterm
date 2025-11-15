@@ -37,7 +37,7 @@
           </execution>
           <!-- The standalone ranking solver formerly shaded here as rank.jar now
                lives in its own published repository, RaTI
-               (https://github.com/robotane/rati), pinned as the rati/ git
+               (https://github.com/robotane/rati), pinned as the solvers/rati git
                submodule and invoked as an external process by
                solver/RatiProver. -->
         </executions>

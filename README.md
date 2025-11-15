@@ -40,7 +40,7 @@ PDFs are in `docs/references/`.
 | JDK 17+, Maven  | build & run           | compiles to Java 8 bytecode.                                          |
 | Apron (native)  | path-length polyhedra | JNI libs shipped in `lib/`; pass `-Djava.library.path=lib`.          |
 | SWI-Prolog (`swipl`) + cTI submodule | cTI backend | `git submodule update --init solvers/cti`.                |
-| RaTI submodule (`rati/`) | ranking backend | `git submodule update --init rati && (cd rati && mvn -q package)`. |
+| RaTI submodule (`solvers/rati`) | ranking backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`. |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
 | KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
 
@@ -58,9 +58,9 @@ mvn -DskipTests package                # build the jars without running tests
 
 `package` produces the executable jar `target/bcterm.jar` — the full analyser
 (`fr.univreunion.bcterm.Main`). The ranking backend is the standalone **RaTI**
-prover, pinned as the `rati/` git submodule and invoked as an external process
+prover, pinned as the `solvers/rati` git submodule and invoked as an external process
 (see *Ranking backend (RaTI)* below) — initialise and build it with
-`git submodule update --init rati && (cd rati && mvn -q package)`.
+`git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`.
 
 Build the iRankFinder image once (≈10 min; needed only for the iRankFinder /
 portfolio backends):
@@ -173,7 +173,7 @@ The `--ranking` / `--portfolio` backends synthesise ranking functions with **RaT
 in-house Farkas/ADFG lexicographic-ranking prover. It is a standalone tool with no
 bytecode or path-length coupling — it consumes a KoAT-format integer transition
 system and answers `TERMINATES` (with a ranking certificate) or `UNKNOWN` — pinned
-here as the `rati/` git submodule and invoked as an external process by
+here as the `solvers/rati` git submodule and invoked as an external process by
 `solver/RatiProver` (the same pattern as the cTI and iRankFinder backends). BCTerm
 writes one KoAT file per method (and per acyclic-input context) via `KoatPrinter`
 and runs RaTI on it; only `TERMINATES` is trusted (a sound over-approximation).
@@ -234,7 +234,7 @@ src/main/java/fr/univreunion/bcterm/
                            TerminationReporter
   examples/                paper-aligned example sources
 
-rati/                      RaTI ranking prover submodule (robotane/rati) — the
+solvers/rati/              RaTI ranking prover submodule (robotane/rati) — the
                            standalone Farkas/ADFG engine, invoked by RatiProver
 solvers/cti/               cTI submodule (FredMesnard/cTI)
 solvers/irankfinder/       iRankFinder submodule (costa-group/iRankFinder)
