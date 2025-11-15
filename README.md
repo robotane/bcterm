@@ -40,6 +40,7 @@ PDFs are in `docs/references/`.
 | JDK 17+, Maven  | build & run           | compiles to Java 8 bytecode.                                          |
 | Apron (native)  | path-length polyhedra | JNI libs shipped in `lib/`; pass `-Djava.library.path=lib`.          |
 | SWI-Prolog (`swipl`) + cTI submodule | cTI backend | `git submodule update --init solvers/cti`.                |
+| RaTI submodule (`rati/`) | ranking backend | `git submodule update --init rati && (cd rati && mvn -q package)`. |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
 | KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
 
@@ -55,12 +56,11 @@ mvn clean package                      # compiles, runs tests, builds the jars b
 mvn -DskipTests package                # build the jars without running tests
 ```
 
-`package` produces two executable jars in `target/`:
-
-- `bcterm.jar` — the full analyser (`fr.univreunion.bcterm.Main`);
-- `rank.jar` — the **standalone ranking solver** (`fr.univreunion.bcterm.rank.RankMain`),
-  a minimal jar of just the ITS model + ranking engine + Apron, with none of the
-  bytecode pipeline (see *Standalone ranking solver* below).
+`package` produces the executable jar `target/bcterm.jar` — the full analyser
+(`fr.univreunion.bcterm.Main`). The ranking backend is the standalone **RaTI**
+prover, pinned as the `rati/` git submodule and invoked as an external process
+(see *Ranking backend (RaTI)* below) — initialise and build it with
+`git submodule update --init rati && (cd rati && mvn -q package)`.
 
 Build the iRankFinder image once (≈10 min; needed only for the iRankFinder /
 portfolio backends):
@@ -166,28 +166,23 @@ docker run --rm -v "$PWD/target/classes/fr/univreunion/bcterm/examples/Exc.koat.
     bcterm-irankfinder -f /work/main_exc.koat -t qnlrf_2 -i polyhedra
 ```
 
-## Standalone ranking solver
+## Ranking backend (RaTI)
 
-The in-house Farkas/ADFG ranking prover (`ranking.*` + the `its.*` model) carries
-no bytecode or path-length coupling — only the JDK, Apron and each other — so it
-runs as a **self-contained tool** on any KoAT-format integer transition system,
-without the JVM-bytecode front-end. This is the same engine the `--portfolio` /
-`--ranking` backends use; here it is exposed directly so other front-ends (or hand-
-written ITSs) can be ranked. (Apron is JNI, so the native libs in `lib/` are still
-needed at run time.)
+The `--ranking` / `--portfolio` backends synthesise ranking functions with **RaTI**
+(Ranking-based Termination Inference, <https://github.com/robotane/rati>), an
+in-house Farkas/ADFG lexicographic-ranking prover. It is a standalone tool with no
+bytecode or path-length coupling — it consumes a KoAT-format integer transition
+system and answers `TERMINATES` (with a ranking certificate) or `UNKNOWN` — pinned
+here as the `rati/` git submodule and invoked as an external process by
+`solver/RatiProver` (the same pattern as the cTI and iRankFinder backends). BCTerm
+writes one KoAT file per method (and per acyclic-input context) via `KoatPrinter`
+and runs RaTI on it; only `TERMINATES` is trusted (a sound over-approximation).
 
-```bash
-# rank.jar reads a KoAT ITS and prints TERMINATES (+ ranking certificate) or UNKNOWN
-LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rank.jar <file.koat> [--entry F] [--quiet]
-```
-
-`--entry` overrides the start functor (default: the `(STARTTERM …)` declared in the
-file); `--quiet` suppresses the certificate. Exit code: `0` TERMINATES, `1` UNKNOWN,
-`2` usage / I/O error. Example, on a `.koat` dumped by `--koat`:
+Run RaTI directly on any `.koat` (e.g. one dumped by `--koat`):
 
 ```bash
-LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rank.jar \
-    target/classes/fr/univreunion/bcterm/examples/Exc.koat.d/main_exc.koat
+cd rati
+LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat> [--entry F] [--quiet]
 #   TERMINATES
 #   certificate:
 #     SCC [b_main_exc_3, … , b_main_exc_8]: lexicographic linear (ADFG, loop summary)
@@ -195,9 +190,9 @@ LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rank.jar \
 #         rho(b_main_exc_6) = -1/2*LI2 + 17/2          # the (17 - i)/2 bound on the up-counter
 ```
 
-The KoAT format is the same one `KoatPrinter` writes and iRankFinder / KoAT read,
-so `rank.jar` is a drop-in, no-Docker alternative to the iRankFinder backend on the
-ranking (termination) question.
+`--entry` overrides the start functor (default: the file's `(STARTTERM …)`);
+`--quiet` suppresses the certificate. Exit code: `0` TERMINATES, `1` UNKNOWN,
+`2` usage / I/O error.
 
 ## Running the tests
 
@@ -233,15 +228,14 @@ src/main/java/fr/univreunion/bcterm/
   its/                     Integer Transition System pivot (no bytecode coupling)
                              IntegerTransitionSystem / ItsLocation / ItsTransition
                              ItsLinearConstraint / ItsLinearExpression
-                             KoatPrinter (ITS → KoAT)
-  ranking/                 in-house Farkas/ADFG lexicographic ranking prover
-                             FarkasRanking / LinearProgram / Rational / ItsInvariants
-                             LoopSummary / MultiphaseRanking / DisjunctiveTermination
-  rank/                    standalone KoAT solver CLI: KoatParser / RankMain
+                             KoatPrinter (ITS → KoAT, fed to the external provers)
   solver/                  BinTermProver (cTI), IRankFinderProver (Docker),
-                           KoatProver (complexity), ItsRankingProver, TerminationReporter
+                           RatiProver (RaTI ranking), KoatProver (complexity),
+                           TerminationReporter
   examples/                paper-aligned example sources
 
+rati/                      RaTI ranking prover submodule (robotane/rati) — the
+                           standalone Farkas/ADFG engine, invoked by RatiProver
 solvers/cti/               cTI submodule (FredMesnard/cTI)
 solvers/irankfinder/       iRankFinder submodule (costa-group/iRankFinder)
 solvers/irankfinder.Dockerfile   slim CLI-only iRankFinder image

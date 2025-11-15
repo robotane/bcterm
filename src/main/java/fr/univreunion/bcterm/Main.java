@@ -10,6 +10,7 @@ import java.util.Map;
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ItsExporter;
 import fr.univreunion.bcterm.clp.PolyClpRelationBuilder;
+import fr.univreunion.bcterm.its.ItsLocation;
 import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
@@ -17,7 +18,7 @@ import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
-import fr.univreunion.bcterm.solver.ItsRankingProver;
+import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
@@ -126,7 +127,7 @@ public final class Main {
 
         BinTermProver cti = new BinTermProver();
         IRankFinderProver irf = new IRankFinderProver();
-        ItsRankingProver ranking = new ItsRankingProver();
+        RatiProver rati = new RatiProver();
         boolean usesIrf = backend == Backend.IRANKFINDER || backend == Backend.PORTFOLIO;
         boolean irfAvailable = usesIrf && IRankFinderProver.isAvailable();
         if (usesIrf && !irfAvailable) {
@@ -134,6 +135,11 @@ public final class Main {
                     + "' not found — build it with:");
             System.err.println("           docker build -t " + IRankFinderProver.IMAGE
                     + " -f solvers/irankfinder.Dockerfile solvers/irankfinder");
+        }
+        boolean usesRati = backend == Backend.RANKING || backend == Backend.PORTFOLIO;
+        if (usesRati && !RatiProver.isAvailable()) {
+            System.err.println("[BCTerm] RaTI jar not found — initialise and build the submodule with:");
+            System.err.println("           git submodule update --init && (cd rati && mvn -q package)");
         }
 
         boolean anyResult = false;
@@ -169,19 +175,18 @@ public final class Main {
                 case IRANKFINDER:
                     result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
                 case RANKING:
-                    result = proveRanking(ranking, its, m.presentationName()); via = "ranking";
-                    if (result != TerminationResult.TERMINATES && its != null) {
-                        TerminationResult r = ranking.proveAcyclic(its.its,
-                                its.entryByMethod.get(m.presentationName()));
+                    result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
+                    if (result != TerminationResult.TERMINATES) {
+                        TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
                         if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
                     }
                     break;
                 default: { // PORTFOLIO — prefer an UNCONDITIONAL proof, then conditional.
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
-                    // In-house Farkas/ADFG ranking: free, local, lifts cTI's linear blind spots.
+                    // RaTI Farkas/ADFG ranking: local, lifts cTI's linear blind spots.
                     if (result != TerminationResult.TERMINATES) {
-                        TerminationResult r2 = proveRanking(ranking, its, m.presentationName());
-                        if (r2 == TerminationResult.TERMINATES) { result = r2; via = "ranking"; }
+                        TerminationResult r2 = proveRanking(rati, its, m.presentationName());
+                        if (r2 == TerminationResult.TERMINATES) { result = r2; via = "RaTI"; }
                     }
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r2 = proveIrf(irf, its, m.presentationName(), true);
@@ -193,11 +198,10 @@ public final class Main {
                     }
                     // Acyclic-context ranking (BinTerm-style per-SCC): proves the
                     // recursive list traversals cTI cannot even conditionally (e.g. reverse).
-                    if (result != TerminationResult.TERMINATES && its != null) {
-                        TerminationResult r3 = ranking.proveAcyclic(its.its,
-                                its.entryByMethod.get(m.presentationName()));
+                    if (result != TerminationResult.TERMINATES) {
+                        TerminationResult r3 = proveAcyclicRanking(rati, its, m.presentationName());
                         if (r3 == TerminationResult.TERMINATES) {
-                            result = r3; via = "ranking"; conditional = true;
+                            result = r3; via = "RaTI"; conditional = true;
                         }
                     }
                 }
@@ -266,11 +270,49 @@ public final class Main {
         }
     }
 
-    /** Runs the in-house Farkas/ADFG ranking synthesiser on the method's ITS entry. */
-    private static TerminationResult proveRanking(ItsRankingProver ranking,
+    /** Runs RaTI on the KoAT sub-system reachable from the method's ITS entry. */
+    private static TerminationResult proveRanking(RatiProver rati,
             ItsExporter.Result its, String method) {
         if (its == null) return TerminationResult.UNKNOWN;
-        return ranking.prove(its.its, its.entryByMethod.get(method));
+        return proveRatiFrom(rati, its, its.entryByMethod.get(method));
+    }
+
+    /**
+     * Probes the method's acyclic-input context specialisations ({@code <entry>__nc…}):
+     * each is a separate KoAT sub-system (its own start functor) carrying the strict
+     * path-length decrease the default (possibly-cyclic) context lacks, so a recursive
+     * list traversal ranks there. Emits one KoAT file per context and runs RaTI on it,
+     * returning TERMINATES as soon as one proves — the conditional (acyclic-inputs)
+     * whole-program result.
+     */
+    private static TerminationResult proveAcyclicRanking(RatiProver rati,
+            ItsExporter.Result its, String method) {
+        if (its == null) return TerminationResult.UNKNOWN;
+        String defaultEntry = its.entryByMethod.get(method);
+        if (defaultEntry == null) return TerminationResult.UNKNOWN;
+        String prefix = defaultEntry + "__";
+        for (ItsLocation l : its.its.locations()) {
+            if (l.name().startsWith(prefix)
+                    && proveRatiFrom(rati, its, l.name()) == TerminationResult.TERMINATES)
+                return TerminationResult.TERMINATES;
+        }
+        return TerminationResult.UNKNOWN;
+    }
+
+    /** Writes the KoAT sub-system reachable from {@code entry} to a temp file and runs RaTI on it. */
+    private static TerminationResult proveRatiFrom(RatiProver rati,
+            ItsExporter.Result its, String entry) {
+        if (its == null || entry == null) return TerminationResult.UNKNOWN;
+        try {
+            File koat = File.createTempFile("bcterm-rati-", ".koat");
+            Files.write(koat.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+            TerminationResult r = rati.prove(koat);
+            koat.delete();
+            return r;
+        } catch (IOException e) {
+            return TerminationResult.ERROR;
+        }
     }
 
     /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */
