@@ -60,6 +60,14 @@ import fr.univreunion.bcterm.program.Method;
  * <p>Clause #6 (divergent call) is the critical addition absent from the
  * legacy system: it directly enters the callee's first-block predicate,
  * modelling a potentially non-terminating execution through the callee.
+ *
+ * <p><b>Not the live builder.</b> The analyser's CLP/ITS export is driven by the
+ * polyhedral, paper-faithful {@link PolyClpRelationBuilder} (Apron path-length +
+ * Def 53 {@code extend^PL} composition). This earlier symbolic encoding predates
+ * it and is kept as a comparison/regression baseline (exercised by
+ * {@code ClpPlRelationBuilderCallEffectsTest}). It still defines the shared
+ * {@link CallTarget} / {@link CallTargetResolver} call-resolution types that
+ * {@link PolyClpRelationBuilder} and {@link ClpPlExporter} reuse.
  */
 public final class ClpPlRelationBuilder {
 

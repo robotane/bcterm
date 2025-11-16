@@ -82,10 +82,17 @@ import fr.univreunion.bcterm.program.Program;
  *
  * <p>Local count is fixed to the method's max-locals across all blocks, so
  * every block predicate (and {@code m_method}) has the same locals arity; this
- * keeps caller→callee predicate arities consistent.  Calls are handled by CLP
- * delegation (a call to {@code m_callee} + the divergent clause 6) rather than
- * by composing a polyhedral callee summary — the latter needs the Def 51
- * fixpoint (deferred; see the path-length fidelity-debt note).
+ * keeps caller→callee predicate arities consistent.  Calls are handled by the
+ * faithful Def 53 composition: the call is baked into the block relation via
+ * {@code extend^PL} (Def 44) with the Def 51 callee return summary, and the
+ * divergent clause 6 covers a non-terminating callee — NOT by delegating to a
+ * separate {@code m_callee} predicate (the old {@code _ft} encoding, removed).
+ *
+ * <p>This is the <b>live</b> builder wired into {@link ClpPlExporter}. The earlier
+ * symbolic (non-polyhedral) {@link ClpPlRelationBuilder} is retained only as a
+ * comparison/regression baseline; both share its {@link
+ * ClpPlRelationBuilder.CallTarget} / {@link ClpPlRelationBuilder.CallTargetResolver}
+ * call-resolution types.
  */
 public final class PolyClpRelationBuilder {
 
