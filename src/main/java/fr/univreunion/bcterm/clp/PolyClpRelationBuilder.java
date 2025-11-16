@@ -606,41 +606,12 @@ public final class PolyClpRelationBuilder {
 
         // Clause (5) of TOPLAS 2010 Def 53 — COMPLETE call: bake the call into the
         // block relation via extend^PL (Def 44) and continue to the followers in a
-        // SINGLE clause (no m_callee atom). extend^PL needs the call's heap-mutation
-        // effect and the definite caller↔param aliases (US/UL/MSA/MLA/MSA-out): a
-        // putfield on a parameter grows a caller-shared structure (Example 2,
-        // Sharing.expand), so we use the SAME heap-mutation set and value-numbering
-        // aliases as the summary fixpoint — NOT an empty-alias shortcut, which would
-        // miss that growth and unsoundly prove a diverging traversal. extend^PL is
-        // sound for any callee denotation: a usable summary threads the input→output
-        // relation, an unavailable / ⊤ / ⊥ one falls back to the conservative extend.
-        PLPolyhedron summary = returnSummaries == null ? null
-                : returnSummaries.get(target.methodFunctor);
+        // SINGLE clause (no m_callee atom). The actual composition — with the call's
+        // heap-mutation set, the definite caller↔param value-numbering aliases
+        // (US/UL/MSA/MLA/MSA-out) and the precise US/UL share sets — is performed in
+        // composedCallContinuation below, the SAME computation the ITS continuation
+        // edge reuses, so the CLP clause and the ITS guard stay identical.
         boolean composedCall = isOnlyCall(instrs, callIdx);
-
-        // Def 44 extend^PL inputs at this call site: callee heap-mutation set
-        // (∅ for a pure callee, all params for an open-world one) and the definite
-        // caller↔param aliases from value numbering, in the 0..argc-1 actual order.
-        Set<Integer> modParams = ReturnSummaries.modifiedParams(
-                ctx.cycEffects, call.getMethodName(), argc - 1);
-        ReturnSummaries.Vn vnAtCall = callSiteVn(ctx, block, callIdx, mIn);
-        int xStack = mPre - argc;
-        Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
-        Map<Integer, Integer> localAliases = vnAtCall.localAliases(xStack, argc - 1);
-        // Precise US/UL share sets (Def 44): a caller slot is preserved unless the
-        // SHARING analysis says it may reach a modified actual — this is what lets a
-        // disjoint actual keep the caller's cursor decrease (Example 1) while a
-        // sharing one loses it (Example 2). modParams indices k sit at stack
-        // position argBase+k.
-        Sh shAtCallSite = sharing != null ? sharing.before(block, callIdx) : null;
-        Set<Integer> localShares = new LinkedHashSet<Integer>();
-        for (int j = 0; j < n; j++) {
-            if (!localUnchanged(j, modParams, shAtCallSite, argBase, p)) localShares.add(j);
-        }
-        Set<Integer> stackShares = new LinkedHashSet<Integer>();
-        for (int k = 0; k < xStack; k++) {
-            if (!stackUnchanged(k, modParams, shAtCallSite, argBase, p)) stackShares.add(k);
-        }
 
         // Clause (6) of Def 53 — DIVERGENT call: enter the callee's first block
         // directly, so a non-terminating callee makes the caller non-terminating.
@@ -682,80 +653,18 @@ public final class PolyClpRelationBuilder {
             return;
         }
 
-        // Clause 5 — complete call: run m_callee, continue through a fallthrough.
-        int mPost = (mPre - argc) + (calleeNonVoid ? 1 : 0);
-
-        // Which caller vars survive unchanged across the call (extend US/UL):
-        // a var is unchanged iff it cannot share with any modified parameter.
-        Sh shAtCall = sharing.before(block, callIdx);
-
-        // The callee's return path length (its RET output), used as the path
-        // length of the call's result so the caller can relate it to the inputs.
-        String retCallee = calleeNonVoid ? "T" + (fresh[0]++) : null;
-        List<String> calleeCall = calleeNonVoid ? appended(calleeArgs, retCallee) : calleeArgs;
-        String calleeAtom = methodPrefix(target) + "(" + join(calleeCall) + ")";
-
-        // Def 51 callee return summary: bound the call's result path length by the
-        // callee's input→return relation, instantiated with the actual arguments
-        // (li_k → actual arg, so0 → retCallee). This supplies the inductive
-        // `RET ≤ f(inputs)` that cTI cannot derive across a recursive callee, so a
-        // caller that traverses a recursive call's result (e.g.
-        // `tail.reverse().append(…)`) becomes rankable. Only injected when the
-        // summary is a genuine bounded relation (neither ⊤ nor ⊥) and its arity
-        // matches the actuals — never injects `false`.
-        List<String> retBound = new ArrayList<String>();
-        if (calleeNonVoid && retCallee != null && returnSummaries != null) {
-            PLPolyhedron sum = returnSummaries.get(target.methodFunctor);
-            if (sum != null && !sum.isBottom() && sum.getLi() == argc && sum.getSo() == 1) {
-                // Project the full body summary PL_{argc,0→n,1} onto the input→return
-                // relation, then instantiate li_k → actual arg, so0 → retCallee.
-                PLPolyhedron rel = sum.projectToReturn(0);
-                if (!rel.isTop() && !rel.isBottom()) {
-                    Map<String, String> nm = new LinkedHashMap<String, String>();
-                    for (int k = 0; k < argc; k++) nm.put("li" + k, calleeArgs.get(k));
-                    nm.put("so0", retCallee);
-                    retBound = PolyToClp.constraintsMapped(rel, nm);
-                }
-            }
-        }
-
-        // Fallthrough predicate carries the post-call frame.
-        String ftFunctor = functor + "_ft";
-        List<String> ftActual = new ArrayList<String>();      // args passed in clause 5
-        for (int j = 0; j < n; j++) {
-            ftActual.add(localUnchanged(j, modParams, shAtCall, argBase, p)
-                    ? emPre.repr("LO" + j) : "T" + (fresh[0]++));
-        }
-        for (int k = 0; k < mPre - argc; k++) {
-            ftActual.add(stackUnchanged(k, modParams, shAtCall, argBase, p)
-                    ? emPre.repr("SO" + k) : "T" + (fresh[0]++));
-        }
-        if (calleeNonVoid) ftActual.add(retCallee);           // result path length = callee RET
-
-        if (succs.isEmpty()) {
-            // No follower: the complete-call clause is a fact through m_callee.
-            // If this method returns the call's result, bind RET to it.
-            List<String> cons = new ArrayList<String>(emPre.constraints);
-            cons.addAll(retBound);
-            if (methodNonVoid && calleeNonVoid) cons.add(RET + " = " + retCallee);
-            result.add(new ClpPlClause(functor, head, cons, one(calleeAtom)));
-        } else {
-            List<String> body5 = new ArrayList<String>();
-            body5.add(calleeAtom);
-            body5.add(ftFunctor + "(" + join(withRet(ftActual, methodNonVoid)) + ")");
-            List<String> cons5 = new ArrayList<String>(emPre.constraints);
-            cons5.addAll(retBound);
-            result.add(new ClpPlClause(functor, head, cons5, body5));
-
-            // Fallthrough clause(s): compose the tail and branch to successors
-            // (inlining inlinable successors, like the no-call path).
-            PLPolyhedron cTail = composeTail(block, n, mPost, callIdx + 1, instrs.size(),
-                    blockInLoop, cyclicity, sharing, aliasing, typing, ctx.constLocals);
-            List<String> ftHead = withRet(headArgs(n, mPost), methodNonVoid);
-            for (BasicBlock s : succs) {
-                emitEdge(result, ftFunctor, ftHead, cTail, s, ctx, new HashSet<BasicBlock>());
-            }
-        }
+        // Every call block contains exactly one call: the CFG splits a basic block
+        // at each invoke (commit 6202c6a "Split CFG blocks at method calls"), so the
+        // isOnlyCall() gate above is always true and the Def 53 composition is the
+        // SOLE call encoding. The former clause-(5) m_callee delegation + `_ft`
+        // fallthrough predicate (a non-paper artifact cTI ranked poorly) has been
+        // removed. Reaching here means a multi-call block slipped through — a
+        // CFG-construction invariant violation. Fail loudly: the exporters' fail-safe
+        // turns this into a sound UNKNOWN for the method, rather than emitting a block
+        // with no relation (which would silently corrupt the method's CLP).
+        throw new IllegalStateException("multi-call block in " + functor
+                + ": the CFG must split at each call (the _ft delegation encoding was "
+                + "removed; Def 53 composition handles single-call blocks only)");
     }
 
     /**
@@ -1801,10 +1710,6 @@ public final class PolyClpRelationBuilder {
 
     private static String methodFunctor(String mName, ClpPlContext context) {
         return "m_" + mName + context.suffix();
-    }
-
-    private static String methodPrefix(CallTarget target) {
-        return target.methodFunctor;
     }
 
     private static String prefixFunctor(CallTarget target) {
