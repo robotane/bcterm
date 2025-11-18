@@ -293,6 +293,36 @@ public final class ClpPlExporter {
                               + call.getSignature());
                     return new ClpPlRelationBuilder.CallTarget("m_" + ext, "b_" + ext + "_1");
                 }
+                return targetFor(callee, callArgs, ncBefore, shBefore);
+            }
+
+            @Override
+            public List<ClpPlRelationBuilder.CallTarget> resolveAll(Method caller, CallInstruction call,
+                    List<String> callArgs, NC ncBefore, Sh shBefore) {
+                // CHA: a virtual call dispatches at runtime to ANY concrete override
+                // among loaded subtypes of the receiver's static type. Enumerate them
+                // all so a possibly-diverging implementation keeps its divergent clause
+                // (sound) — instead of collapsing to the (often abstract, body-less)
+                // statically-declared method, which models the call as terminating.
+                if (call.isVirtual() && !call.getImplementationClasses().isEmpty()) {
+                    String staticType = call.getImplementationClasses().get(0);
+                    List<Method> impls = program.concreteImplementations(
+                            staticType, call.getMethodName(), call.getSignature());
+                    if (!impls.isEmpty()) {
+                        List<ClpPlRelationBuilder.CallTarget> targets =
+                                new java.util.ArrayList<ClpPlRelationBuilder.CallTarget>();
+                        for (Method impl : impls) {
+                            targets.add(targetFor(impl, callArgs, ncBefore, shBefore));
+                        }
+                        return targets;
+                    }
+                }
+                return java.util.Collections.singletonList(
+                        resolve(caller, call, callArgs, ncBefore, shBefore));
+            }
+
+            private ClpPlRelationBuilder.CallTarget targetFor(Method callee,
+                    List<String> callArgs, NC ncBefore, Sh shBefore) {
                 String calleeName = callee.functorBase();
                 ClpPlContext context = ClpPlContext.DEFAULT;
                 Integer locals = initLocals.get(callee);
@@ -301,7 +331,7 @@ public final class ClpPlExporter {
                 String firstBlock = callee.getStartBlock() == null
                         ? "b_" + calleeName + "_1" + context.suffix()
                         : ClpPlRelationBuilder.blockFunctor(calleeName, callee.getStartBlock(), context);
-                return new ClpPlRelationBuilder.CallTarget(methodFunctor, firstBlock);
+                return new ClpPlRelationBuilder.CallTarget(methodFunctor, firstBlock, callee.functorBase());
             }
         };
     }

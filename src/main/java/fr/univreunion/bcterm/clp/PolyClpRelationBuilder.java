@@ -256,23 +256,30 @@ public final class PolyClpRelationBuilder {
                 for (int ci = 0; ci < instrs.size(); ci++) {
                     if (!(instrs.get(ci) instanceof CallInstruction)) continue;
                     CallInstruction call = (CallInstruction) instrs.get(ci);
-                    String calleeEntry = resolveCalleeEntry(method, b, ci, call, n, mIn,
+                    // Divergent call (Def 53 clause 6), one transition PER dispatch
+                    // target: a virtual call reaches any concrete override (CHA,
+                    // resolveCalleeEntries), so each implementation's (possibly
+                    // diverging) subsystem is entered — a single edge to the abstract
+                    // declared method would model the call as a terminating sink.
+                    List<String> calleeEntries = resolveCalleeEntries(method, b, ci, call, n, mIn,
                             cyclicity, sharing, aliasing, typing, constLocals, callResolver);
-                    if (calleeEntry != null) {
-                        // Divergent call (Def 53 clause 6): bind the callee's entry
-                        // arguments to the actual call arguments — exactly the CLP's
-                        // b_callee(SO_argBase…). Without this the recursive descent
-                        // (e.g. reverse on the tail) loses its decreasing argument and
-                        // no ranking can prove it. The pre-call composition is the
-                        // guard so the actuals (SO slots) are tied to the caller state.
+                    if (!calleeEntries.isEmpty()) {
+                        // Bind the callee's entry arguments to the actual call arguments
+                        // — exactly the CLP's b_callee(SO_argBase…). Without this the
+                        // recursive descent (e.g. reverse on the tail) loses its
+                        // decreasing argument and no ranking can prove it. The pre-call
+                        // composition is the guard so the actuals (SO slots) are tied to
+                        // the caller state. Same guard/binding for every target.
                         PLPolyhedron cPre = compose(b, n, mIn, 0, ci,
                                 cyclicity, sharing, aliasing, typing, constLocals);
                         List<ItsLinearConstraint> argGuard =
                                 ItsConstraints.extract(cPre, "LI", "SI", "LO", "SO");
                         List<ItsLinearExpression> argBind = divergentCallUpdates(
                                 cPre, call.getActualCount(), frameLocals, frameStack, havoc);
-                        its.addTransition(new ItsTransition(src,
-                                new ItsLocation(calleeEntry, stateVars), argGuard, argBind));
+                        for (String calleeEntry : calleeEntries) {
+                            its.addTransition(new ItsTransition(src,
+                                    new ItsLocation(calleeEntry, stateVars), argGuard, argBind));
+                        }
                     }
                 }
                 // Continuation: control returns to b's successors. Preserve the
@@ -332,29 +339,33 @@ public final class PolyClpRelationBuilder {
     }
 
     /**
-     * Entry-block functor of the callee at instruction {@code ci}, in the context
+     * Entry-block functors of the callee at instruction {@code ci}, in the context
      * the call site induces (same actuals-cyclicity/sharing keying as clause #5).
-     * {@code null} if the callee is not a program method (open-world assumption).
+     * One per concrete dispatch target (CHA, {@link CallTargetResolver#resolveAll});
+     * empty if the callee is not a program method (open-world assumption).
      */
-    private static String resolveCalleeEntry(Method method, BasicBlock b, int ci,
+    private static List<String> resolveCalleeEntries(Method method, BasicBlock b, int ci,
             CallInstruction call, int n, int mIn,
             BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals, CallTargetResolver callResolver) {
-        if (callResolver == null) return null;
+        if (callResolver == null) return java.util.Collections.emptyList();
         PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
         int mPre = cPre.getSo();
         int argc = call.getActualCount();
         int argBase = mPre - argc;
-        if (argBase < 0) return null;                               // malformed frame
+        if (argBase < 0) return java.util.Collections.emptyList();   // malformed frame
         List<String> resolverArgs = new ArrayList<String>();
         for (int k = 0; k < argc; k++) resolverArgs.add("S" + (argBase + k));
         try {
-            CallTarget target = callResolver.resolve(method, call, resolverArgs,
-                    cyclicity.before(b, ci), sharing.before(b, ci));
-            return target != null ? target.firstBlockFunctor : null;
+            List<String> entries = new ArrayList<String>();
+            for (CallTarget t : callResolver.resolveAll(method, call, resolverArgs,
+                    cyclicity.before(b, ci), sharing.before(b, ci))) {
+                if (t != null && t.firstBlockFunctor != null) entries.add(t.firstBlockFunctor);
+            }
+            return entries;
         } catch (RuntimeException notResolvable) {
-            return null;
+            return java.util.Collections.emptyList();
         }
     }
 
@@ -620,28 +631,34 @@ public final class PolyClpRelationBuilder {
         // edge reuses, so the CLP clause and the ITS guard stay identical.
         boolean composedCall = isOnlyCall(instrs, callIdx);
 
-        // Clause (6) of Def 53 — DIVERGENT call: enter the callee's first block
-        // directly, so a non-terminating callee makes the caller non-terminating.
-        // The paper keeps this clause always and proves the callee's SCC separately
-        // with BinTerm. We use cTI, which conflates SCCs and cannot rank a loop whose
-        // body holds this (free-variable) callee atom. So — as the sound cTI analogue
-        // of BinTerm's per-SCC ranking — we DROP clause (6) when the callee is
-        // certified universally terminating ({@link #droppableCallees}): a callee
-        // that terminates for every input can never be a source of divergence, so the
-        // obligation is vacuous. This recovers the paper's reported RESULTS (e.g.
-        // FactSumList.factSum terminates) that strict cTI cannot. Only on acyclic
-        // actuals, the validated drop condition.
-        Method calleeMethod = lookup(program, call);
-        boolean dropEligible = composedCall && calleeMethod != null
+        // Clause (6) of Def 53 — DIVERGENT call, emitted PER dispatch target. A call
+        // enters the callee's first block directly, so a non-terminating callee makes
+        // the caller non-terminating. The paper keeps this clause always and proves the
+        // callee's SCC separately with BinTerm; we use cTI, which conflates SCCs and
+        // cannot rank a loop whose body holds this (free-variable) callee atom. So — as
+        // the sound cTI analogue of BinTerm's per-SCC ranking — we DROP clause (6) for a
+        // callee certified universally terminating ({@link #droppableCallees}): it can
+        // never be a source of divergence, so the obligation is vacuous and removing it
+        // lets cTI rank a loop-with-call (e.g. FactSumList.factSum, LinkedList.size).
+        // Only on acyclic actuals, the validated drop condition.
+        //
+        // A VIRTUAL call may dispatch at runtime to ANY concrete override of its static
+        // method: resolveAll enumerates them (Class Hierarchy Analysis) and EACH gets its
+        // own clause (6), so a single diverging implementation is not silently dropped by
+        // resolving to a (often abstract, body-less) declared method. A monomorphic /
+        // non-virtual call yields exactly one target; an unresolved external one carries
+        // no drop key (functorBase == null) and is never dropped.
+        boolean acyclicActuals = composedCall
                 && actualsAcyclic(cyclicity, block, callIdx, argc);
-        if (dropEligible && dropCandidates != null) {
-            dropCandidates.add(calleeMethod.functorBase());
-        }
-        boolean dropDivergent = dropEligible
-                && droppableCallees.contains(calleeMethod.functorBase());
-        if (!dropDivergent) {
-            emitDivergentClause(result, functor, head, emPre, target, calleeArgs,
-                    calleeNonVoid, fresh);
+        for (CallTarget t : callResolver.resolveAll(method, call, resolverArgs,
+                cyclicity.before(block, callIdx), sharing.before(block, callIdx))) {
+            boolean eligible = acyclicActuals && t.functorBase != null;
+            if (eligible && dropCandidates != null) dropCandidates.add(t.functorBase);
+            boolean drop = eligible && droppableCallees.contains(t.functorBase);
+            if (!drop) {
+                emitDivergentClause(result, functor, head, emPre, t, calleeArgs,
+                        calleeNonVoid, fresh);
+            }
         }
 
         if (composedCall) {

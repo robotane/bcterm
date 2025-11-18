@@ -76,15 +76,35 @@ public final class ClpPlRelationBuilder {
     public interface CallTargetResolver {
         CallTarget resolve(Method caller, CallInstruction call, List<String> callArgs,
                            NC ncBefore, Sh shBefore);
+
+        /**
+         * Every concrete dispatch target of {@code call} — Class Hierarchy Analysis for
+         * a virtual call. Default: the single {@link #resolve} target. The exporter
+         * overrides it to enumerate every concrete override reachable by runtime
+         * dispatch, so a possibly-diverging implementation is not silently dropped
+         * (soundness for polymorphism). A non-virtual or unresolved call yields one.
+         */
+        default List<CallTarget> resolveAll(Method caller, CallInstruction call,
+                List<String> callArgs, NC ncBefore, Sh shBefore) {
+            return java.util.Collections.singletonList(
+                    resolve(caller, call, callArgs, ncBefore, shBefore));
+        }
     }
 
     public static final class CallTarget {
         final String methodFunctor;
         final String firstBlockFunctor;
+        /** The callee method's {@code functorBase()} (drop key), or {@code null} when external/unresolved. */
+        final String functorBase;
 
         CallTarget(String methodFunctor, String firstBlockFunctor) {
+            this(methodFunctor, firstBlockFunctor, null);
+        }
+
+        CallTarget(String methodFunctor, String firstBlockFunctor, String functorBase) {
             this.methodFunctor = methodFunctor;
             this.firstBlockFunctor = firstBlockFunctor;
+            this.functorBase = functorBase;
         }
     }
 

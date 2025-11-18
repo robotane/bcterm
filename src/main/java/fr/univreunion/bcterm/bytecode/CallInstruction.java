@@ -30,14 +30,21 @@ public final class CallInstruction extends BytecodeInstruction {
     private final String signature;
     /** {@code true} for {@code invokestatic} — no receiver, so it consumes only {@code p} stack slots. */
     private final boolean isStatic;
+    /** {@code true} for {@code invokevirtual}/{@code invokeinterface} — runtime dispatch (CHA applies). */
+    private final boolean virtual;
 
     public CallInstruction(String callString) {
-        this(callString, false);
+        this(callString, false, false);
     }
 
     public CallInstruction(String callString, boolean isStatic) {
+        this(callString, isStatic, false);
+    }
+
+    public CallInstruction(String callString, boolean isStatic, boolean virtual) {
         this.callString = callString;
         this.isStatic = isStatic;
+        this.virtual = virtual;
         this.implementationClasses = new ArrayList<>();
 
         String firstMethodName = null;
@@ -104,6 +111,11 @@ public final class CallInstruction extends BytecodeInstruction {
     /** {@code true} for {@code invokestatic}: the call has no receiver operand. */
     public boolean isStatic() {
         return isStatic;
+    }
+
+    /** {@code true} for a dynamically-dispatched call ({@code invokevirtual}/{@code invokeinterface}). */
+    public boolean isVirtual() {
+        return virtual;
     }
 
     /**

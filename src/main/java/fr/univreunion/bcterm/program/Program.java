@@ -1,5 +1,9 @@
 package fr.univreunion.bcterm.program;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +26,8 @@ public final class Program {
     private final Map<String, Method> methods = new LinkedHashMap<>();
     /** How many loaded methods share each bare name — drives {@link #presentationName}. */
     private final Map<String, Integer> bareNameCounts = new LinkedHashMap<>();
+    /** Direct supertypes (superclass + interfaces, simple names) of each loaded class. */
+    private final Map<String, List<String>> supertypes = new LinkedHashMap<>();
     private String mainMethodName;
 
     public Program(String name) {
@@ -142,6 +148,48 @@ public final class Program {
         if (mainMethodName == null) {
             mainMethodName = method.qualifiedName();
         }
+    }
+
+    /** Records a loaded class's direct supertypes (its superclass and interfaces). */
+    public void addSupertypes(String cls, List<String> directSupertypes) {
+        supertypes.put(cls, new ArrayList<>(directSupertypes));
+    }
+
+    /** True iff {@code sub} equals {@code sup} or transitively extends/implements it. */
+    public boolean isSubtype(String sub, String sup) {
+        if (sub == null || sup == null) return false;
+        Deque<String> work = new ArrayDeque<>();
+        Set<String> seen = new HashSet<>();
+        work.push(sub);
+        while (!work.isEmpty()) {
+            String c = work.pop();
+            if (c.equals(sup)) return true;
+            if (!seen.add(c)) continue;
+            List<String> sups = supertypes.get(c);
+            if (sups != null) {
+                for (String s : sups) work.push(s);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Class Hierarchy Analysis for a virtual call: every CONCRETE (with-body)
+     * implementation of {@code name+signature} that runtime dispatch could reach
+     * when the receiver's static type is {@code staticType} — i.e. methods declared
+     * by a loaded subtype of {@code staticType}. Returned in loaded order; empty
+     * when the static type is unknown or has no loaded concrete implementation
+     * (the caller then falls back to single-target resolution).
+     */
+    public List<Method> concreteImplementations(String staticType, String name, String signature) {
+        String sig = signature == null ? "" : signature;
+        List<Method> impls = new ArrayList<>();
+        for (Method m : methods.values()) {
+            if (!m.getName().equals(name) || !m.getSignature().equals(sig)) continue;
+            if (m.getStartBlock() == null) continue;           // abstract / no body
+            if (isSubtype(m.getDeclaringClass(), staticType)) impls.add(m);
+        }
+        return impls;
     }
 
     @Override

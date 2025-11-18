@@ -168,6 +168,14 @@ public final class ClassFileImporter {
 
     private static void addClass(Program program, ClassNode cn) {
         String declaringClass = simpleClassName(cn.name);
+        // Record the class's direct supertypes (superclass + interfaces) so virtual
+        // calls can be resolved by Class Hierarchy Analysis (Program.concreteImplementations).
+        List<String> supertypes = new ArrayList<>();
+        if (cn.superName != null) supertypes.add(simpleClassName(cn.superName));
+        if (cn.interfaces != null) {
+            for (String itf : cn.interfaces) supertypes.add(simpleClassName(itf));
+        }
+        program.addSupertypes(declaringClass, supertypes);
         for (MethodNode mn : cn.methods) {
             importMethod(mn, program, declaringClass);
         }
@@ -751,7 +759,8 @@ public final class ClassFileImporter {
                 MethodInsnNode m = (MethodInsnNode) insn;
                 if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
                 String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
-                return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC);
+                boolean virtual = op == Opcodes.INVOKEVIRTUAL || op == Opcodes.INVOKEINTERFACE;
+                return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC, virtual);
             }
 
             default:
