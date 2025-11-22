@@ -459,7 +459,16 @@ public final class ClassFileImporter {
                 }
             }
 
-            if (!bcInstrs.isEmpty()) {
+            // A block with no path-length instruction is normally elided. But a block
+            // that branches to ITSELF (an unconditional `goto` whose target is its own
+            // leader — e.g. `4: goto 4`, or `while(true){}`) is an INFINITE LOOP: eliding
+            // it silently drops the non-termination, unsoundly proving the method
+            // terminating (A.<init> in the class-init example). Keep it as an empty
+            // self-looping block so the identity self-loop survives (cTI reads b:-b as
+            // non-terminating). A goto-only block has a single successor, so a self-edge
+            // is its only edge — keeping it can never spuriously add a terminating path.
+            boolean selfLoop = cfgEdges.containsKey(i) && cfgEdges.get(i).contains(i);
+            if (!bcInstrs.isEmpty() || selfLoop) {
                 BasicBlock bb = new BasicBlock(i + 1, bcInstrs);
                 cfg.addBlock(bb);
                 idxToBlock.put(i, bb);
