@@ -26,9 +26,11 @@ import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
+import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
@@ -227,6 +229,8 @@ public final class ClassFileImporter {
         for (AbstractInsnNode insn : mn.instructions) {
             if (insn instanceof JumpInsnNode) {
                 jumpTargets.put(((JumpInsnNode) insn).label, Boolean.TRUE);
+            } else if (isSwitch(insn)) {
+                for (LabelNode lbl : switchLabels(insn)) jumpTargets.put(lbl, Boolean.TRUE);
             }
         }
         if (mn.tryCatchBlocks != null) {
@@ -270,7 +274,7 @@ public final class ClassFileImporter {
             current.add(insn);
             insnToRawBlock.put(insn, rawBlocks.size() - 1);
 
-            if (insn instanceof JumpInsnNode || isReturnOrThrow(insn)) {
+            if (insn instanceof JumpInsnNode || isReturnOrThrow(insn) || isSwitch(insn)) {
                 current = new ArrayList<>();
                 rawBlocks.add(current);
             }
@@ -291,6 +295,17 @@ public final class ClassFileImporter {
             if (raw.isEmpty()) continue;
 
             AbstractInsnNode last = raw.get(raw.size() - 1);
+            if (isSwitch(last)) {
+                // A switch pops the int selector (modelled as a pop in translate) and
+                // branches to one case label or the default — a multi-way GOTO. Edges
+                // to every distinct target; the selector value is not tracked, so each
+                // case is reachable (a sound over-approximation).
+                for (LabelNode lbl : switchLabels(last)) {
+                    int t = labelToIdx.getOrDefault(lbl, -1);
+                    if (t >= 0) addEdge(cfgEdges, i, t);
+                }
+                continue;
+            }
             if (!(last instanceof JumpInsnNode)) {
                 if (!isReturnOrThrow(last) && i + 1 < rawBlocks.size()) {
                     addEdge(cfgEdges, i, i + 1);
@@ -690,6 +705,13 @@ public final class ClassFileImporter {
             case Opcodes.POP2:
                 return new PopInstruction(2);
 
+            // tableswitch / lookupswitch — pop the int selector; the N-way branch is
+            // wired in the CFG (Phase 1/2/3). Modelled as a 1-slot pop, like the if*
+            // operand consumption.
+            case Opcodes.TABLESWITCH:
+            case Opcodes.LOOKUPSWITCH:
+                return new PopInstruction(1);
+
             case Opcodes.GETFIELD: {
                 FieldInsnNode f = (FieldInsnNode) insn;
                 return new GetFieldInstruction(f.name, fieldKind(f.desc));
@@ -858,6 +880,26 @@ public final class ClassFileImporter {
         return op == Opcodes.RETURN  || op == Opcodes.ARETURN || op == Opcodes.IRETURN
             || op == Opcodes.LRETURN || op == Opcodes.FRETURN || op == Opcodes.DRETURN
             || op == Opcodes.ATHROW;
+    }
+
+    /** A {@code tableswitch}/{@code lookupswitch}: a multi-way branch (not a JumpInsnNode). */
+    private static boolean isSwitch(AbstractInsnNode insn) {
+        return insn instanceof TableSwitchInsnNode || insn instanceof LookupSwitchInsnNode;
+    }
+
+    /** All branch targets of a switch node: every case label plus the default. */
+    private static List<LabelNode> switchLabels(AbstractInsnNode insn) {
+        List<LabelNode> labels = new ArrayList<>();
+        if (insn instanceof TableSwitchInsnNode) {
+            TableSwitchInsnNode s = (TableSwitchInsnNode) insn;
+            labels.addAll(s.labels);
+            labels.add(s.dflt);
+        } else if (insn instanceof LookupSwitchInsnNode) {
+            LookupSwitchInsnNode s = (LookupSwitchInsnNode) insn;
+            labels.addAll(s.labels);
+            labels.add(s.dflt);
+        }
+        return labels;
     }
 
     /**
