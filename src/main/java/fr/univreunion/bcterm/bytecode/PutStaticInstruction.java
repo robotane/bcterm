@@ -9,6 +9,22 @@ package fr.univreunion.bcterm.bytecode;
  */
 public final class PutStaticInstruction extends BytecodeInstruction {
 
+    /** Declaring class of the static field — its first access triggers that class's {@code <clinit>}. */
+    private final String owner;
+
+    public PutStaticInstruction() {
+        this(null);
+    }
+
+    public PutStaticInstruction(String owner) {
+        this.owner = owner;
+    }
+
+    /** The class whose static field is written ({@code null} if not recorded). */
+    public String getOwner() {
+        return owner;
+    }
+
     @Override
     public String toString() {
         return "putstatic";

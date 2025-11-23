@@ -28,6 +28,16 @@ public final class CFG {
         edges.putIfAbsent(block, new LinkedHashSet<>());
     }
 
+    /**
+     * Inserts {@code block} as the new entry (index 0), so {@link Method#getStartBlock}
+     * returns it. Used to prepend a synthetic class-initialisation ({@code <clinit>})
+     * trigger before a method body.
+     */
+    public void addEntryBlock(BasicBlock block) {
+        blocks.add(0, block);
+        edges.putIfAbsent(block, new LinkedHashSet<>());
+    }
+
     public void addEdge(BasicBlock from, BasicBlock to) {
         edges.computeIfAbsent(from, k -> new LinkedHashSet<>()).add(to);
     }

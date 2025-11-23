@@ -12,13 +12,25 @@ package fr.univreunion.bcterm.bytecode;
 public final class GetStaticInstruction extends BytecodeInstruction {
 
     private final boolean primitive;
+    /** Declaring class of the static field — its first access triggers that class's {@code <clinit>}. */
+    private final String owner;
 
     public GetStaticInstruction(boolean primitive) {
+        this(primitive, null);
+    }
+
+    public GetStaticInstruction(boolean primitive, String owner) {
         this.primitive = primitive;
+        this.owner = owner;
     }
 
     public boolean isPrimitive() {
         return primitive;
+    }
+
+    /** The class whose static field is read ({@code null} if not recorded). */
+    public String getOwner() {
+        return owner;
     }
 
     @Override

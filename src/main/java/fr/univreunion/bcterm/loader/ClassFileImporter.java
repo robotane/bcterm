@@ -137,6 +137,7 @@ public final class ClassFileImporter {
         String name = (programName == null || programName.isEmpty()) ? simpleName : programName;
         Program program = new Program(name);
         addClass(program, cn);
+        injectClinitTriggers(program);
         return program;
     }
 
@@ -165,6 +166,7 @@ public final class ClassFileImporter {
                 }
             }
         }
+        injectClinitTriggers(program);
         return program;
     }
 
@@ -729,10 +731,10 @@ public final class ClassFileImporter {
 
             case Opcodes.GETSTATIC: {
                 FieldInsnNode f = (FieldInsnNode) insn;
-                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)));
+                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)), simpleClassName(f.owner));
             }
             case Opcodes.PUTSTATIC:
-                return new PutStaticInstruction();
+                return new PutStaticInstruction(simpleClassName(((FieldInsnNode) insn).owner));
 
             // Arrays — Spoto-Mesnard-Payet TOPLAS 2010, footnote 2: an array's
             // path-length is its length.
@@ -908,6 +910,66 @@ public final class ClassFileImporter {
             labels.add(s.dflt);
         }
         return labels;
+    }
+
+    /**
+     * Models JVM class-initialisation triggering (TOPLAS 2010 Ex6/7). The first
+     * {@code new C} / {@code getstatic C.x} / {@code putstatic C.x} /
+     * {@code invokestatic C.m} runs {@code C.<clinit>}; if that initialiser diverges
+     * (Init: {@code int i=0; while(i==0){}}) the triggering method diverges too. This
+     * was unmodelled, so {@code Init.n} (a lone {@code putstatic A.f}) was unsoundly
+     * proved terminating.
+     *
+     * <p>Conservatively (the once-semantics and trigger reachability are ignored —
+     * sound, only imprecise), prepend a synthetic entry block calling
+     * {@code C.<clinit>()} before any method triggering {@code C}, for each distinct
+     * triggered {@code C} whose initialiser is loaded. The synthetic call is 0-arg,
+     * void and stack-neutral, so it flows through the ordinary divergent-call
+     * machinery: a diverging {@code <clinit>} keeps its divergent clause (the caller
+     * becomes UNKNOWN); a certified-terminating one is dropped (no effect). Skips a
+     * class's own {@code <clinit>} (it cannot trigger itself).
+     */
+    private static void injectClinitTriggers(Program program) {
+        String clinitSig = buildSignature("()V");
+        for (Method m : program.getMethods().values()) {
+            if (m.getStartBlock() == null) continue;             // abstract / no body
+            CFG cfg = m.getCfg();
+            java.util.LinkedHashSet<String> owners = new java.util.LinkedHashSet<>();
+            for (BasicBlock b : cfg.getBlocks()) {
+                for (BytecodeInstruction instr : b.getInstructions()) {
+                    String owner = triggeredOwner(instr);
+                    if (owner != null) owners.add(owner);
+                }
+            }
+            if (owners.isEmpty()) continue;
+            int nextId = 1;
+            for (BasicBlock b : cfg.getBlocks()) nextId = Math.max(nextId, b.getId() + 1);
+            for (String owner : owners) {
+                Method clinit = program.resolve(
+                        java.util.Collections.singletonList(owner), "<clinit>", clinitSig);
+                if (clinit == null || clinit == m) continue;     // no loaded <clinit>, or self
+                BasicBlock oldEntry = m.getStartBlock();
+                List<BytecodeInstruction> instrs = new ArrayList<>();
+                instrs.add(new CallInstruction(owner + ".<clinit>" + clinit.getSignature(), true));
+                BasicBlock trigger = new BasicBlock(nextId++, instrs);
+                cfg.addEntryBlock(trigger);
+                cfg.addEdge(trigger, oldEntry);
+            }
+        }
+    }
+
+    /** The class whose {@code <clinit>} a triggering instruction runs, or {@code null}. */
+    private static String triggeredOwner(BytecodeInstruction instr) {
+        if (instr instanceof NewInstruction) return ((NewInstruction) instr).getClassName();
+        if (instr instanceof GetStaticInstruction) return ((GetStaticInstruction) instr).getOwner();
+        if (instr instanceof PutStaticInstruction) return ((PutStaticInstruction) instr).getOwner();
+        if (instr instanceof CallInstruction) {
+            CallInstruction c = (CallInstruction) instr;
+            if (c.isStatic() && !c.getImplementationClasses().isEmpty()) {
+                return c.getImplementationClasses().get(0);
+            }
+        }
+        return null;
     }
 
     /**
