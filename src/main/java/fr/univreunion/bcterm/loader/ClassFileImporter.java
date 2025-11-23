@@ -686,6 +686,16 @@ public final class ClassFileImporter {
             case Opcodes.ICONST_3:    return new ConstInstruction(3);
             case Opcodes.ICONST_4:    return new ConstInstruction(4);
             case Opcodes.ICONST_5:    return new ConstInstruction(5);
+            // Long/float/double constants. The path-length domain abstracts a
+            // numeric value by its magnitude, so a category-2 value is one stack
+            // element (like every other value here): push the fixed finite payload.
+            case Opcodes.LCONST_0:
+            case Opcodes.FCONST_0:
+            case Opcodes.DCONST_0:    return new ConstInstruction(0);
+            case Opcodes.LCONST_1:
+            case Opcodes.FCONST_1:
+            case Opcodes.DCONST_1:    return new ConstInstruction(1);
+            case Opcodes.FCONST_2:    return new ConstInstruction(2);
             case Opcodes.BIPUSH:
             case Opcodes.SIPUSH:      return new ConstInstruction(((IntInsnNode) insn).operand);
             case Opcodes.LDC: {
@@ -793,6 +803,26 @@ public final class ClassFileImporter {
             case Opcodes.IXOR: case Opcodes.LXOR:
                 return new OpaqueIntOpInstruction("xor");
 
+            // lcmp / fcmpl / fcmpg / dcmpl / dcmpg: pop two category-2 numbers,
+            // push the three-valued comparison result (-1 / 0 / 1). A finite,
+            // path-length-free int, exactly like the opaque binary ops above.
+            case Opcodes.LCMP:
+            case Opcodes.FCMPL: case Opcodes.FCMPG:
+            case Opcodes.DCMPL: case Opcodes.DCMPG:
+                return new OpaqueIntOpInstruction("cmp");
+
+            // Numeric widening/narrowing conversions (i2l, l2i, i2d, d2f, i2b, …):
+            // net-zero on stack-element count (pop one number, push one). The
+            // path-length abstraction of the converted value is the same magnitude
+            // class, so leaving the operand in place is a sound identity — like
+            // checkcast (see isBenignNull).
+            case Opcodes.I2L: case Opcodes.I2F: case Opcodes.I2D:
+            case Opcodes.L2I: case Opcodes.L2F: case Opcodes.L2D:
+            case Opcodes.F2I: case Opcodes.F2L: case Opcodes.F2D:
+            case Opcodes.D2I: case Opcodes.D2L: case Opcodes.D2F:
+            case Opcodes.I2B: case Opcodes.I2C: case Opcodes.I2S:
+                return null;
+
             case Opcodes.INVOKEVIRTUAL:
             case Opcodes.INVOKESPECIAL:
             case Opcodes.INVOKESTATIC:
@@ -821,6 +851,18 @@ public final class ClassFileImporter {
         // are net-zero on stack depth; dropping them keeps the model consistent and
         // is a sound over-approximation for path-length.
         if (op == Opcodes.CHECKCAST || op == Opcodes.INSTANCEOF) return true;
+        // Numeric conversions (i2l, l2i, …) are modelled as identity on the abstract
+        // value (translate returns null) — a deliberate skip, not an opcode gap.
+        switch (op) {
+            case Opcodes.I2L: case Opcodes.I2F: case Opcodes.I2D:
+            case Opcodes.L2I: case Opcodes.L2F: case Opcodes.L2D:
+            case Opcodes.F2I: case Opcodes.F2L: case Opcodes.F2D:
+            case Opcodes.D2I: case Opcodes.D2L: case Opcodes.D2F:
+            case Opcodes.I2B: case Opcodes.I2C: case Opcodes.I2S:
+                return true;
+            default:
+                break;
+        }
         if (insn instanceof MethodInsnNode) {
             MethodInsnNode m = (MethodInsnNode) insn;
             return "java/lang/Object".equals(m.owner) && "<init>".equals(m.name);
