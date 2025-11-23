@@ -712,6 +712,14 @@ public final class ClassFileImporter {
             case Opcodes.LOOKUPSWITCH:
                 return new PopInstruction(1);
 
+            // monitorenter / monitorexit (synchronized): pop the lock reference; no
+            // path-length effect on the rest of the frame. The exceptional monitorexit
+            // on the synchronized region's implicit handler is wired by the try/catch
+            // machinery like any other throwing region.
+            case Opcodes.MONITORENTER:
+            case Opcodes.MONITOREXIT:
+                return new PopInstruction(1);
+
             case Opcodes.GETFIELD: {
                 FieldInsnNode f = (FieldInsnNode) insn;
                 return new GetFieldInstruction(f.name, fieldKind(f.desc));
