@@ -34,7 +34,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
@@ -182,6 +184,13 @@ public final class CyclicityEffects {
             } else if (instr instanceof DupInstruction) {
                 Set<Integer> top = stack.isEmpty() ? new LinkedHashSet<Integer>() : stack.peekLast();
                 stack.addLast(new LinkedHashSet<Integer>(top));
+            } else if (instr instanceof NegInstruction) {
+                pop(stack);
+                stack.addLast(new LinkedHashSet<Integer>());   // negation: int, reaches no params
+            } else if (instr instanceof StackShuffleInstruction) {
+                // deep-copy reach-sets so a duplicate does not alias its source's set.
+                StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
+                        stack, LinkedHashSet::new, LinkedHashSet::new);
             } else if (instr instanceof PopInstruction) {
                 int cnt = ((PopInstruction) instr).getCount();
                 for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();
@@ -322,6 +331,9 @@ public final class CyclicityEffects {
             if (in instanceof CatchInstruction) mStack = 1;
             else if (in instanceof LoadInstruction || in instanceof NewInstruction
                     || in instanceof ConstInstruction || in instanceof DupInstruction) mStack++;
+            else if (in instanceof StackShuffleInstruction)
+                mStack += ((StackShuffleInstruction) in).stackDelta();
+            else if (in instanceof NegInstruction) { /* net 0 */ }
             else if (in instanceof PopInstruction)
                 mStack = Math.max(0, mStack - ((PopInstruction) in).getCount());
             else if (in instanceof StoreInstruction) {

@@ -42,7 +42,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.clp.ClpPlRelationBuilder.CallTarget;
@@ -504,6 +506,15 @@ public final class ReturnSummaries {
             } else if (instr instanceof DupInstruction) {
                 String t = peek();
                 push(t != null ? t : fresh());
+            } else if (instr instanceof NegInstruction) {
+                pop(); push(fresh());
+            } else if (instr instanceof StackShuffleInstruction) {
+                // element permutation on the List-backed value-id stack (top = last).
+                int[] src = StackShuffleInstruction.outputSources(
+                        ((StackShuffleInstruction) instr).getKind(), stack.size());
+                List<String> in = new ArrayList<String>(stack);
+                stack.clear();
+                for (int j : src) stack.add(j >= 0 && j < in.size() ? in.get(j) : fresh());
             } else if (instr instanceof PopInstruction) {
                 int cnt = ((PopInstruction) instr).getCount();
                 for (int c = 0; c < cnt; c++) pop();

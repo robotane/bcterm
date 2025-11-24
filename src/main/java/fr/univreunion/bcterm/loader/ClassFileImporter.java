@@ -30,6 +30,11 @@ import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.analysis.Analyzer;
+import org.objectweb.asm.tree.analysis.AnalyzerException;
+import org.objectweb.asm.tree.analysis.BasicInterpreter;
+import org.objectweb.asm.tree.analysis.BasicValue;
+import org.objectweb.asm.tree.analysis.Frame;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
@@ -62,7 +67,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -181,7 +188,7 @@ public final class ClassFileImporter {
         }
         program.addSupertypes(declaringClass, supertypes);
         for (MethodNode mn : cn.methods) {
-            importMethod(mn, program, declaringClass);
+            importMethod(mn, program, declaringClass, cn.name);
         }
     }
 
@@ -189,7 +196,8 @@ public final class ClassFileImporter {
     // Method import
     // -------------------------------------------------------------------------
 
-    private static void importMethod(MethodNode mn, Program program, String declaringClass) {
+    private static void importMethod(MethodNode mn, Program program, String declaringClass,
+            String ownerInternal) {
         if ((mn.access & Opcodes.ACC_ABSTRACT) != 0) return;
         if ((mn.access & Opcodes.ACC_NATIVE) != 0) return;
         if (mn.instructions.size() == 0) return;
@@ -200,7 +208,7 @@ public final class ClassFileImporter {
             // imported (so it is reported and its calls are seen) but marked
             // unsupported, which makes its verdict UNKNOWN and skips its CLP/ITS body.
             java.util.LinkedHashSet<String> unsupportedOps = new java.util.LinkedHashSet<>();
-            CFG cfg = buildCFG(mn, unsupportedOps);
+            CFG cfg = buildCFG(mn, unsupportedOps, ownerInternal);
             if (cfg != null && !cfg.getBlocks().isEmpty()) {
                 String sig = buildSignature(mn.desc);
                 String returnType = parseReturnType(sig);
@@ -223,7 +231,15 @@ public final class ClassFileImporter {
     // CFG construction — six phases
     // -------------------------------------------------------------------------
 
-    private static CFG buildCFG(MethodNode mn, Set<String> unsupportedOps) {
+    private static CFG buildCFG(MethodNode mn, Set<String> unsupportedOps, String ownerInternal) {
+
+        // Resolve the category-1/category-2 form of the ambiguous dup opcodes
+        // (dup2 / dup_x2 / dup2_x1 / dup2_x2) from the verifier frames — only when one
+        // is present (the analysis is otherwise skipped). A long/double is one element
+        // in the abstract stack, so each form collapses to an element-level shuffle
+        // (see StackShuffleInstruction). If the frames cannot be computed, the opcode
+        // stays unmodelled (marked unsupported → UNKNOWN), which is sound.
+        Frame<BasicValue>[] frames = computeFrames(mn, ownerInternal);
 
         // Phase 1 — identify jump-target labels (and exception-handler labels, which
         // are block leaders too even though no jump instruction targets them)
@@ -466,7 +482,9 @@ public final class ClassFileImporter {
                     }
                 }
 
-                BytecodeInstruction translated = translate(insn);
+                BytecodeInstruction translated = isAmbiguousDup(insn.getOpcode())
+                        ? shuffleFor(insn.getOpcode(), frameBefore(frames, mn, insn))
+                        : translate(insn);
                 if (translated != null) {
                     bcInstrs.add(translated);
                 } else if (insn.getOpcode() >= 0 && !isBenignNull(insn)) {
@@ -717,6 +735,25 @@ public final class ClassFileImporter {
             case Opcodes.POP2:
                 return new PopInstruction(2);
 
+            // nop: no operand, no effect — a deliberate skip (added to isBenignNull
+            // so it is not mis-reported as an unmodelled opcode).
+            case Opcodes.NOP:
+                return null;
+
+            // ineg/lneg/fneg/dneg: unary numeric negation (pop 1, push 1).
+            case Opcodes.INEG: case Opcodes.LNEG:
+            case Opcodes.FNEG: case Opcodes.DNEG:
+                return new NegInstruction();
+
+            // Element-level operand-stack shuffles. swap and dup_x1 operate only on
+            // category-1 values (JVM spec), so they are width-unambiguous and handled
+            // here. The category-2-capable forms (dup2 / dup_x2 / dup2_x1 / dup2_x2)
+            // are resolved from verifier frame sizes in Phase 4 (see shuffleFor).
+            case Opcodes.SWAP:
+                return new StackShuffleInstruction(StackShuffleInstruction.Kind.SWAP);
+            case Opcodes.DUP_X1:
+                return new StackShuffleInstruction(StackShuffleInstruction.Kind.DUP_X1);
+
             // tableswitch / lookupswitch — pop the int selector; the N-way branch is
             // wired in the CFG (Phase 1/2/3). Modelled as a 1-slot pop, like the if*
             // operand consumption.
@@ -840,6 +877,81 @@ public final class ClassFileImporter {
         }
     }
 
+    /** The dup opcodes whose category-1/category-2 form needs a verifier frame to resolve. */
+    private static boolean isAmbiguousDup(int op) {
+        return op == Opcodes.DUP_X2 || op == Opcodes.DUP2
+                || op == Opcodes.DUP2_X1 || op == Opcodes.DUP2_X2;
+    }
+
+    /**
+     * Verifier frames (operand-stack value sizes) for {@code mn}, computed only when an
+     * ambiguous dup opcode is present; {@code null} otherwise or when the dataflow fails
+     * (then the opcode stays unmodelled → UNKNOWN, which is sound). {@link BasicInterpreter}
+     * gives long/double a value of {@link BasicValue#getSize() size} 2.
+     */
+    private static Frame<BasicValue>[] computeFrames(MethodNode mn, String ownerInternal) {
+        boolean ambiguous = false;
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (isAmbiguousDup(insn.getOpcode())) { ambiguous = true; break; }
+        }
+        if (!ambiguous) return null;
+        try {
+            return new Analyzer<BasicValue>(new BasicInterpreter()).analyze(ownerInternal, mn);
+        } catch (AnalyzerException e) {
+            logger.fine("Frame analysis failed for " + mn.name + mn.desc
+                    + " — dup2/dup_x2 left unsupported: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** The frame on entry to {@code insn} (its operand stack before execution), or {@code null}. */
+    private static Frame<BasicValue> frameBefore(Frame<BasicValue>[] frames, MethodNode mn,
+            AbstractInsnNode insn) {
+        if (frames == null) return null;
+        int idx = mn.instructions.indexOf(insn);
+        return idx >= 0 && idx < frames.length ? frames[idx] : null;
+    }
+
+    /**
+     * Resolves an ambiguous dup opcode to its element-level shuffle, given the frame
+     * before it. A category-2 (size-2) value is one element in the abstract stack, so
+     * each JVM form collapses accordingly (e.g. {@code dup2} of a {@code long} is a plain
+     * {@code dup}; {@code dup_x2} over a {@code long} is {@code dup_x1}). Returns
+     * {@code null} when the frame is unavailable — the opcode is then left unsupported.
+     */
+    private static BytecodeInstruction shuffleFor(int op, Frame<BasicValue> frame) {
+        if (frame == null) return null;
+        int sp = frame.getStackSize();
+        int size1 = sp >= 1 ? frame.getStack(sp - 1).getSize() : 1;   // top value's category
+        int size2 = sp >= 2 ? frame.getStack(sp - 2).getSize() : 1;   // the value below it
+        switch (op) {
+            case Opcodes.DUP_X2:
+                // form2 (value below top is category-2) → dup_x1; form1 (three cat-1) → dup_x2
+                return new StackShuffleInstruction(size2 == 2
+                        ? StackShuffleInstruction.Kind.DUP_X1 : StackShuffleInstruction.Kind.DUP_X2);
+            case Opcodes.DUP2:
+                // form2 (top is category-2, one value) → plain dup; form1 (two cat-1) → dup2
+                return size1 == 2 ? new DupInstruction()
+                        : new StackShuffleInstruction(StackShuffleInstruction.Kind.DUP2);
+            case Opcodes.DUP2_X1:
+                // form2 (top is category-2) → dup_x1; form1 (three cat-1) → dup2_x1
+                return new StackShuffleInstruction(size1 == 2
+                        ? StackShuffleInstruction.Kind.DUP_X1 : StackShuffleInstruction.Kind.DUP2_X1);
+            case Opcodes.DUP2_X2:
+                if (size1 == 2) {
+                    // top is category-2 (dup one value); bury under 1 (cat-2) or 2 (two cat-1)
+                    return new StackShuffleInstruction(size2 == 2
+                            ? StackShuffleInstruction.Kind.DUP_X1 : StackShuffleInstruction.Kind.DUP_X2);
+                }
+                // top two are category-1 (dup two values); bury under 1 (cat-2) or 2 (two cat-1)
+                int size3 = sp >= 3 ? frame.getStack(sp - 3).getSize() : 1;
+                return new StackShuffleInstruction(size3 == 2
+                        ? StackShuffleInstruction.Kind.DUP2_X1 : StackShuffleInstruction.Kind.DUP2_X2);
+            default:
+                return null;
+        }
+    }
+
     /**
      * Whether a {@code null} from {@link #translate} is a harmless skip rather
      * than an unmodelled opcode: a bare {@code invokespecial Object.<init>}
@@ -851,6 +963,8 @@ public final class ClassFileImporter {
         // are net-zero on stack depth; dropping them keeps the model consistent and
         // is a sound over-approximation for path-length.
         if (op == Opcodes.CHECKCAST || op == Opcodes.INSTANCEOF) return true;
+        // nop carries no effect — translate returns null by design, not a gap.
+        if (op == Opcodes.NOP) return true;
         // Numeric conversions (i2l, l2i, …) are modelled as identity on the abstract
         // value (translate returns null) — a deliberate skip, not an opcode gap.
         switch (op) {

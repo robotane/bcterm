@@ -82,6 +82,13 @@
       <artifactId>asm-tree</artifactId>
       <version>9.7</version>
     </dependency>
+    <!-- Verifier-frame dataflow: resolves the category-1/category-2 form of the
+         ambiguous dup2/dup_x2/dup2_x1/dup2_x2 opcodes at load time (stack value sizes). -->
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm-analysis</artifactId>
+      <version>9.7</version>
+    </dependency>
 
     <!-- Phase 4 — Apron polyhedra library (JNI). Built from source; native libs in lib/.
          Runtime: -Djava.library.path=lib (see README). -->

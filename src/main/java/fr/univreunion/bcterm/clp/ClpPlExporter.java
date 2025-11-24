@@ -42,7 +42,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -494,6 +496,12 @@ public final class ClpPlExporter {
             sim.stack.addLast(sim.fresh());
         } else if (instr instanceof DupInstruction) {
             sim.stack.addLast(sim.stack.isEmpty() ? sim.fresh() : sim.stack.peekLast());
+        } else if (instr instanceof NegInstruction) {
+            if (!sim.stack.isEmpty()) sim.stack.pollLast();
+            sim.stack.addLast(sim.fresh());
+        } else if (instr instanceof StackShuffleInstruction) {
+            StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
+                    sim.stack, sim::fresh);
         } else if (instr instanceof CatchInstruction) {
             sim.stack.clear();          // handler entry: stack = [exception]
             sim.stack.addLast(sim.fresh());

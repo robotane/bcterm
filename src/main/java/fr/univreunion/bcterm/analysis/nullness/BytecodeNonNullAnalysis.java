@@ -26,7 +26,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
@@ -158,6 +160,12 @@ public final class BytecodeNonNullAnalysis {
                 if (i >= 0 && i < nLocals) locals[i] = v;
             } else if (in instanceof DupInstruction) {
                 stack.addLast(Boolean.valueOf(!stack.isEmpty() && stack.peekLast()));
+            } else if (in instanceof NegInstruction) {
+                if (!stack.isEmpty()) stack.pollLast();
+                stack.addLast(Boolean.FALSE);           // an int — not a known non-null ref
+            } else if (in instanceof StackShuffleInstruction) {
+                StackShuffleInstruction.apply(((StackShuffleInstruction) in).getKind(),
+                        stack, () -> Boolean.FALSE);
             } else if (in instanceof ConstInstruction) {
                 stack.addLast(Boolean.FALSE);           // null or int — not a known non-null ref
             } else if (in instanceof GetFieldInstruction) {

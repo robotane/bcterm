@@ -86,6 +86,52 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * Element-level operand-stack shuffle (swap / dup-with-burial). {@code src[i]}
+     * is the input stack index copied to output position {@code i}; output depth =
+     * {@code src.length}. Ties {@code so_i = si_{src[i]}} for every position whose
+     * source differs from {@code i}; the surviving prefix ({@code src[i] == i})
+     * stays put via the identity meet, exactly like {@link #denotDup}.
+     */
+    public static PLPolyhedron denotShuffle(int n, int m, int[] src, AliasingState aliases) {
+        try {
+            int out = src.length;
+            Environment env = PLPolyhedron.buildEnv(n, m, n, out);
+            Set<Integer> changed = new HashSet<>();
+            for (int i = 0; i < out; i++) if (src[i] != i) changed.add(i);
+            PLPolyhedron unch = Unchanged.of(n, m, out, Collections.<Integer>emptySet(), changed, aliases);
+            java.util.List<Lincons1> eqs = new java.util.ArrayList<>();
+            for (int i = 0; i < out; i++) {
+                if (src[i] == i) continue;
+                eqs.add(Unchanged.makeEq(env, PLPolyhedron.so(i), PLPolyhedron.si(src[i])));
+            }
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, eqs.toArray(new Lincons1[0]));
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code ineg} / {@code lneg} / {@code fneg} / {@code dneg}: numeric negation of
+     * the top of stack. Input (n, m) → (n, m). Exact: {@code so_{m-1} = -si_{m-1}}
+     * (Def 24, {@code len(i) = i}); the value may be negative, so no {@code ≥0}.
+     */
+    public static PLPolyhedron denotNeg(int n, int m, AliasingState aliases) {
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m);
+            Set<Integer> S = Collections.singleton(m - 1);
+            PLPolyhedron unch = Unchanged.of(n, m, m, Collections.<Integer>emptySet(), S, aliases);
+            // so_{m-1} + si_{m-1} = 0
+            apron.Linexpr1 expr = new apron.Linexpr1(env,
+                    new apron.Linterm1[]{
+                            new apron.Linterm1(PLPolyhedron.so(m - 1), new apron.MpqScalar(1)),
+                            new apron.Linterm1(PLPolyhedron.si(m - 1), new apron.MpqScalar(1))},
+                    new apron.MpqScalar(0));
+            Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{eq});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * {@code pop} / {@code pop2}: discard the top {@code count} stack slots.
      * Input (n, m) → Output (n, m−count): the surviving stack and all locals are
      * unchanged ({@code so_i = si_i} for {@code i < m−count}).

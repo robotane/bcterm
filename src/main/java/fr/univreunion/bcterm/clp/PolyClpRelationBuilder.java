@@ -55,7 +55,9 @@ import fr.univreunion.bcterm.bytecode.ConditionalOperand;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
@@ -1362,6 +1364,14 @@ public final class PolyClpRelationBuilder {
         if (instr instanceof DupInstruction) {
             return PathLengthDenotation.denotDup(n, m, null);
         }
+        if (instr instanceof NegInstruction) {
+            return PathLengthDenotation.denotNeg(n, m, null);
+        }
+        if (instr instanceof StackShuffleInstruction) {
+            int[] src = StackShuffleInstruction.outputSources(
+                    ((StackShuffleInstruction) instr).getKind(), m);
+            return PathLengthDenotation.denotShuffle(n, m, src, null);
+        }
         if (instr instanceof CatchInstruction) {
             // Handler entry: discard the operand stack, push one fresh exception
             // reference (TOPLAS 2010 §5). Output stack depth is 1 regardless of m.
@@ -1673,6 +1683,7 @@ public final class PolyClpRelationBuilder {
             if (in instanceof CatchInstruction) m = 1;   // discard stack, push exception
             else if (in instanceof LoadInstruction || in instanceof ConstInstruction
                     || in instanceof NewInstruction || in instanceof DupInstruction) m++;
+            else if (in instanceof StackShuffleInstruction) m += ((StackShuffleInstruction) in).stackDelta();
             else if (in instanceof StoreInstruction || in instanceof AddInstruction
                     || in instanceof SubInstruction || in instanceof MulInstruction
                     || in instanceof DivInstruction || in instanceof ShlInstruction
@@ -1682,7 +1693,7 @@ public final class PolyClpRelationBuilder {
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
             else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
             else if (in instanceof GetFieldInstruction || in instanceof IncInstruction
-                    || in instanceof ArrayLengthInstruction) { /* net 0 */ }
+                    || in instanceof ArrayLengthInstruction || in instanceof NegInstruction) { /* net 0 */ }
             else if (in instanceof GetStaticInstruction) m++;            // pop 0, push 1
             else if (in instanceof PutStaticInstruction) m = Math.max(0, m - 1);
             else if (in instanceof ArrayLoadInstruction) m = Math.max(0, m - 1);   // pop 2, push 1

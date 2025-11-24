@@ -41,7 +41,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -619,6 +621,16 @@ public final class ClpPlRelationBuilder {
             String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.peekLast();
             stack.addLast(top);
 
+        } else if (instr instanceof NegInstruction) {
+            // pop a number, push its negation. Like sub above, this legacy symbolic
+            // builder leaves the result free (a path-length int may be negative).
+            if (!stack.isEmpty()) stack.pollLast();
+            stack.addLast("T" + fresh[0]++);
+
+        } else if (instr instanceof StackShuffleInstruction) {
+            StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
+                    stack, () -> "T" + fresh[0]++);
+
         } else if (instr instanceof PopInstruction) {
             int cnt = ((PopInstruction) instr).getCount();
             for (int c = 0; c < cnt && !stack.isEmpty(); c++) stack.pollLast();
@@ -853,6 +865,10 @@ public final class ClpPlRelationBuilder {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof StackShuffleInstruction) {
+                mStack += ((StackShuffleInstruction) instr).stackDelta();
+            } else if (instr instanceof NegInstruction) {
+                /* net 0 */
             } else if (instr instanceof PopInstruction) {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
             } else if (instr instanceof GetFieldInstruction) {

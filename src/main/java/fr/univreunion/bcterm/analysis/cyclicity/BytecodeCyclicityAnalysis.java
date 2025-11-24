@@ -37,7 +37,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -263,6 +265,18 @@ public final class BytecodeCyclicityAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
+        } else if (instr instanceof NegInstruction) {
+            // pop a number, push its negation (an int — non-cyclic, like any fresh
+            // primitive; we just leave it out of NC, which is the conservative default).
+            if (!frame.stack.isEmpty()) frame.stack.pollLast();
+            frame.stack.addLast(frame.fresh());
+
+        } else if (instr instanceof StackShuffleInstruction) {
+            // swap / dup-with-burial: pure element permutation reusing value-ids, so a
+            // duplicate carries the same (non-)cyclicity fact as its original.
+            StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
+                    frame.stack, frame::fresh);
+
         } else if (instr instanceof CatchInstruction) {
             // Handler entry: discard the stack, push a fresh exception ref. The
             // exception is left POSSIBLY-CYCLIC (not added to NC): in Java every
@@ -444,6 +458,10 @@ public final class BytecodeCyclicityAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof StackShuffleInstruction) {
+                mStack += ((StackShuffleInstruction) instr).stackDelta();
+            } else if (instr instanceof NegInstruction) {
+                /* net 0 */
             } else if (instr instanceof CatchInstruction) {
                 mStack = 1;
             } else if (instr instanceof PopInstruction) {

@@ -35,7 +35,9 @@ import fr.univreunion.bcterm.bytecode.IfEqOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
+import fr.univreunion.bcterm.bytecode.NegInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
+import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -227,6 +229,33 @@ public final class BytecodeAliasingAnalysis {
                 mStack++;
             }
 
+        } else if (instr instanceof StackShuffleInstruction) {
+            // Must-alias (definite) shuffle, conservative-sound: a value moving to a new
+            // position invalidates every definite-alias reference to its old s-name, so we
+            // scrub those references and leave each shuffled slot with no known aliases.
+            // Dropping must-aliases is always sound (the abstract value is a SUBSET of the
+            // definite aliases); the value-id sharing/cyclicity analyses keep this shuffle's
+            // full, dup-preserving precision — only this positional domain abstracts it.
+            int[] src = StackShuffleInstruction.outputSources(
+                    ((StackShuffleInstruction) instr).getKind(), mStack);
+            Set<String> moved = new LinkedHashSet<String>();
+            for (int i = 0; i < src.length && i < mStack; i++) {
+                if (src[i] != i) moved.add("s" + i);   // existing slot whose content changes
+            }
+            aliases = removeVarsAndFields(aliases, moved, Collections.<String>emptySet());
+            List<Set<AliasExpression>> comps = new ArrayList<Set<AliasExpression>>();
+            for (int l = 0; l < nLocals; l++) {
+                comps.add(new LinkedHashSet<AliasExpression>(aliases.getAliases(l)));
+            }
+            for (int i = 0; i < src.length; i++) {
+                boolean kept = i < mStack && src[i] == i;
+                comps.add(kept ? new LinkedHashSet<AliasExpression>(aliases.getAliases(nLocals + i))
+                               : new LinkedHashSet<AliasExpression>());
+            }
+            aliases = AliasingState.of(comps);
+            mStack = src.length;
+            aliases = normalize(aliases, nLocals);
+
         } else if (instr instanceof GetFieldInstruction) {
             if (mStack > 0) {
                 GetFieldInstruction gf = (GetFieldInstruction) instr;
@@ -322,8 +351,10 @@ public final class BytecodeAliasingAnalysis {
             aliases = normalize(aliases, nLocals);
 
         } else if (instr instanceof ArrayLengthInstruction
-                || instr instanceof NewArrayInstruction) {
-            // pop the array ref / the dimension counts, push a fresh value (no must-alias)
+                || instr instanceof NewArrayInstruction
+                || instr instanceof NegInstruction) {
+            // pop the array ref / the dimension counts / the number, push a fresh value
+            // (no must-alias). neg is the exact analogue: pop 1, push 1 fresh.
             int dims = instr instanceof NewArrayInstruction
                     ? ((NewArrayInstruction) instr).getDimensions() : 1;
             Set<String> removed = new LinkedHashSet<String>();
@@ -543,6 +574,10 @@ public final class BytecodeAliasingAnalysis {
                     || instr instanceof ConstInstruction
                     || instr instanceof DupInstruction) {
                 mStack++;
+            } else if (instr instanceof StackShuffleInstruction) {
+                mStack += ((StackShuffleInstruction) instr).stackDelta();
+            } else if (instr instanceof NegInstruction) {
+                /* net 0 */
             } else if (instr instanceof CatchInstruction) {
                 mStack = 1;
             } else if (instr instanceof PopInstruction) {
