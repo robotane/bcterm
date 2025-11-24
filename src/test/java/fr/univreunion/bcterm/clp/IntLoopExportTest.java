@@ -11,9 +11,11 @@ import java.nio.file.Files;
 
 import org.junit.Test;
 
+import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
@@ -116,13 +118,21 @@ public class IntLoopExportTest {
     }
 
     /**
-     * Geometric down-counter {@code for (i = 100; i > 0; i = i / 2)} TERMINATES.
-     * {@code idiv} by the literal {@code 2} gives the linear bound
-     * {@code 2*i' <= i <= 2*i' + 1} ({@code denotDiv}); with the {@code i > 0} guard
-     * {@code i} at least halves each step, a well-founded decrease cTI ranks.
+     * Geometric down-counter {@code for (i = 100; i > 0; i = i / 2)} is sound but
+     * imprecise: it stays UNKNOWN. {@code idiv} truncates toward zero, so the floor
+     * bound {@code 2*i' <= i} is UNSOUND for a negative dividend (audit CE 4.1).
+     * {@code denotDiv(floorDivision=false)} therefore emits the sign-agnostic
+     * truncation envelope {@code i - 1 <= 2*i' <= i + 1} instead. That envelope is
+     * sound for both signs but permits the spurious self-step {@code 1 ↦ 1} at
+     * {@code i == 1}, so cTI cannot rank the loop even though it concretely
+     * terminates. Recovering the {@code TERMINATES} verdict would require proving
+     * the dividend non-negative at the division (a forward sign pre-pass); until
+     * then, soundness is preferred over precision here. {@code main_count_shift}
+     * (an arithmetic shift, floor for all signs) is the precise sibling that still
+     * TERMINATES.
      */
     @Test(timeout = 60000)
-    public void divCounterTerminates() throws Exception {
+    public void divCounterStaysUnknownSoundly() throws Exception {
         assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
@@ -134,12 +144,51 @@ public class IntLoopExportTest {
         int start = clp.indexOf("% Method main_count_div(");
         int next = clp.indexOf("\n% Method ", start + 10);
         String section = next < 0 ? clp.substring(start) : clp.substring(start, next);
-        assertTrue("idiv by 2 must emit the floor bound (2*i' <= i: LI2 - 2*LO2 >= 0)",
-                section.contains("LI2 - 2*LO2 >= 0"));
+        // The sound truncation envelope must be emitted: i-1 <= 2*i' <= i+1.
+        assertTrue("idiv must emit the truncation envelope upper bound (2*i' <= i+1: LI2 - 2*LO2 + 1 >= 0)",
+                section.contains("LI2 - 2*LO2 + 1 >= 0"));
+        assertTrue("idiv must emit the truncation envelope lower bound (2*i' >= i-1: -LI2 + 2*LO2 + 1 >= 0)",
+                section.contains("-LI2 + 2*LO2 + 1 >= 0"));
+        // The UNSOUND floor lower bound (2*i' <= i) must NOT be emitted for idiv.
+        assertTrue("idiv must NOT emit the unsound floor bound (LI2 - 2*LO2 >= 0)",
+                !section.contains("LI2 - 2*LO2 >= 0"));
 
-        assertEquals("geometric loop i = i / 2 must terminate",
-                TerminationResult.TERMINATES,
+        assertEquals("geometric idiv loop is sound-but-imprecise (UNKNOWN, not falsely TERMINATES)",
+                TerminationResult.UNKNOWN,
                 new BinTermProver().prove(pl, "m_main_count_div"));
+    }
+
+    /**
+     * Soundness guard for {@code idiv}'s rounding (audit CE 4.1): a loop that
+     * DIVERGES through a negative dividend must NOT be proved terminating.
+     * {@code while (i == -1) i = i / 2 - 1} runs forever ({@code (-1)/2 == 0},
+     * {@code 0 - 1 == -1}). The old unsound floor bound {@code 2*i' <= i} forced
+     * {@code i' <= -1} at {@code i == -1}, making {@code i' = i/2 - 1 == -2 ≠ -1}
+     * so the back-edge looked infeasible — a false TERMINATES. The truncation
+     * envelope ({@code denotDiv(floorDivision=false)}) keeps {@code i' = -1}
+     * reachable, so the divergence stays visible in the abstraction.
+     *
+     * <p>This guard runs against <b>RaTI</b>, the sound ranking backend. The cTI
+     * backend is <em>unsound</em> on this relation shape: it proves the binary loop
+     * {@code p(x) :- x = -1, -2 <= y <= -1, p(y)} terminating (term-condition 1)
+     * even though {@code -1 → -1} is a feasible infinite chain. So even with the
+     * corrected abstraction, cTI alone still reports a false TERMINATES here — the
+     * end-to-end soundness of CE 4.1 is recovered only by a sound backend (RaTI;
+     * audit invariant #6 / the CeTA-certification TODO track the cTI gap).
+     */
+    @Test(timeout = 120000)
+    public void divNegativeDividendStaysUnknownViaRati() throws Exception {
+        assumeTrue("RaTI jar required", RatiProver.isAvailable());
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        ItsExporter.Result its = ItsExporter.export(p);
+        String entry = its.entryByMethod.get("main_div_neg_diverges");
+        File koat = File.createTempFile("bcterm-intloop-divneg-", ".koat");
+        Files.write(koat.toPath(), KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+        assertNotEquals("diverging i = i/2 - 1 loop (negative dividend) must NOT be proved terminating",
+                TerminationResult.TERMINATES,
+                new RatiProver().prove(koat));
     }
 
     /**

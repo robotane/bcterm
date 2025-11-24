@@ -1393,18 +1393,20 @@ public final class PolyClpRelationBuilder {
             return PathLengthDenotation.denotMul(n, m, topConstOperand(block, idx, constLocals));
         }
         if (instr instanceof DivInstruction) {
-            // Exact only when the divisor (top operand) is a known positive
-            // constant c (then c*so <= si_{m-2} <= c*so + c-1); otherwise free.
-            return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals));
+            // idiv truncates toward zero: the floor bound is unsound for negative
+            // dividends, so we pass floorDivision=false and emit the sign-agnostic
+            // truncation envelope si-(c-1) <= c*so <= si+(c-1) (sound, both signs).
+            return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals), false);
         }
         if (instr instanceof ShlInstruction) {
             // i << k = i * 2^k: multiplication by a power of two (constant shift).
             return PathLengthDenotation.denotMul(n, m, pow2(topConstOperand(block, idx, constLocals)));
         }
         if (instr instanceof ShrInstruction) {
-            // i >> k = floor(i / 2^k) (arithmetic shift, all signs): division by a
-            // power of two — exposes the geometric decrease of while (i>0) i>>=1.
-            return PathLengthDenotation.denotDiv(n, m, pow2(topConstOperand(block, idx, constLocals)));
+            // i >> k = floor(i / 2^k) (arithmetic shift rounds toward -inf for ALL
+            // signs): the floor bound is sound here, so pass floorDivision=true —
+            // exposes the geometric decrease of while (i>0) i>>=1.
+            return PathLengthDenotation.denotDiv(n, m, pow2(topConstOperand(block, idx, constLocals)), true);
         }
         if (instr instanceof OpaqueIntOpInstruction) {
             // rem / ushr / and / or / xor: result left free (denotMul with no

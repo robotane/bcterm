@@ -317,17 +317,33 @@ public final class PathLengthDenotation {
     }
 
     /**
-     * {@code div}: pop two integers, push their quotient (truncated toward zero).
-     * Input (n, m) → Output (n, m-1).
+     * {@code div}: pop two integers, push their quotient. Input (n, m) → (n, m-1).
      *
-     * <p>Exact only when the divisor (the top operand) is a known <em>positive</em>
-     * constant {@code c}: integer truncation then gives, for a non-negative
-     * dividend, {@code c*so_{m-2} <= si_{m-2} <= c*so_{m-2} + (c-1)}. The lower
-     * bound {@code c*so <= si} is what exposes the geometric decrease of
-     * {@code while (i > 0) i = i / 2}. When {@code topConst} is {@code null} or
-     * {@code <= 0} the result is left free (sound over-approximation).
+     * <p>Constrained only when the divisor (the top operand) is a known
+     * <em>positive</em> constant {@code c}; otherwise the result is left free
+     * (sound over-approximation), as it is when {@code topConst} is {@code null}
+     * or {@code <= 0}.
+     *
+     * <p>The shape of the bound depends on the rounding mode:
+     * <ul>
+     *   <li>{@code floorDivision == true} — the operation rounds toward
+     *       <em>negative infinity</em> for every sign (an arithmetic right shift
+     *       {@code ishr}, or an {@code idiv} whose dividend is statically known to
+     *       be non-negative). Then {@code so = floor(si/c)} exactly:
+     *       {@code c*so_{m-2} <= si_{m-2} <= c*so_{m-2} + (c-1)}. The strict lower
+     *       bound {@code c*so <= si} exposes the geometric decrease of
+     *       {@code while (i > 0) i = i / 2}.</li>
+     *   <li>{@code floorDivision == false} — a raw {@code idiv}, which truncates
+     *       <em>toward zero</em>. For a negative dividend the floor bound is
+     *       <strong>unsound</strong> (it excludes the real transition, e.g.
+     *       {@code (-1)/2 == 0} while {@code c*so <= -1} forces {@code so <= -1}).
+     *       We emit instead the sign-agnostic envelope that brackets truncation
+     *       for both signs: {@code si_{m-2} - (c-1) <= c*so_{m-2} <= si_{m-2} + (c-1)}.
+     *       This is sound but loses the strictness needed to rank
+     *       {@code while (i > 0) i = i / 2} unless the dividend's sign is known.</li>
+     * </ul>
      */
-    public static PLPolyhedron denotDiv(int n, int m, Integer topConst) {
+    public static PLPolyhedron denotDiv(int n, int m, Integer topConst, boolean floorDivision) {
         try {
             Set<Integer> S = Collections.singleton(m - 2);
             PLPolyhedron unch = Unchanged.of(n, m, m - 1, Collections.<Integer>emptySet(), S, null);
@@ -336,20 +352,40 @@ public final class PathLengthDenotation {
             }
             int c = topConst.intValue();
             Environment env = PLPolyhedron.buildEnv(n, m, n, m - 1);
-            // si_{m-2} - c*so_{m-2} >= 0
-            apron.Linexpr1 lo = new apron.Linexpr1(env,
-                    new apron.Linterm1[]{
-                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(1)),
-                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(-c))},
-                    new apron.MpqScalar(0));
-            // c*so_{m-2} + (c-1) - si_{m-2} >= 0
-            apron.Linexpr1 hi = new apron.Linexpr1(env,
-                    new apron.Linterm1[]{
-                            new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(c)),
-                            new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-1))},
-                    new apron.MpqScalar(c - 1));
-            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1,
-                    new Lincons1[]{new Lincons1(Lincons1.SUPEQ, lo), new Lincons1(Lincons1.SUPEQ, hi)});
+            Lincons1[] cons;
+            if (floorDivision) {
+                // floor: c*so_{m-2} <= si_{m-2} <= c*so_{m-2} + (c-1)
+                // lower: si_{m-2} - c*so_{m-2} >= 0
+                apron.Linexpr1 lo = new apron.Linexpr1(env,
+                        new apron.Linterm1[]{
+                                new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(1)),
+                                new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(-c))},
+                        new apron.MpqScalar(0));
+                // upper: c*so_{m-2} + (c-1) - si_{m-2} >= 0
+                apron.Linexpr1 hi = new apron.Linexpr1(env,
+                        new apron.Linterm1[]{
+                                new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(c)),
+                                new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-1))},
+                        new apron.MpqScalar(c - 1));
+                cons = new Lincons1[]{new Lincons1(Lincons1.SUPEQ, lo), new Lincons1(Lincons1.SUPEQ, hi)};
+            } else {
+                // truncation toward zero, sound for both signs:
+                //   si_{m-2} - (c-1) <= c*so_{m-2} <= si_{m-2} + (c-1)
+                // lower: c*so_{m-2} - si_{m-2} + (c-1) >= 0
+                apron.Linexpr1 lo = new apron.Linexpr1(env,
+                        new apron.Linterm1[]{
+                                new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(c)),
+                                new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(-1))},
+                        new apron.MpqScalar(c - 1));
+                // upper: si_{m-2} - c*so_{m-2} + (c-1) >= 0
+                apron.Linexpr1 hi = new apron.Linexpr1(env,
+                        new apron.Linterm1[]{
+                                new apron.Linterm1(PLPolyhedron.si(m-2), new apron.MpqScalar(1)),
+                                new apron.Linterm1(PLPolyhedron.so(m-2), new apron.MpqScalar(-c))},
+                        new apron.MpqScalar(c - 1));
+                cons = new Lincons1[]{new Lincons1(Lincons1.SUPEQ, lo), new Lincons1(Lincons1.SUPEQ, hi)};
+            }
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, cons);
             return unch.meet(instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }

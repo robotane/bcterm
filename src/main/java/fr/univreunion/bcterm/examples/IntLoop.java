@@ -62,12 +62,17 @@ public class IntLoop {
 
     /**
      * Geometric down-counter using integer division: {@code i = i / 2}. javac emits
-     * {@code idiv} with the literal {@code 2} as divisor (the top operand). {@code
-     * denotDiv} recovers the linear bound {@code 2*i' <= i <= 2*i' + 1}; with the
-     * {@code i > 0} guard this is a well-founded decrease ({@code i} at least halves
-     * each step), so cTI ranks it. Exercises {@link
-     * fr.univreunion.bcterm.bytecode.DivInstruction} and the constant-divisor case
-     * of {@code denotDiv}.
+     * {@code idiv} with the literal {@code 2} as divisor (the top operand).
+     * {@code idiv} truncates toward zero, so the floor bound {@code 2*i' <= i} is
+     * unsound for a negative dividend; {@code denotDiv} therefore emits the
+     * sign-agnostic truncation envelope {@code i - 1 <= 2*i' <= i + 1}. That
+     * envelope permits the spurious self-step {@code 1 ↦ 1}, so even though this
+     * loop concretely terminates it stays UNKNOWN — soundness is preferred over
+     * precision absent a proof that the dividend is non-negative. Contrast
+     * {@link #main_count_shift} ({@code ishr}, floor for all signs), which keeps the
+     * precise bound and is ranked. Exercises {@link
+     * fr.univreunion.bcterm.bytecode.DivInstruction} and the truncation case of
+     * {@code denotDiv}.
      */
     public static void main_count_div(String[] args) {
         int sum = 0;
@@ -87,6 +92,25 @@ public class IntLoop {
         int sum = 0;
         for (int i = 100; i > 0; i = i >> 1) {
             sum = sum + i;
+        }
+    }
+
+    /**
+     * Soundness guard for {@code idiv}'s rounding: a loop that DIVERGES through a
+     * <em>negative</em> dividend and must stay UNKNOWN. {@code idiv} truncates
+     * toward zero, so concretely {@code (-1) / 2 == 0} and {@code i = i / 2 - 1}
+     * maps {@code -1 ↦ -1}: with the guard {@code i == -1} the loop runs forever.
+     * The unsound floor bound {@code 2*i' <= i} forces {@code i' <= -1} for
+     * {@code i == -1}, making {@code i' = i/2 - 1 == -2 ≠ -1} so the back-edge looks
+     * infeasible and the loop is falsely proved terminating (audit CE 4.1). The
+     * sign-agnostic truncation envelope keeps {@code i' = 0} reachable, so the
+     * divergence stays visible. {@code args.length - 1 ≥ -1} is the opaque source
+     * that lets {@code i} equal {@code -1} without constant-folding the loop away.
+     */
+    public static void main_div_neg_diverges(String[] args) {
+        int i = args.length - 1;
+        while (i == -1) {
+            i = i / 2 - 1;
         }
     }
 
