@@ -192,6 +192,30 @@ public class IntLoopExportTest {
     }
 
     /**
+     * Soundness guard for audit U2 (CE 4.2): {@code while (j > 0) j = (int)(j - (-1e9f));}
+     * <em>diverges</em> (the body adds {@code 1e9} each step) and must NOT be proved
+     * terminating. The old model abstracted the body to a decrease {@code j' = j - c}
+     * by pinning the float literal, treating {@code fsub} as exact integer subtraction
+     * and {@code f2i} as the identity. With float literals free, floating-point
+     * arithmetic opaque and the {@code f2i} conversion opaque, {@code j'} is left free,
+     * so no ranking function exists. Checked against the sound RaTI backend.
+     */
+    @Test(timeout = 120000)
+    public void floatDivergenceStaysUnknownViaRati() throws Exception {
+        assumeTrue("RaTI jar required", RatiProver.isAvailable());
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/NumericTerm.class");
+        assumeTrue("NumericTerm.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        ItsExporter.Result its = ItsExporter.export(p);
+        String entry = its.entryByMethod.get("divergeViaFloat");
+        File koat = File.createTempFile("bcterm-numericterm-fpdiv-", ".koat");
+        Files.write(koat.toPath(), KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+        assertNotEquals("diverging j = (int)(j - (-1e9f)) loop must NOT be proved terminating",
+                TerminationResult.TERMINATES,
+                new RatiProver().prove(koat));
+    }
+
+    /**
      * Geometric down-counter using a right shift {@code for (i = 100; i > 0; i >>= 1)}
      * TERMINATES. {@code ishr} by 1 is floor-division by 2 ({@code denotDiv} via
      * {@code 2^k}); with the {@code i > 0} guard {@code i} at least halves each step.

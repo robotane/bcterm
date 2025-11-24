@@ -38,6 +38,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -265,7 +266,7 @@ public final class BytecodeCyclicityAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
-        } else if (instr instanceof NegInstruction) {
+        } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
             // pop a number, push its negation (an int — non-cyclic, like any fresh
             // primitive; we just leave it out of NC, which is the conservative default).
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
@@ -460,7 +461,7 @@ public final class BytecodeCyclicityAnalysis {
                 mStack++;
             } else if (instr instanceof StackShuffleInstruction) {
                 mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 /* net 0 */
             } else if (instr instanceof CatchInstruction) {
                 mStack = 1;

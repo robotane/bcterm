@@ -69,6 +69,20 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code const ?}: push a scalar of <em>unknown</em> value. Input (n, m) →
+     * Output (n, m+1) with the new top {@code so_m} left completely free — no
+     * value equality, not even {@code ≥ 0} (a {@code float}/{@code double} or a
+     * narrowed integer can be any sign). All surviving locals and stack slots are
+     * unchanged. This is the sound abstraction of a floating-point literal, whose
+     * path length the domain does not model.
+     */
+    public static PLPolyhedron denotFreshValue(int n, int m, AliasingState aliases) {
+        // unchanged({}, {m}); so_m unconstrained.
+        return Unchanged.of(n, m, m + 1, Collections.<Integer>emptySet(),
+                Collections.singleton(m), aliases);
+    }
+
+    /**
      * {@code dup}: push copy of top of stack.
      * Input (n, m) → Output (n, m+1). New top: {@code so_m = si_{m-1}}.
      */
@@ -129,6 +143,21 @@ public final class PathLengthDenotation {
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{eq});
             return unch.meet(instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Opaque unary numeric conversion (the unary analogue of {@link #denotMul}
+     * with {@code topConst == null}): pop one operand, push a result whose value
+     * the domain does not track. Input (n, m) → Output (n, m) with {@code so_{m-1}}
+     * left free. Models every JVM conversion except the exact widening {@code i2l}
+     * — floating-point crossings (no path length under IEEE rounding) and
+     * narrowing integer casts {@code l2i}/{@code i2b}/{@code i2c}/{@code i2s}
+     * (truncation / wrap, so {@code result != source}).
+     */
+    public static PLPolyhedron denotOpaqueUnary(int n, int m, AliasingState aliases) {
+        // unchanged({}, {m-1}); so_{m-1} unconstrained.
+        return Unchanged.of(n, m, m, Collections.<Integer>emptySet(),
+                Collections.singleton(m - 1), aliases);
     }
 
     /**

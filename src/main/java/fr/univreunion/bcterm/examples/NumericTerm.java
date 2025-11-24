@@ -18,6 +18,23 @@ public final class NumericTerm {
         return n;
     }
 
+    /**
+     * Soundness counter-example (audit U2, CE 4.2). The loop body adds {@code 1e9}
+     * to {@code j} every iteration ({@code j - (-1e9f)}), so for any {@code j > 0}
+     * it <em>diverges</em>. It must NOT be proved terminating. The old model made it
+     * a false TERMINATES three ways: the float literal {@code -1e9f} was pinned to a
+     * fixed value, {@code fsub} was modelled as exact integer subtraction, and
+     * {@code f2i} as the identity — together abstracting the body to {@code j' = j - c}
+     * (a decrease). With floats free, fp arithmetic opaque and {@code f2i} opaque,
+     * {@code j'} is free → no spurious ranking.
+     */
+    int divergeViaFloat(int j) {
+        while (j > 0) {                 // ifle
+            j = (int) (j - (-1.0e9f));  // i2f ; fsub ; f2i
+        }
+        return j;
+    }
+
     /** Mixes conversions (i2l, l2d, d2i) and a double comparison (dcmpg). */
     int scale(int k) {
         long w = k;        // i2l

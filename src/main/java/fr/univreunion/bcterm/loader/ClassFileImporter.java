@@ -56,6 +56,7 @@ import fr.univreunion.bcterm.analysis.nullness.BytecodeNonNullAnalysis;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.bytecode.ConditionalOperand;
@@ -709,25 +710,31 @@ public final class ClassFileImporter {
             case Opcodes.ICONST_3:    return new ConstInstruction(3);
             case Opcodes.ICONST_4:    return new ConstInstruction(4);
             case Opcodes.ICONST_5:    return new ConstInstruction(5);
-            // Long/float/double constants. The path-length domain abstracts a
-            // numeric value by its magnitude, so a category-2 value is one stack
-            // element (like every other value here): push the fixed finite payload.
-            case Opcodes.LCONST_0:
+            // Long constants are integers under the no-wrap idealisation, so their
+            // path length is the value itself (Def 24). Float/double constants have
+            // no meaningful path length (IEEE rounding is not modelled), so they
+            // push a free scalar — pinning them to a fixed value would be a false
+            // equality (audit U2: e.g. modelling -1e9f as length 1 manufactures a
+            // spurious decrease in `j = (int)(j - (-1e9f))`).
+            case Opcodes.LCONST_0:    return new ConstInstruction(0);
+            case Opcodes.LCONST_1:    return new ConstInstruction(1);
             case Opcodes.FCONST_0:
-            case Opcodes.DCONST_0:    return new ConstInstruction(0);
-            case Opcodes.LCONST_1:
+            case Opcodes.DCONST_0:
             case Opcodes.FCONST_1:
-            case Opcodes.DCONST_1:    return new ConstInstruction(1);
-            case Opcodes.FCONST_2:    return new ConstInstruction(2);
+            case Opcodes.DCONST_1:
+            case Opcodes.FCONST_2:    return ConstInstruction.free();
             case Opcodes.BIPUSH:
             case Opcodes.SIPUSH:      return new ConstInstruction(((IntInsnNode) insn).operand);
             case Opcodes.LDC: {
                 Object cst = ((LdcInsnNode) insn).cst;
                 if (cst instanceof Integer) return new ConstInstruction((Integer) cst);
-                // A String/Class/float/long/double constant: push a fresh, finite
-                // reference. Its path-length is a fixed leaf value, so modelling it
-                // as `new` (length 1) is sound — a constant is never a loop bound
-                // that varies. Keeps the stack depth correct (the value is pushed).
+                // A long literal is an integer value (no-wrap): push it as such.
+                if (cst instanceof Long) return new ConstInstruction((int) (long) (Long) cst);
+                // A float/double literal: no path length → push a free scalar.
+                if (cst instanceof Float || cst instanceof Double) return ConstInstruction.free();
+                // A String/Class constant: a non-null object reference, so `new`
+                // (path length 1) is the correct leaf value. Keeps the stack depth
+                // correct (the reference is pushed).
                 return new NewInstruction("constant");
             }
 
@@ -817,18 +824,24 @@ public final class ClassFileImporter {
             case Opcodes.INSTANCEOF:
                 return null;
 
+            // Integer and long arithmetic is exact (no-wrap idealisation), so it
+            // maps to the path-length-precise denotations. Float/double arithmetic
+            // does NOT — IEEE rounding breaks the integer denotation (audit U2:
+            // modelling fsub as exact integer subtraction lets `j - (-1e9f)` look
+            // like a decrease), so it is left a free result via the opaque op.
             case Opcodes.IADD: case Opcodes.LADD:
-            case Opcodes.FADD: case Opcodes.DADD:
                 return new AddInstruction();
             case Opcodes.ISUB: case Opcodes.LSUB:
-            case Opcodes.FSUB: case Opcodes.DSUB:
                 return new SubInstruction();
             case Opcodes.IMUL: case Opcodes.LMUL:
-            case Opcodes.FMUL: case Opcodes.DMUL:
                 return new MulInstruction();
             case Opcodes.IDIV: case Opcodes.LDIV:
-            case Opcodes.FDIV: case Opcodes.DDIV:
                 return new DivInstruction();
+            case Opcodes.FADD: case Opcodes.DADD:
+            case Opcodes.FSUB: case Opcodes.DSUB:
+            case Opcodes.FMUL: case Opcodes.DMUL:
+            case Opcodes.FDIV: case Opcodes.DDIV:
+                return new OpaqueIntOpInstruction("fp");
             case Opcodes.ISHL: case Opcodes.LSHL:
                 return new ShlInstruction();
             case Opcodes.ISHR: case Opcodes.LSHR:
@@ -853,17 +866,21 @@ public final class ClassFileImporter {
             case Opcodes.DCMPL: case Opcodes.DCMPG:
                 return new OpaqueIntOpInstruction("cmp");
 
-            // Numeric widening/narrowing conversions (i2l, l2i, i2d, d2f, i2b, …):
-            // net-zero on stack-element count (pop one number, push one). The
-            // path-length abstraction of the converted value is the same magnitude
-            // class, so leaving the operand in place is a sound identity — like
-            // checkcast (see isBenignNull).
-            case Opcodes.I2L: case Opcodes.I2F: case Opcodes.I2D:
+            // Numeric conversions. i2l is the only exact, value-preserving one
+            // (int → long widens within the no-wrap idealisation), so it is a sound
+            // identity — like checkcast (see isBenignNull). Every other conversion
+            // is opaque (audit U2): floating-point crossings have no path length,
+            // and the narrowing integer casts l2i/i2b/i2c/i2s truncate (wrap), so
+            // treating them as the identity is unsound (`(byte)(i - 256) == (byte)i`
+            // would manufacture a spurious decrease). They leave the result free.
+            case Opcodes.I2L:
+                return null;
+            case Opcodes.I2F: case Opcodes.I2D:
             case Opcodes.L2I: case Opcodes.L2F: case Opcodes.L2D:
             case Opcodes.F2I: case Opcodes.F2L: case Opcodes.F2D:
             case Opcodes.D2I: case Opcodes.D2L: case Opcodes.D2F:
             case Opcodes.I2B: case Opcodes.I2C: case Opcodes.I2S:
-                return null;
+                return new OpaqueUnaryInstruction(mnemonic(op));
 
             case Opcodes.INVOKEVIRTUAL:
             case Opcodes.INVOKESPECIAL:

@@ -33,6 +33,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
@@ -237,9 +238,9 @@ public final class BytecodeTypeAnalysis {
             stack.addLast(Ty.REF);
         } else if (instr instanceof DupInstruction) {
             stack.addLast(stack.isEmpty() ? Ty.UNKNOWN : stack.peekLast());
-        } else if (instr instanceof NegInstruction) {
+        } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
             if (!stack.isEmpty()) stack.pollLast();
-            stack.addLast(Ty.INT);                 // negation of a number is an int
+            stack.addLast(Ty.INT);                 // negation/conversion of a number is a scalar
         } else if (instr instanceof StackShuffleInstruction) {
             StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
                     stack, () -> Ty.UNKNOWN);

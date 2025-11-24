@@ -43,6 +43,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -496,7 +497,7 @@ public final class ClpPlExporter {
             sim.stack.addLast(sim.fresh());
         } else if (instr instanceof DupInstruction) {
             sim.stack.addLast(sim.stack.isEmpty() ? sim.fresh() : sim.stack.peekLast());
-        } else if (instr instanceof NegInstruction) {
+        } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
             if (!sim.stack.isEmpty()) sim.stack.pollLast();
             sim.stack.addLast(sim.fresh());
         } else if (instr instanceof StackShuffleInstruction) {

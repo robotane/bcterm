@@ -35,6 +35,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
@@ -251,7 +252,7 @@ public final class BytecodeSharingAnalysis {
             String top = frame.stack.isEmpty() ? frame.fresh() : frame.stack.peekLast();
             frame.stack.addLast(top);
 
-        } else if (instr instanceof NegInstruction) {
+        } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
             // pop a number, push its negation (an int — shares with nothing).
             if (!frame.stack.isEmpty()) frame.stack.pollLast();
             frame.stack.addLast(frame.fresh());
@@ -522,7 +523,7 @@ public final class BytecodeSharingAnalysis {
                 mStack++;
             } else if (instr instanceof StackShuffleInstruction) {
                 mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 /* net 0 */
             } else if (instr instanceof CatchInstruction) {
                 mStack = 1;

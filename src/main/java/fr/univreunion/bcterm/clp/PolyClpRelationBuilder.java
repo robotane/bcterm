@@ -43,6 +43,7 @@ import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.ShlInstruction;
 import fr.univreunion.bcterm.bytecode.ShrInstruction;
 import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.CatchInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -1125,7 +1126,8 @@ public final class PolyClpRelationBuilder {
                     int k = ((StoreInstruction) ins).getIndex();
                     defs.put(k, defs.containsKey(k) ? defs.get(k) + 1 : 1);
                     if (b == entry && i > 0 && in.get(i - 1) instanceof ConstInstruction
-                            && !((ConstInstruction) in.get(i - 1)).isNull()) {
+                            && !((ConstInstruction) in.get(i - 1)).isNull()
+                            && !((ConstInstruction) in.get(i - 1)).isFree()) {
                         value.put(k, ((ConstInstruction) in.get(i - 1)).getIntValue());
                     }
                 } else if (ins instanceof IncInstruction) {
@@ -1179,7 +1181,7 @@ public final class PolyClpRelationBuilder {
         BytecodeInstruction prev = block.getInstructions().get(idx - 1);
         if (prev instanceof ConstInstruction) {
             ConstInstruction c = (ConstInstruction) prev;
-            return c.isNull() ? null : Integer.valueOf(c.getIntValue());
+            return (c.isNull() || c.isFree()) ? null : Integer.valueOf(c.getIntValue());
         }
         if (prev instanceof LoadInstruction && constLocals != null) {
             return constLocals.get(((LoadInstruction) prev).getIndex());
@@ -1355,6 +1357,8 @@ public final class PolyClpRelationBuilder {
         }
         if (instr instanceof ConstInstruction) {
             ConstInstruction c = (ConstInstruction) instr;
+            // A free constant (float/double literal) pushes an unknown value.
+            if (c.isFree()) return PathLengthDenotation.denotFreshValue(n, m, null);
             return PathLengthDenotation.denotConst(n, m, c.isNull() ? 0 : c.getIntValue(),
                     c.isNull(), null, null, null);
         }
@@ -1366,6 +1370,10 @@ public final class PolyClpRelationBuilder {
         }
         if (instr instanceof NegInstruction) {
             return PathLengthDenotation.denotNeg(n, m, null);
+        }
+        if (instr instanceof OpaqueUnaryInstruction) {
+            // Opaque numeric conversion (fp crossing / narrowing int): result free.
+            return PathLengthDenotation.denotOpaqueUnary(n, m, null);
         }
         if (instr instanceof StackShuffleInstruction) {
             int[] src = StackShuffleInstruction.outputSources(
@@ -1695,7 +1703,8 @@ public final class PolyClpRelationBuilder {
             else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
             else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
             else if (in instanceof GetFieldInstruction || in instanceof IncInstruction
-                    || in instanceof ArrayLengthInstruction || in instanceof NegInstruction) { /* net 0 */ }
+                    || in instanceof ArrayLengthInstruction || in instanceof NegInstruction
+                    || in instanceof OpaqueUnaryInstruction) { /* net 0 */ }
             else if (in instanceof GetStaticInstruction) m++;            // pop 0, push 1
             else if (in instanceof PutStaticInstruction) m = Math.max(0, m - 1);
             else if (in instanceof ArrayLoadInstruction) m = Math.max(0, m - 1);   // pop 2, push 1

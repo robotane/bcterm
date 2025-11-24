@@ -35,6 +35,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
@@ -184,9 +185,9 @@ public final class CyclicityEffects {
             } else if (instr instanceof DupInstruction) {
                 Set<Integer> top = stack.isEmpty() ? new LinkedHashSet<Integer>() : stack.peekLast();
                 stack.addLast(new LinkedHashSet<Integer>(top));
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 pop(stack);
-                stack.addLast(new LinkedHashSet<Integer>());   // negation: int, reaches no params
+                stack.addLast(new LinkedHashSet<Integer>());   // negation/conversion: scalar, reaches no params
             } else if (instr instanceof StackShuffleInstruction) {
                 // deep-copy reach-sets so a duplicate does not alias its source's set.
                 StackShuffleInstruction.apply(((StackShuffleInstruction) instr).getKind(),
@@ -333,7 +334,7 @@ public final class CyclicityEffects {
                     || in instanceof ConstInstruction || in instanceof DupInstruction) mStack++;
             else if (in instanceof StackShuffleInstruction)
                 mStack += ((StackShuffleInstruction) in).stackDelta();
-            else if (in instanceof NegInstruction) { /* net 0 */ }
+            else if (in instanceof NegInstruction || in instanceof OpaqueUnaryInstruction) { /* net 0 */ }
             else if (in instanceof PopInstruction)
                 mStack = Math.max(0, mStack - ((PopInstruction) in).getCount());
             else if (in instanceof StoreInstruction) {

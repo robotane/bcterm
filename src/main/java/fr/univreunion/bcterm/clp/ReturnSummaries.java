@@ -43,6 +43,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -506,7 +507,7 @@ public final class ReturnSummaries {
             } else if (instr instanceof DupInstruction) {
                 String t = peek();
                 push(t != null ? t : fresh());
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 pop(); push(fresh());
             } else if (instr instanceof StackShuffleInstruction) {
                 // element permutation on the List-backed value-id stack (top = last).

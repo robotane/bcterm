@@ -42,6 +42,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -621,7 +622,7 @@ public final class ClpPlRelationBuilder {
             String top = stack.isEmpty() ? ("T" + fresh[0]++) : stack.peekLast();
             stack.addLast(top);
 
-        } else if (instr instanceof NegInstruction) {
+        } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
             // pop a number, push its negation. Like sub above, this legacy symbolic
             // builder leaves the result free (a path-length int may be negative).
             if (!stack.isEmpty()) stack.pollLast();
@@ -867,7 +868,7 @@ public final class ClpPlRelationBuilder {
                 mStack++;
             } else if (instr instanceof StackShuffleInstruction) {
                 mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 /* net 0 */
             } else if (instr instanceof PopInstruction) {
                 mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());

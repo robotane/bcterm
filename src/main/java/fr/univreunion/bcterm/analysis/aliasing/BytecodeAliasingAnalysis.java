@@ -36,6 +36,7 @@ import fr.univreunion.bcterm.bytecode.IfNeOfTypeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 import fr.univreunion.bcterm.bytecode.LoadInstruction;
 import fr.univreunion.bcterm.bytecode.NegInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueUnaryInstruction;
 import fr.univreunion.bcterm.bytecode.NewInstruction;
 import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
@@ -352,7 +353,8 @@ public final class BytecodeAliasingAnalysis {
 
         } else if (instr instanceof ArrayLengthInstruction
                 || instr instanceof NewArrayInstruction
-                || instr instanceof NegInstruction) {
+                || instr instanceof NegInstruction
+                || instr instanceof OpaqueUnaryInstruction) {
             // pop the array ref / the dimension counts / the number, push a fresh value
             // (no must-alias). neg is the exact analogue: pop 1, push 1 fresh.
             int dims = instr instanceof NewArrayInstruction
@@ -576,7 +578,7 @@ public final class BytecodeAliasingAnalysis {
                 mStack++;
             } else if (instr instanceof StackShuffleInstruction) {
                 mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction) {
+            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
                 /* net 0 */
             } else if (instr instanceof CatchInstruction) {
                 mStack = 1;
