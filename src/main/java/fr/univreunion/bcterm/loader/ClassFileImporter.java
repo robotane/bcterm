@@ -27,6 +27,7 @@ import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -284,7 +285,11 @@ public final class ClassFileImporter {
             boolean isTrivialSuperInit = (insn instanceof MethodInsnNode)
                     && "java/lang/Object".equals(((MethodInsnNode) insn).owner)
                     && "<init>".equals(((MethodInsnNode) insn).name);
-            if (insn instanceof MethodInsnNode && !current.isEmpty() && !isTrivialSuperInit) {
+            // invokedynamic is modelled as a (synthetic) call too, so it must obey the
+            // same one-call-per-block split as the invoke* opcodes.
+            boolean isCallBoundary = (insn instanceof MethodInsnNode && !isTrivialSuperInit)
+                    || insn instanceof InvokeDynamicInsnNode;
+            if (isCallBoundary && !current.isEmpty()) {
                 current = new ArrayList<>();
                 rawBlocks.add(current);
             }
@@ -869,6 +874,20 @@ public final class ClassFileImporter {
                 String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
                 boolean virtual = op == Opcodes.INVOKEVIRTUAL || op == Opcodes.INVOKEINTERFACE;
                 return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC, virtual);
+            }
+
+            case Opcodes.INVOKEDYNAMIC: {
+                // invokedynamic builds a value from the captured operands — a lambda/
+                // method-reference closure (LambdaMetafactory) or a concatenated string
+                // (StringConcatFactory) — then TERMINATES; the functional-interface body
+                // runs at its own later invocation, not here. Model it as a synthetic
+                // static call carrying the call-site MethodType: it pops exactly the
+                // captured args and pushes the result, which conservatively shares with
+                // the reference actuals (the closure captures them — see applyCall). The
+                // "$Indy" owner resolves to no loaded method, so it is an open-world
+                // terminating call (no divergent clause), exactly like a library call.
+                InvokeDynamicInsnNode indy = (InvokeDynamicInsnNode) insn;
+                return new CallInstruction("$Indy." + indy.name + buildSignature(indy.desc), true);
             }
 
             default:
