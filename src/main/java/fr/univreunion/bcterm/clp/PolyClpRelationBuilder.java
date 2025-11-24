@@ -278,7 +278,7 @@ public final class PolyClpRelationBuilder {
                         List<ItsLinearConstraint> argGuard =
                                 ItsConstraints.extract(cPre, "LI", "SI", "LO", "SO");
                         List<ItsLinearExpression> argBind = divergentCallUpdates(
-                                cPre, call.getActualCount(), frameLocals, frameStack, havoc);
+                                cPre, call, frameLocals, frameStack, havoc);
                         for (String calleeEntry : calleeEntries) {
                             its.addTransition(new ItsTransition(src,
                                     new ItsLocation(calleeEntry, stateVars), argGuard, argBind));
@@ -451,14 +451,23 @@ public final class PolyClpRelationBuilder {
      * are not on the stack as expected.
      */
     private static List<ItsLinearExpression> divergentCallUpdates(
-            PLPolyhedron cPre, int argc, int frameLocals, int frameStack,
+            PLPolyhedron cPre, CallInstruction call, int frameLocals, int frameStack,
             List<ItsLinearExpression> havoc) {
+        int argc = call.getActualCount();
         int argBase = cPre.getSo() - argc;
         if (argBase < 0) return havoc;
+        // Actual k (in operand-stack order) lands in the callee's JVM local slot
+        // calleeArgSlots()[k] — NOT slot k: a cat-2 (long/double) parameter occupies
+        // two slots and shifts every later parameter (audit U5). Slots with no actual
+        // (a cat-2 high half, or an uninitialised local) are bound to 0.
+        int[] argSlots = call.calleeArgSlots();
+        Map<Integer, Integer> slotToActual = new LinkedHashMap<Integer, Integer>();
+        for (int k = 0; k < argc; k++) slotToActual.put(argSlots[k], k);
         List<ItsLinearExpression> upd = new ArrayList<ItsLinearExpression>();
-        for (int k = 0; k < frameLocals; k++) {
-            upd.add(k < argc ? ItsLinearExpression.variable("SO" + (argBase + k))
-                             : ItsLinearExpression.constant(0));
+        for (int slot = 0; slot < frameLocals; slot++) {
+            Integer k = slotToActual.get(slot);
+            upd.add(k != null ? ItsLinearExpression.variable("SO" + (argBase + k))
+                              : ItsLinearExpression.constant(0));
         }
         for (int k = 0; k < frameStack; k++) upd.add(ItsLinearExpression.constant(0));
         return upd;

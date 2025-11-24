@@ -151,6 +151,59 @@ public final class CallInstruction extends BytecodeInstruction {
         return count;
     }
 
+    /**
+     * The callee JVM local slot each actual lands in at the callee's entry, in
+     * operand-stack order (receiver first unless {@code static}). A category-2
+     * parameter ({@code long}/{@code double}) occupies <em>two</em> JVM local slots,
+     * so it widens the running offset by 2 and shifts every later parameter — the
+     * path-length model still passes one actual per parameter (a cat-2 value is one
+     * abstract stack element), but the callee body addresses its locals by raw JVM
+     * slot index. Binding actual {@code k} positionally to local {@code k} (ignoring
+     * cat-2 widths) routes a reference parameter after a {@code long}/{@code double}
+     * to the wrong slot (audit U5).
+     *
+     * <p>Example: static {@code spin(long pad, Node n)} → {@code [0, 2]} ({@code pad}
+     * at slots 0–1, {@code n} at slot 2). Instance {@code m(long x, Node b)} →
+     * {@code [0, 1, 3]} (receiver 0, {@code x} 1–2, {@code b} 3).
+     */
+    public int[] calleeArgSlots() {
+        int[] slots = new int[getActualCount()];
+        int slot = 0;
+        int j = 0;
+        if (!isStatic) {                 // receiver occupies one slot
+            slots[j++] = slot;
+            slot += 1;
+        }
+        for (String type : parameterTypes()) {
+            slots[j++] = slot;
+            slot += isCategory2(type) ? 2 : 1;
+        }
+        return slots;
+    }
+
+    /** Simple parameter type names in declaration order (empty if none / unknown). */
+    private List<String> parameterTypes() {
+        List<String> types = new ArrayList<>();
+        if (signature == null) return types;
+        int open = signature.indexOf('(');
+        int close = signature.indexOf(')');
+        if (open < 0 || close < 0 || close <= open + 1) return types;
+        for (String t : signature.substring(open + 1, close).split(",")) {
+            String s = t.trim();
+            if (!s.isEmpty()) types.add(s);
+        }
+        return types;
+    }
+
+    /**
+     * Whether a parameter type occupies two JVM local slots. Only the scalar
+     * {@code long}/{@code double} are category-2; their array forms ({@code long[]},
+     * {@code double[]}) are references (one slot).
+     */
+    private static boolean isCategory2(String type) {
+        return "long".equals(type) || "double".equals(type);
+    }
+
     /** Return type {@code t} (e.g. {@code "void"}, {@code "int"}, a class name). */
     public String getReturnType() {
         if (signature == null) {
