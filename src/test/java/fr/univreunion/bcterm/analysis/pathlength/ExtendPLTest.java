@@ -137,6 +137,45 @@ public class ExtendPLTest {
         assertTrue("callee body: so0 = si0", result.satisfies(makeEq(renv, "so0", "si0")));
     }
 
+    /**
+     * Audit U4: MLA must be <em>suppressed</em> when the callee reassigns the
+     * aliased parameter, even though it mutates no heap (so {@code modifiedParams}
+     * is empty). The callee advances its parameter ({@code lo0 ≤ li0 − 1}, the
+     * abstraction of {@code b = b.next}). The caller loaded the argument from local
+     * 0, so at the call {@code si0 = li0}. The buggy MLA tie {@code Tl0 = li0} then
+     * combines with the summary {@code Tl0 ≤ si0 − 1} to force {@code li0 ≤ li0 − 1}
+     * — collapsing the caller relation to ⊥ and dropping a real transition.
+     *
+     * <p>The fix gates MLA on the summary entailing {@code lo0 = li0}; since the
+     * callee changed local 0, MLA is suppressed and the caller relation stays
+     * feasible. The caller's own local 0 is still preserved by UL ({@code lo0 = li0}):
+     * pass-by-value means the reassignment never reaches the caller's variable.
+     */
+    @Test
+    public void testMLA_suppressedWhenParamReassigned_avoidsBottom() throws ApronException {
+        PLPolyhedron callee = buildCallee_reassignsParam();   // lo0 ≤ li0 − 1, so0 = li0
+
+        Map<Integer, Integer> localAliases = new HashMap<>();
+        localAliases.put(0, 0);  // caller local 0 is a definite alias of param 0
+
+        PLPolyhedron result = ExtendPL.of(
+                1, 0, 0, callee,
+                Collections.emptySet(),    // modifiedParams = ∅ (no heap mutation)
+                Collections.emptySet(),    // stackShares = ∅
+                Collections.emptySet(),    // localShares = ∅ → UL fires
+                Collections.emptyMap(),
+                localAliases);
+
+        Environment renv = result.getEnvironment();
+        // The argument was loaded from caller local 0: si0 = li0.
+        PLPolyhedron pinned = result.addConstraints(new Lincons1[]{ makeEq(renv, "si0", "li0") });
+        assertFalse("U4: a reassigned-param MLA tie must not collapse the caller relation to ⊥",
+                pinned.isBottom());
+        // UL still preserves the caller's own local across the call (pass-by-value).
+        assertTrue("UL: caller local 0 preserved (lo0 = li0)",
+                result.satisfies(makeEq(renv, "lo0", "li0")));
+    }
+
     // -----------------------------------------------------------------------
     // Precise extend — US (unchanged non-arg stack)
     // -----------------------------------------------------------------------
@@ -179,6 +218,24 @@ public class ExtendPLTest {
                 new MpqScalar(-1))),                                       // li0 − so0 − 1 ≥ 0
             makeEq(env, "lo0", "li0"),
             makeNonneg(env, "li0")
+        });
+    }
+
+    /**
+     * Callee that reassigns its parameter (abstraction of {@code b = b.next}) in
+     * PL_{1,0 → 1,1}: {@code lo0 ≤ li0 − 1} (output local strictly shorter),
+     * {@code so0 = li0} (returns the original length on the stack).
+     */
+    private static PLPolyhedron buildCallee_reassignsParam() throws ApronException {
+        Environment env = PLPolyhedron.buildEnv(1, 0, 1, 1);
+        return PLPolyhedron.of(1, 0, 1, 1, new Lincons1[]{
+            new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{new Linterm1("li0", new MpqScalar(1)),
+                               new Linterm1("lo0", new MpqScalar(-1))},
+                new MpqScalar(-1))),                                       // li0 − lo0 − 1 ≥ 0
+            makeEq(env, "so0", "li0"),
+            makeNonneg(env, "li0"),
+            makeNonneg(env, "lo0")
         });
     }
 
