@@ -415,7 +415,14 @@ public final class BytecodeCyclicityAnalysis {
             if (returnReaches != null) {
                 boolean acyclic = true;
                 for (int j : returnReaches) {
-                    if (j < args.size() && !nc.contains(args.get(j))) { acyclic = false; break; }
+                    // STATIC_TAINT (j < 0): the return may be a static-held structure of
+                    // unknown cyclicity — never inferable acyclic (audit U3). Otherwise j
+                    // is a parameter index; the return is cyclic if that actual is.
+                    if (j == CyclicityEffects.STATIC_TAINT
+                            || (j >= 0 && j < args.size() && !nc.contains(args.get(j)))) {
+                        acyclic = false;
+                        break;
+                    }
                 }
                 if (acyclic) nc = nc.withVar(res);
             }

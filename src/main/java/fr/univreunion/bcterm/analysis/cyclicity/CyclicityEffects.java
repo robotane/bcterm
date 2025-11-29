@@ -72,6 +72,18 @@ public final class CyclicityEffects {
 
     private CyclicityEffects() {}
 
+    /**
+     * Sentinel "reach" tag for a value whose cyclicity is <em>globally unknown</em>
+     * — it may reach a structure held in a static field. Unlike a parameter index
+     * (always {@code ≥ 0}), a value carrying this tag must never be inferred acyclic
+     * from the call site's parameter cyclicity: a {@code getstatic} can pull out an
+     * arbitrarily cyclic structure stashed earlier by a {@code putstatic}, and that
+     * cyclicity is invisible to the reaches-parameter abstraction (audit U3). The
+     * tag propagates through return-reach exactly like a parameter index; consumers
+     * that index {@code args} by a reach value must skip it ({@code j < 0}).
+     */
+    static final int STATIC_TAINT = Integer.MIN_VALUE;
+
     /** Per-program summary: {@code mutated} and {@code returnReaches} keyed by method name. */
     public static final class Summary {
         public final Map<String, Set<Integer>> mutated;
@@ -234,7 +246,12 @@ public final class CyclicityEffects {
                     mutatedOut.addAll(value);
                 }
             } else if (instr instanceof GetStaticInstruction) {
-                stack.addLast(new LinkedHashSet<Integer>());   // static field: reaches no caller params
+                // A primitive static is an acyclic int; a REFERENCE static may hold an
+                // arbitrarily cyclic structure (put there by some putstatic), so tag it
+                // STATIC_TAINT — it must not be inferred acyclic downstream (audit U3).
+                Set<Integer> v = new LinkedHashSet<Integer>();
+                if (!((GetStaticInstruction) instr).isPrimitive()) v.add(STATIC_TAINT);
+                stack.addLast(v);
             } else if (instr instanceof PutStaticInstruction) {
                 pop(stack);
             } else if (instr instanceof CallInstruction) {
@@ -243,7 +260,7 @@ public final class CyclicityEffects {
                 for (int i = 0; i < call.getActualCount(); i++) args.add(0, pop(stack));
                 Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
                 if (calleeMut != null) {
-                    for (int j : calleeMut) if (j < args.size()) mutatedOut.addAll(args.get(j));
+                    for (int j : calleeMut) if (j >= 0 && j < args.size()) mutatedOut.addAll(args.get(j));
                 } else {
                     for (Set<Integer> a : args) mutatedOut.addAll(a);  // unknown callee
                 }
@@ -251,7 +268,13 @@ public final class CyclicityEffects {
                     Set<Integer> res = new LinkedHashSet<Integer>();
                     Set<Integer> calleeRet = summary.returnReachesOf(call.getMethodName());
                     if (calleeRet != null) {
-                        for (int j : calleeRet) if (j < args.size()) res.addAll(args.get(j));
+                        // Propagate the callee's return-reach: a parameter index resolves
+                        // to that actual's reach-set; the STATIC_TAINT tag (j < 0) carries
+                        // through unchanged (the callee returns a static-derived value).
+                        for (int j : calleeRet) {
+                            if (j == STATIC_TAINT) res.add(STATIC_TAINT);
+                            else if (j >= 0 && j < args.size()) res.addAll(args.get(j));
+                        }
                     } else {
                         for (Set<Integer> a : args) res.addAll(a);     // unknown callee
                     }
