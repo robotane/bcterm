@@ -96,4 +96,21 @@ public class ExcExportTest {
                 TerminationResult.TERMINATES,
                 new BinTermProver().prove(pl, "m_main_rethrow"));
     }
+
+    /**
+     * Soundness guard for audit S4 — {@code idiv} must be in {@code canThrow}. The
+     * {@code catch (ArithmeticException)} handler re-enters the loop without
+     * decrementing the counter; if the division's exceptional edge is built, that
+     * non-decrementing path keeps {@code main_arith_catch} UNKNOWN. Were {@code idiv}
+     * missing from {@code canThrow}, the handler would be pruned as unreachable and
+     * the loop wrongly proved terminating.
+     */
+    @Test(timeout = 60000)
+    public void divisionCatchEdgeIsNotPruned() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File pl = exportToPl(load());
+        assertNotEquals("idiv's catch edge must be built (main_arith_catch UNKNOWN)",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_arith_catch"));
+    }
 }

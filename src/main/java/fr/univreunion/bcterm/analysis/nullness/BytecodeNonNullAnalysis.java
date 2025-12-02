@@ -12,8 +12,10 @@ import java.util.Set;
 import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
+import fr.univreunion.bcterm.bytecode.DivInstruction;
 import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
 import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
+import fr.univreunion.bcterm.bytecode.OpaqueIntOpInstruction;
 import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
@@ -200,6 +202,9 @@ public final class BytecodeNonNullAnalysis {
                 stack.addLast(Boolean.FALSE);           // length is an int
             } else if (in instanceof NewArrayInstruction) {
                 for (int k = 0; k < ((NewArrayInstruction) in).getDimensions(); k++) pop(stack);
+                // A negative dimension raises NegativeArraySizeException — not an NPE,
+                // so null analysis cannot rule it out: the catch edge must survive.
+                if (throwFlag != null) throwFlag[0] = true;
                 stack.addLast(Boolean.TRUE);            // fresh array is non-null
             } else if (in instanceof ArrayLoadInstruction) {
                 pop(stack);                             // index
@@ -215,8 +220,21 @@ public final class BytecodeNonNullAnalysis {
                 stack.addLast(Boolean.FALSE);           // static value may be null
             } else if (in instanceof PutStaticInstruction) {
                 pop(stack);
+            } else if (in instanceof DivInstruction) {
+                // idiv / ldiv: a zero divisor raises ArithmeticException — not an NPE,
+                // so null analysis cannot prune the catch edge. (Float/double division
+                // is modelled as an OpaqueIntOp and never throws.)
+                pop(stack); pop(stack);
+                if (throwFlag != null) throwFlag[0] = true;
+                stack.addLast(Boolean.FALSE);
+            } else if (in instanceof OpaqueIntOpInstruction) {
+                // irem / lrem ("rem") raise ArithmeticException on a zero divisor;
+                // the other opaque ops (ushr/and/or/xor/cmp/fp) never throw.
+                pop(stack); pop(stack);
+                if (throwFlag != null && "rem".equals(in.toString())) throwFlag[0] = true;
+                stack.addLast(Boolean.FALSE);
             } else {
-                // add/sub/mul/div/shl/shr/opaque: pop two ints, push one (not non-null)
+                // add/sub/mul/shl/shr: pop two ints, push one (not non-null)
                 pop(stack); pop(stack);
                 stack.addLast(Boolean.FALSE);
             }

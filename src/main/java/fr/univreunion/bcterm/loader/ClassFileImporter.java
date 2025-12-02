@@ -225,7 +225,29 @@ public final class ClassFileImporter {
                 program.addMethod(method);
             }
         } catch (Exception e) {
-            logger.warning("Skipping method " + mn.name + mn.desc + " — " + e.getMessage());
+            // Fail-safe (same principle as the unmodelled-opcode path above): a method
+            // whose import crashes must NOT silently vanish from the program. A missing
+            // method falls into the open-world assumption that it returns — so if it in
+            // fact diverges, its callers would be proved terminating (a false YES). We
+            // instead register it with a placeholder body, marked unsupported, so it is
+            // reported UNKNOWN and skipped by the CLP/ITS exporters like any other
+            // unsupported method.
+            logger.warning("Method " + mn.name + mn.desc
+                    + " marked UNKNOWN — import failed: " + e.getMessage());
+            try {
+                CFG placeholder = new CFG();
+                placeholder.addBlock(new BasicBlock(0, new ArrayList<BytecodeInstruction>()));
+                String sig = buildSignature(mn.desc);
+                Method method = new Method(mn.name, sig, placeholder,
+                        TypeEnvironment.empty(), parseReturnType(sig));
+                method.setAccessFlags(mn.access);
+                method.setDeclaringClass(declaringClass);
+                method.markUnsupported("import failed: " + e.getClass().getSimpleName()
+                        + (e.getMessage() != null ? ": " + e.getMessage() : ""));
+                program.addMethod(method);
+            } catch (Exception ignored) {
+                logger.warning("Could not register failed-import method " + mn.name + mn.desc);
+            }
         }
     }
 
@@ -1166,11 +1188,12 @@ public final class ClassFileImporter {
 
     /**
      * Whether an instruction may raise an exception caught by a handler — i.e. an
-     * instruction the article puts a {@code catch} after (TOPLAS 2010 §5). For the
-     * supported subset: field accesses and calls (NullPointerException), and an
-     * explicit {@code athrow}. A later null-pointer analysis refines this per call
-     * site (a provably-non-null receiver cannot throw NPE, so its catch edge is
-     * pruned).
+     * instruction the article puts a {@code catch} after (TOPLAS 2010 §5). Over-
+     * approximates: a handler reachable only by such an instruction must keep its
+     * incoming exceptional edge, otherwise it is pruned as dead code and a retry
+     * loop inside it silently disappears (an unsound TERMINATES — structurally the
+     * {@code Init.n} bug). A later null-pointer analysis refines this per call site
+     * (a provably-non-null receiver cannot throw NPE, so its catch edge is pruned).
      */
     private static boolean canThrow(AbstractInsnNode insn) {
         switch (insn.getOpcode()) {
@@ -1181,6 +1204,20 @@ public final class ClassFileImporter {
             case Opcodes.INVOKESTATIC:
             case Opcodes.INVOKEINTERFACE:
             case Opcodes.ATHROW:
+            // Integer/long division and remainder raise ArithmeticException (/ by zero).
+            // Float/double division does not (it yields Infinity/NaN).
+            case Opcodes.IDIV: case Opcodes.LDIV:
+            case Opcodes.IREM: case Opcodes.LREM:
+            // checkcast raises ClassCastException.
+            case Opcodes.CHECKCAST:
+            // monitorenter / monitorexit raise NullPointerException (null lock) /
+            // IllegalMonitorStateException.
+            case Opcodes.MONITORENTER:
+            case Opcodes.MONITOREXIT:
+            // Array allocation raises NegativeArraySizeException.
+            case Opcodes.NEWARRAY:
+            case Opcodes.ANEWARRAY:
+            case Opcodes.MULTIANEWARRAY:
             // Array accesses raise NullPointerException / ArrayIndexOutOfBounds.
             case Opcodes.ARRAYLENGTH:
             case Opcodes.IALOAD: case Opcodes.LALOAD: case Opcodes.FALOAD:

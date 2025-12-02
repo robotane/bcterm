@@ -100,4 +100,27 @@ public class Exc {
             }
         }
     }
+
+    /**
+     * Soundness guard for {@code idiv} (audit S4). An integer division may raise
+     * {@code ArithmeticException} (/ by zero), so its {@code catch} edge must be
+     * built — the handler here re-enters the loop without decrementing {@code i},
+     * an apparent infinite loop, so termination must stay UNKNOWN. If {@code idiv}
+     * is absent from {@code canThrow}, no exceptional edge is created, the handler
+     * is pruned as unreachable, the body collapses to the plain down-counter
+     * {@code i--}, and the loop is wrongly proved terminating — structurally the
+     * {@code Init.n} pruning bug under a division.
+     */
+    public static void main_arith_catch(int n) {
+        int i = n;
+        while (i > 0) {
+            try {
+                int x = n / (i - i);    // idiv — may throw ArithmeticException
+                x++;
+            } catch (ArithmeticException ex) {
+                continue;               // re-enter the loop WITHOUT decrementing i
+            }
+            i--;
+        }
+    }
 }
