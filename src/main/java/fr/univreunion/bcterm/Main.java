@@ -18,6 +18,7 @@ import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
+import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
 import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
@@ -181,28 +182,39 @@ public final class Main {
                         if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
                     }
                     break;
-                default: { // PORTFOLIO — prefer an UNCONDITIONAL proof, then conditional.
-                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
-                    // RaTI Farkas/ADFG ranking: local, lifts cTI's linear blind spots.
-                    if (result != TerminationResult.TERMINATES) {
-                        TerminationResult r2 = proveRanking(rati, its, m.presentationName());
-                        if (r2 == TerminationResult.TERMINATES) { result = r2; via = "RaTI"; }
-                    }
+                default: { // PORTFOLIO — SOUND backends first (RaTI, then iRF), cTI last.
+                    // RaTI (in-house Farkas/ADFG ranking) and iRankFinder are sound:
+                    // only a real ranking certificate yields TERMINATES. cTI is the
+                    // paper-faithful CLP(PL) backend but is unsound on relations whose
+                    // progress variable can be negative (it assumes a non-negative
+                    // level mapping — CLP(N)); the path-length model lets integer
+                    // locals go negative (Def 24), which escapes that envelope. So a
+                    // sound backend decides the verdict whenever it can; cTI only fills
+                    // the gaps it leaves, attributed "via cTI" so an unconfirmed proof
+                    // (e.g. a negative-pinned loop) is visible as cTI-sourced.
+                    result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
-                        TerminationResult r2 = proveIrf(irf, its, m.presentationName(), true);
-                        if (r2 == TerminationResult.TERMINATES) { result = r2; via = "iRankFinder"; }
+                        TerminationResult r = proveIrf(irf, its, m.presentationName(), true);
+                        if (r == TerminationResult.TERMINATES) { result = r; via = "iRankFinder"; }
                     }
-                    if (result != TerminationResult.TERMINATES
+                    // cTI fallback — trusted only when the method's recursion stays in
+                    // cTI's sound (non-negative) domain. A negative-capable recursion
+                    // escapes cTI's non-negative level mapping, where it returns a
+                    // spurious "terminates"; there the sound backends' verdict stands.
+                    boolean ctiNegRisk = NegativeRecursionGuard.mayRecurseNegative(
+                            its.its, its.entryByMethod.get(m.presentationName()));
+                    if (result != TerminationResult.TERMINATES && !ctiNegRisk) {
+                        TerminationResult r = cti.prove(plFile, methodPredicate(m));
+                        if (r == TerminationResult.TERMINATES) { result = r; via = "cTI"; }
+                    }
+                    // Conditional (acyclic-input) tier — sound ranker first, then cTI.
+                    if (result != TerminationResult.TERMINATES) {
+                        TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
+                        if (r == TerminationResult.TERMINATES) { result = r; via = "RaTI"; conditional = true; }
+                    }
+                    if (result != TerminationResult.TERMINATES && !ctiNegRisk
                             && proveAcyclicContext(cti, plFile, m)) {
                         result = TerminationResult.TERMINATES; via = "cTI"; conditional = true;
-                    }
-                    // Acyclic-context ranking (BinTerm-style per-SCC): proves the
-                    // recursive list traversals cTI cannot even conditionally (e.g. reverse).
-                    if (result != TerminationResult.TERMINATES) {
-                        TerminationResult r3 = proveAcyclicRanking(rati, its, m.presentationName());
-                        if (r3 == TerminationResult.TERMINATES) {
-                            result = r3; via = "RaTI"; conditional = true;
-                        }
                     }
                 }
             }
