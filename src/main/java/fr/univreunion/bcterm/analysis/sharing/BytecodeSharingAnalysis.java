@@ -365,10 +365,37 @@ public final class BytecodeSharingAnalysis {
             if (!frame.stack.isEmpty()) args.add(0, frame.stack.pollLast());
         }
 
+        // Which actuals are references (a primitive cannot share). args[0] is the
+        // receiver for a virtual call (always a reference); the rest map to the
+        // declared formal parameter types.
+        List<String> ptypes = parameterTypes(call);
+        boolean[] isRef = new boolean[args.size()];
+        for (int i = 0; i < args.size(); i++) {
+            int paramIdx = hasReceiver ? i - 1 : i;
+            isRef[i] = (hasReceiver && i == 0)
+                    || (paramIdx >= 0 && paramIdx < ptypes.size()
+                        && isReferenceLike(ptypes.get(paramIdx)));
+        }
+
         if ("<init>".equals(call.getMethodName()) && !args.isEmpty()) {
             String receiver = args.get(0);
             for (int i = 1; i < args.size(); i++) {
                 sh = sh.union(Sh.pair(receiver, args.get(i)));
+            }
+        }
+
+        // Actual↔actual sharing (Secci-Spoto seCall, §5.3): an unsummarised callee
+        // may link any two REFERENCE actuals through the heap (e.g.
+        // `void link(Node x, Node y){ x.next = y; }`), so after the call every pair
+        // of reference actuals may share. A reference-returning call already induces
+        // this transitively (both actuals share with the fresh result), but a VOID
+        // or primitive-returning callee adds no result, so the pairs would be missed
+        // and the caller would wrongly treat the two arguments as disjoint — unsound
+        // localUnchanged / suppressed field-write growth downstream (audit U6).
+        for (int i = 0; i < args.size(); i++) {
+            if (!isRef[i]) continue;
+            for (int j = i + 1; j < args.size(); j++) {
+                if (isRef[j]) sh = sh.union(Sh.pair(args.get(i), args.get(j)));
             }
         }
 
@@ -387,15 +414,8 @@ public final class BytecodeSharingAnalysis {
                 // actuals (and giving it a self-pair) keeps the downstream
                 // path-length reasoning conservative.
                 sh = sh.union(Sh.pair(res, res));
-                List<String> ptypes = parameterTypes(call);
                 for (int i = 0; i < args.size(); i++) {
-                    // Virtual: args[0] = receiver (a reference), args[k+1] = param k.
-                    // Static: args[k] = param k (no receiver).
-                    int paramIdx = hasReceiver ? i - 1 : i;
-                    boolean ref = (hasReceiver && i == 0)
-                            || (paramIdx >= 0 && paramIdx < ptypes.size()
-                                && isReferenceLike(ptypes.get(paramIdx)));
-                    if (ref) sh = sh.union(Sh.pair(res, args.get(i)));
+                    if (isRef[i]) sh = sh.union(Sh.pair(res, args.get(i)));
                 }
             }
             frame.stack.addLast(res);
