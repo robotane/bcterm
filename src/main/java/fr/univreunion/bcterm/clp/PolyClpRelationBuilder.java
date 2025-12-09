@@ -99,6 +99,9 @@ import fr.univreunion.bcterm.program.Program;
  */
 public final class PolyClpRelationBuilder {
 
+    private static final java.util.logging.Logger logger =
+            java.util.logging.Logger.getLogger(PolyClpRelationBuilder.class.getName());
+
     private PolyClpRelationBuilder() {}
 
     // =========================================================================
@@ -368,6 +371,14 @@ public final class PolyClpRelationBuilder {
             }
             return entries;
         } catch (RuntimeException notResolvable) {
+            // Resolution threw: we cannot enumerate dispatch targets, so no divergent
+            // edge is emitted for this call — which, for a callee that IS loaded,
+            // silently drops its potential divergence. That is unsound in principle;
+            // log it so the suppression is visible rather than mistaken for the
+            // documented open-world case (an unresolved/library callee).
+            logger.warning("Call target resolution failed for " + call.getMethodName()
+                    + " in " + method.getName() + " — divergent edge suppressed: "
+                    + notResolvable);
             return java.util.Collections.emptyList();
         }
     }
@@ -749,8 +760,17 @@ public final class PolyClpRelationBuilder {
         PLPolyhedron summary = returnSummaries == null ? null
                 : returnSummaries.get(target.methodFunctor);
 
-        Set<Integer> modParams = ReturnSummaries.modifiedParams(
-                cycEffects, call.getMethodName(), argc - 1);
+        // Heap-mutation set of the callee. The cyclicity summary is keyed by bare
+        // method name and merges same-named loaded methods (a sound union for a
+        // RESOLVED callee). For an EXTERNAL callee, though, a loaded homonym's
+        // mutation set is NOT an over-approximation of the unknown method's effects —
+        // attributing a loaded `foo`'s "mutates nothing" to an external `Lib.foo`
+        // would keep caller survivors (US/UL) the real callee may have grown (audit
+        // S2). So an unresolved callee gets the conservative "every actual may be
+        // mutated".
+        Set<Integer> modParams = lookup(program, call) != null
+                ? ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1)
+                : allBelow(argc);
         ReturnSummaries.Vn vnAtCall = callSiteVn(entryVn, n, block, callIdx, mIn);
         int xStack = mPre - argc;
         Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
