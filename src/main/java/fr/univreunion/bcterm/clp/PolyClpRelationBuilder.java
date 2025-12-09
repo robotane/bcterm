@@ -861,9 +861,13 @@ public final class PolyClpRelationBuilder {
      * (result unconstrained but sound), exactly as {@link ReturnSummaries} does
      * inside its own fixpoint.
      *
-     * <p>Pure and side-effect free; <b>not yet wired into {@link #build}</b>. It
-     * mirrors the call branch of {@code ReturnSummaries.applyBlock} so the eventual
-     * builder path and the summary fixpoint share one faithful composition.
+     * <p>Pure and side-effect free. This {@code p}-arity façade is exercised by
+     * {@code ComposeCallTest}; its arity-explicit core {@link #composeCallArgc} is
+     * the <em>live</em> ITS call composition ({@link #composedCallContinuation}, the
+     * post-call continuation of a cyclic call block). It mirrors the call branch of
+     * {@code ReturnSummaries.applyBlock} so the builder path and the summary fixpoint
+     * share one faithful composition. (Only the dead legacy {@code build()} does not
+     * use it.)
      *
      * @param state         block relation up to the call (output stack ≥ {@code p+1})
      * @param n             caller local count ({@code l_q})

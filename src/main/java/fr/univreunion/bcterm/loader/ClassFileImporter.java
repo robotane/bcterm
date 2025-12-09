@@ -89,14 +89,20 @@ import fr.univreunion.bcterm.program.TypeEnvironment;
  * importer carries the burden of decoding ASM opcodes into them.
  *
  * <h3>Supported JVM opcodes</h3>
- * <ul>
- *   <li>iload/aload, istore/astore (and typed variants)</li>
- *   <li>aconst_null, iconst_*, bipush, sipush, ldc (integer constants only)</li>
- *   <li>new, dup, getfield, putfield, iadd</li>
- *   <li>ifnull, ifnonnull, ifeq, ifne, if_icmp{eq,ne,lt,le,gt,ge}, goto</li>
- *   <li>invoke{virtual,special,static,interface}</li>
- *   <li>return variants and athrow (terminal — no BCTerm instruction emitted)</li>
- * </ul>
+ * The modelled subset has grown well beyond the original core and now covers,
+ * besides loads/stores, constants and arithmetic: long/float/double constants
+ * and arithmetic, numeric conversions, {@code iinc}, shifts and the opaque
+ * integer ops ({@code rem}/{@code and}/{@code or}/{@code xor}/{@code ushr}/
+ * {@code cmp}); arrays ({@code newarray}/{@code arraylength}/{@code a*load}/
+ * {@code a*store}); {@code getstatic}/{@code putstatic}; the operand-stack
+ * shuffles ({@code dup*}/{@code swap}/{@code pop*}); {@code tableswitch}/
+ * {@code lookupswitch}; {@code monitorenter}/{@code monitorexit};
+ * {@code checkcast}/{@code instanceof} (net-zero identities); {@code invoke*}
+ * including {@code invokedynamic} (lambdas / string concat); and exceptional
+ * {@code try}/{@code catch} edges. An opcode outside the subset does not corrupt
+ * the model: it is collected and the method is marked {@code unsupported}
+ * (reported UNKNOWN, body skipped) — see {@link #buildCFG}. The authoritative,
+ * always-current list is the {@code translate} switch.
  *
  * <h3>Conditional branches</h3>
  * BCTerm encodes a conditional test as the first instruction of each
@@ -107,9 +113,10 @@ import fr.univreunion.bcterm.program.TypeEnvironment;
  *   <li>fall-through block prefixed by {@code ifne null} (the negation).</li>
  * </ul>
  *
- * <p>The {@link TypeEnvironment} attached to each method is left empty in
- * Phase 0; the analyses in Phase 1+ that need it (sharing's SV_τ filter,
- * aliasing's variable indexing) will populate it from the method descriptor.
+ * <p>The {@link TypeEnvironment} attached to each method is left empty: the
+ * analyses that need type information ({@code BytecodeTypeAnalysis} and the
+ * sharing/aliasing passes) recompute it themselves from the bytecode rather
+ * than reading it here.
  */
 public final class ClassFileImporter {
 
@@ -155,6 +162,13 @@ public final class ClassFileImporter {
      * single {@link Program}, so interprocedural analysis sees every callee
      * (the open-world gap behind e.g. the Init benchmark). Methods carry their
      * declaring class, so same-named methods in different classes do not collide.
+     *
+     * <p><b>Caveat (audit S3):</b> the declaring class is the <em>simple</em> name
+     * ({@link #simpleClassName}), so two classes with the same simple name in
+     * different packages ({@code a.Foo} and {@code b.Foo}) currently merge — CHA,
+     * resolution and {@code <clinit>} triggering would then reason on a conflated
+     * class. Harmless on the single-package examples; a real whole-program jar with
+     * cross-package name clashes needs the fully-qualified identity (a deep chantier).
      */
     public static Program fromJar(File jarFile) throws IOException {
         String fileName = jarFile.getName();
