@@ -351,6 +351,13 @@ public final class ClassFileImporter {
         // Phase 3 — analyse branches: edges + condition prefixes
         BytecodeInstruction[] prefix = new BytecodeInstruction[rawBlocks.size()];
         boolean[] ambiguous = new boolean[rawBlocks.size()];
+        // Per conditional edge (fromIdx → toIdx) the test it should carry. Kept for
+        // EVERY conditional edge, even when prefix[to] is dropped as `ambiguous`
+        // (two predecessors with different guards — short-circuit &&/||). Such a
+        // join would otherwise leave each predecessor's operands unconsumed, giving
+        // the merge inconsistent stack depths; Phase 5b splits a per-edge bridge
+        // carrying this guard so every edge consumes its own operands.
+        Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards = new LinkedHashMap<>();
         Map<Integer, List<Integer>> cfgEdges = new LinkedHashMap<>();
 
         for (int i = 0; i < rawBlocks.size(); i++) {
@@ -385,52 +392,52 @@ public final class ClassFileImporter {
                     if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
                     break;
                 case Opcodes.IFNULL:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfEqOfTypeInstruction(ConditionalOperand.NULL_REFERENCE),
                             new IfNeOfTypeInstruction(ConditionalOperand.NULL_REFERENCE));
                     break;
                 case Opcodes.IFNONNULL:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.NULL_REFERENCE),
                             new IfEqOfTypeInstruction(ConditionalOperand.NULL_REFERENCE));
                     break;
                 case Opcodes.IFEQ:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfEqOfTypeInstruction(ConditionalOperand.INT_ZERO),
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
                     break;
                 case Opcodes.IFNE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
                             new IfEqOfTypeInstruction(ConditionalOperand.INT_ZERO));
                     break;
                 case Opcodes.IF_ICMPEQ:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.EQ),
                             new IfCmpInstruction(IfCmpInstruction.Op.NE));
                     break;
                 case Opcodes.IF_ICMPNE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.NE),
                             new IfCmpInstruction(IfCmpInstruction.Op.EQ));
                     break;
                 case Opcodes.IF_ICMPLT:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.LT),
                             new IfCmpInstruction(IfCmpInstruction.Op.GE));
                     break;
                 case Opcodes.IF_ICMPGE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.GE),
                             new IfCmpInstruction(IfCmpInstruction.Op.LT));
                     break;
                 case Opcodes.IF_ICMPGT:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.GT),
                             new IfCmpInstruction(IfCmpInstruction.Op.LE));
                     break;
                 case Opcodes.IF_ICMPLE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.LE),
                             new IfCmpInstruction(IfCmpInstruction.Op.GT));
                     break;
@@ -445,12 +452,12 @@ public final class ClassFileImporter {
                 // the GOTO default, which added both edges WITHOUT popping the two
                 // operands → stack desync.)
                 case Opcodes.IF_ACMPEQ:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.EQ),
                             new IfCmpInstruction(IfCmpInstruction.Op.NE));
                     break;
                 case Opcodes.IF_ACMPNE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfCmpInstruction(IfCmpInstruction.Op.NE),
                             new IfCmpInstruction(IfCmpInstruction.Op.EQ));
                     break;
@@ -462,18 +469,18 @@ public final class ClassFileImporter {
                 // {@code < 0}/{@code ≥ 0} bounds need the integer-sign handling not
                 // yet modelled).
                 case Opcodes.IFGT:   // taken edge: i > 0 ; fall edge: i ≤ 0
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE),
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_NONPOSITIVE));
                     break;
                 case Opcodes.IFLE:   // taken edge: i ≤ 0 ; fall edge: i > 0
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_NONPOSITIVE),
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_POSITIVE));
                     break;
                 case Opcodes.IFLT:
                 case Opcodes.IFGE:
-                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                    connectConditional(cfgEdges, prefix, ambiguous, edgeGuards, i, targetIdx, fallIdx,
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO),
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
                     break;
@@ -593,6 +600,14 @@ public final class ClassFileImporter {
             }
         }
 
+        // Phase 5b — split conflicting-guard conditional joins (short-circuit &&/||).
+        // When a block is the conditional target of predecessors with DIFFERENT
+        // guards, its prefix test was dropped (`ambiguous`), leaving each
+        // predecessor's operands on the stack → the merge has inconsistent depths.
+        // Restore balance: give each conditional edge its own bridge carrying that
+        // edge's test, so every edge consumes its operands before the join.
+        splitConflictingConditionalJoins(cfg, idxToBlock, edgeGuards, ambiguous, handlerRawIdx);
+
         // Phase 6 — normalize condition-prefixed join blocks
         normalizePrefixedJoins(cfg);
 
@@ -611,6 +626,52 @@ public final class ClassFileImporter {
         }
 
         return cfg;
+    }
+
+    /**
+     * Restores operand-stack balance at conditional joins whose prefix test was
+     * dropped because two predecessors carried different guards (short-circuit
+     * {@code &&}/{@code ||} merges, e.g. {@code for (…; i<=n && it!=null; …)}). For
+     * each such join the prefix was elided, so each conditional predecessor's
+     * compare operands were never consumed and the edges reach the join at
+     * different depths. We insert one bridge block per conditional edge carrying
+     * that edge's own test (e.g. {@code if_icmpgt} on one edge, {@code ifeq null}
+     * on the other), so every edge consumes its operands and the join is reached at
+     * a single, consistent depth — the same edge-split {@link #normalizePrefixedJoins}
+     * applies to surviving same-guard prefixes.
+     */
+    private static void splitConflictingConditionalJoins(
+            CFG cfg, Map<Integer, BasicBlock> idxToBlock,
+            Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards,
+            boolean[] ambiguous, Set<Integer> handlerRawIdx) {
+        int nextId = 0;
+        for (BasicBlock b : cfg.getBlocks()) nextId = Math.max(nextId, b.getId());
+        nextId++;
+
+        for (Map.Entry<Integer, Map<Integer, BytecodeInstruction>> e : edgeGuards.entrySet()) {
+            int toIdx = e.getKey();
+            if (toIdx < 0 || toIdx >= ambiguous.length || !ambiguous[toIdx]) continue;
+            // A handler entry resets the stack via CatchInstruction; its incoming
+            // edges are exceptional, not the conditional operands — never bridge it.
+            if (handlerRawIdx.contains(toIdx)) continue;
+            BasicBlock join = idxToBlock.get(toIdx);
+            if (join == null) continue;
+
+            for (Map.Entry<Integer, BytecodeInstruction> ge : e.getValue().entrySet()) {
+                BasicBlock pred = idxToBlock.get(ge.getKey());
+                if (pred == null) continue;
+                Set<BasicBlock> succs = cfg.getEdges().get(pred);
+                if (succs == null || !succs.contains(join)) continue;
+
+                List<BytecodeInstruction> bridgeInstrs = new ArrayList<>();
+                bridgeInstrs.add(ge.getValue());
+                BasicBlock bridge = new BasicBlock(nextId++, bridgeInstrs);
+                cfg.addBlock(bridge);
+                succs.remove(join);
+                succs.add(bridge);
+                cfg.addEdge(bridge, join);
+            }
+        }
     }
 
     private static void normalizePrefixedJoins(CFG cfg) {
@@ -702,16 +763,24 @@ public final class ClassFileImporter {
     private static void connectConditional(
             Map<Integer, List<Integer>> edges,
             BytecodeInstruction[] prefix, boolean[] ambiguous,
+            Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards,
             int from, int targetIdx, int fallIdx,
             BytecodeInstruction condTarget, BytecodeInstruction condFall) {
         if (targetIdx >= 0) {
             assignPrefix(prefix, ambiguous, targetIdx, condTarget);
+            recordEdgeGuard(edgeGuards, from, targetIdx, condTarget);
             addEdge(edges, from, targetIdx);
         }
         if (fallIdx >= 0) {
             assignPrefix(prefix, ambiguous, fallIdx, condFall);
+            recordEdgeGuard(edgeGuards, from, fallIdx, condFall);
             addEdge(edges, from, fallIdx);
         }
+    }
+
+    private static void recordEdgeGuard(Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards,
+                                        int from, int to, BytecodeInstruction guard) {
+        edgeGuards.computeIfAbsent(to, k -> new LinkedHashMap<>()).put(from, guard);
     }
 
     private static void assignPrefix(BytecodeInstruction[] prefix, boolean[] ambiguous,
