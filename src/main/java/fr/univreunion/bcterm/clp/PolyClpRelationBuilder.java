@@ -1296,6 +1296,16 @@ public final class PolyClpRelationBuilder {
     private static void emitDivergentClause(List<ClpPlClause> result, String functor,
             List<String> head, PolyToClp.Emitted emPre, CallTarget target,
             List<String> calleeArgs, boolean calleeNonVoid, int[] fresh) {
+        // Unanalysable in-program callee (audit S1 / A1): route to the shared
+        // non-terminating sink as a NULLARY atom — arity-independent of the callee, so
+        // one clause `b_unanalysable_diverge :- b_unanalysable_diverge.` (emitted by
+        // ClpPlExporter) covers every such call. The actuals are irrelevant: the sink
+        // diverges regardless, which is exactly the "cannot prove it terminates" fact.
+        if (DIVERGE_FUNCTOR.equals(target.firstBlockFunctor)) {
+            result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
+                    one(DIVERGE_FUNCTOR)));
+            return;
+        }
         List<String> divArgs = calleeNonVoid
                 ? appended(calleeArgs, "T" + (fresh[0]++)) : calleeArgs;
         result.add(new ClpPlClause(functor, head, new ArrayList<String>(emPre.constraints),
@@ -1793,6 +1803,38 @@ public final class PolyClpRelationBuilder {
 
     private static String prefixFunctor(CallTarget target) {
         return target.firstBlockFunctor;
+    }
+
+    /**
+     * Functor of the shared non-terminating sink location. A call resolving to an
+     * in-program method that BCTerm could not analyse (an unmodelled opcode, or a
+     * method whose import failed → {@code unsupported}) routes its divergent edge
+     * (Def 53 clause 6) here instead of to a body-less location that would act as a
+     * <em>terminating</em> sink: we cannot prove such a callee terminates, so it
+     * must be modelled as possibly diverging, otherwise its callers are unsoundly
+     * proved terminating (audit S1 / open-world A1). An EXTERNAL callee (absent from
+     * the program — a library method) keeps the documented open-world "it returns"
+     * assumption and does NOT route here.
+     */
+    public static final String DIVERGE_FUNCTOR = "b_unanalysable_diverge";
+
+    /**
+     * Adds the {@link #DIVERGE_FUNCTOR} location and its unconditional self-loop to
+     * {@code its} (idempotent guard on the location set). Any predecessor edge into
+     * it is therefore a non-terminating path.
+     */
+    public static void addDivergentSink(IntegerTransitionSystem its, int frameLocals, int frameStack) {
+        // Guard on the self-LOOP, not the location: a divergent edge into the sink
+        // already registers the location (addTransition records endpoints), so a
+        // location-presence check would skip adding the loop that makes it diverge.
+        for (ItsTransition t : its.transitions()) {
+            if (DIVERGE_FUNCTOR.equals(t.source().name())) return;
+        }
+        ItsLocation sink = new ItsLocation(DIVERGE_FUNCTOR, headArgs(frameLocals, frameStack));
+        its.addLocation(sink);
+        its.addTransition(new ItsTransition(sink, sink,
+                Collections.<ItsLinearConstraint>emptyList(),
+                exprs(outArgs(frameLocals, frameStack))));
     }
 
     private static List<String> headArgs(int n, int m) {

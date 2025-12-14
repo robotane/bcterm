@@ -110,6 +110,9 @@ public final class ItsExporter {
                         method.functorBase(), entry, ClpPlContext.DEFAULT));
             }
         }
+        // The shared non-terminating sink a call to an unanalysable (unsupported)
+        // in-program callee diverges into (audit S1 / A1). Harmless if unreferenced.
+        PolyClpRelationBuilder.addDivergentSink(its, frameLocals, frameStack);
         return new Result(its, entryByMethod);
     }
 

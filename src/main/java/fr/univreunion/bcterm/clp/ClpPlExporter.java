@@ -156,6 +156,14 @@ public final class ClpPlExporter {
             sb.append(methodSb);
         }
 
+        // The shared non-terminating sink a call to an unanalysable (unsupported)
+        // in-program callee diverges into (audit S1 / A1). Nullary, so it covers every
+        // such call regardless of arity; harmless (an unused diverging predicate) when
+        // no unsupported callee is referenced.
+        sb.append("% Non-terminating sink for unanalysable in-program callees (clause 6).\n");
+        sb.append(PolyClpRelationBuilder.DIVERGE_FUNCTOR).append(" :- ")
+          .append(PolyClpRelationBuilder.DIVERGE_FUNCTOR).append(".\n\n");
+
         return sb.toString();
     }
 
@@ -326,6 +334,17 @@ public final class ClpPlExporter {
 
             private ClpPlRelationBuilder.CallTarget targetFor(Method callee,
                     List<String> callArgs, NC ncBefore, Sh shBefore) {
+                // An in-program method BCTerm could not analyse (unmodelled opcode /
+                // failed import → unsupported) has no usable body: route its divergent
+                // edge to the shared non-terminating sink rather than to a body-less
+                // location that would (unsoundly) act as a terminating sink. We cannot
+                // prove such a callee terminates, so it may diverge (audit S1 / A1).
+                if (callee.isUnsupported()) {
+                    return new ClpPlRelationBuilder.CallTarget(
+                            "m_" + PolyClpRelationBuilder.DIVERGE_FUNCTOR,
+                            PolyClpRelationBuilder.DIVERGE_FUNCTOR,
+                            PolyClpRelationBuilder.DIVERGE_FUNCTOR);
+                }
                 String calleeName = callee.functorBase();
                 ClpPlContext context = ClpPlContext.DEFAULT;
                 Integer locals = initLocals.get(callee);
