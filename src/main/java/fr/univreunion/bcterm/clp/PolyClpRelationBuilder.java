@@ -117,7 +117,8 @@ public final class PolyClpRelationBuilder {
             CallTargetResolver callResolver,
             Program program,
             Map<String, PLPolyhedron> returnSummaries,
-            CyclicityEffects.Summary cycEffects) {
+            CyclicityEffects.Summary cycEffects,
+            ExportOptions options) {
 
         List<ClpPlClause> result = new ArrayList<ClpPlClause>();
         String mName = method.functorBase();
@@ -156,7 +157,7 @@ public final class PolyClpRelationBuilder {
                 ReturnSummaries.valueNumbering(cfg, entry, n, stackAt);
         EmitCtx ctx = new EmitCtx(cfg, stackAt, predecessorCounts(cfg), entry, n,
                 methodNonVoid, mName, context, cyclicity, sharing, aliasing, typing,
-                constantIntLocals(cfg, entry), cycEffects, entryVn);
+                constantIntLocals(cfg, entry), cycEffects, entryVn, options);
         for (BasicBlock block : blocks) {
             Integer mIn = stackAt.get(block);
             if (mIn == null) continue;
@@ -504,42 +505,16 @@ public final class PolyClpRelationBuilder {
      * (e.g. FactSumList.factSum terminates) that strict cTI cannot, because cTI
      * rejects the free-variable callee atom clause (6) puts on a caller's loop.
      *
-     * <p>On by default. Disable with {@code -Dbcterm.divergentDrop=false} (or by
-     * setting this field in a test) for the strict, drop-free Def 53 encoding —
-     * then a loop-with-call traversal stays UNKNOWN under cTI, a documented prover
-     * limitation. Driving the drop is {@link fr.univreunion.bcterm.Main}'s two-pass
-     * (a first cTI pass over the full sound CLP certifies the universal callees).
+     * <p>On by default. Disable with {@code -Dbcterm.divergentDrop=false} for the
+     * strict, drop-free Def 53 encoding — then a loop-with-call traversal stays
+     * UNKNOWN under cTI, a documented prover limitation. Driving the drop is
+     * {@link fr.univreunion.bcterm.Main}'s two-pass (a first cTI pass over the full
+     * sound CLP certifies the universal callees), which it now passes per-export via
+     * {@link ExportOptions} — the {@code droppableCallees} input and the
+     * {@code dropCandidates} collector — rather than through global mutable state.
      */
-    public static boolean divergentDrop =
+    public static final boolean divergentDrop =
             Boolean.parseBoolean(System.getProperty("bcterm.divergentDrop", "true"));
-
-    /**
-     * Method {@code functorBase()}s of callees proven to terminate for EVERY input
-     * (universally terminating). In the composed {@code extend^PL} path, a call to
-     * such a callee has its divergent clause (clause 6) dropped: a universally
-     * terminating callee can never cause the caller to diverge, so the obligation
-     * is vacuous, and removing the free-variable callee atom from the caller's loop
-     * lets cTI rank the loop (a loop-with-call traversal such as
-     * {@code FactSumList.factSum → fact} or {@code LinkedList.size → access$000}).
-     *
-     * <p>Populated by a sound first pass (the full CLP with all divergent clauses,
-     * over which cTI proves each {@code m_method} in the most general / default
-     * context = all inputs). Empty ⇒ no clause is dropped (strict Def 53). Set only
-     * by {@link fr.univreunion.bcterm.Main}'s two-pass orchestration when
-     * {@link #divergentDrop} is on.
-     */
-    public static java.util.Set<String> droppableCallees = java.util.Collections.emptySet();
-
-    /**
-     * When non-null, the builder records into it the {@code functorBase()} of every
-     * callee that sits at a composed-eligible site (where the divergent clause WOULD
-     * be dropped if the callee were certified universally terminating). Lets
-     * {@link fr.univreunion.bcterm.Main}'s first pass certify only this small set of
-     * candidate callees (e.g. {@code fact}, {@code access$000}) instead of every
-     * method — the difference between a couple of cTI calls and one per method.
-     * Set to a fresh collection before the pass-1 export, read after, then nulled.
-     */
-    public static java.util.Set<String> dropCandidates = null;
 
     /** Appends the method's return-output variable to an argument list when non-void. */
     private static List<String> withRet(List<String> args, boolean nonVoid) {
@@ -676,8 +651,8 @@ public final class PolyClpRelationBuilder {
         for (CallTarget t : callResolver.resolveAll(method, call, resolverArgs,
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx))) {
             boolean eligible = acyclicActuals && t.functorBase != null;
-            if (eligible && dropCandidates != null) dropCandidates.add(t.functorBase);
-            boolean drop = eligible && droppableCallees.contains(t.functorBase);
+            if (eligible && ctx.options.dropCandidates != null) ctx.options.dropCandidates.add(t.functorBase);
+            boolean drop = eligible && ctx.options.droppableCallees.contains(t.functorBase);
             if (!drop) {
                 emitDivergentClause(result, functor, head, emPre, t, calleeArgs,
                         calleeNonVoid, fresh);
@@ -1087,6 +1062,8 @@ public final class PolyClpRelationBuilder {
          *  for the clause-(5) extend^PL call composition (Def 44 MSA/MLA/US/UL). */
         final CyclicityEffects.Summary cycEffects;
         final Map<BasicBlock, ReturnSummaries.Vn> entryVn;
+        /** Per-export divergent-clause drop policy (replaces the old mutable statics). */
+        final ExportOptions options;
 
         EmitCtx(CFG cfg, Map<BasicBlock, Integer> stackAt, Map<BasicBlock, Integer> predCounts,
                 BasicBlock entry, int n, boolean methodNonVoid, String mName, ClpPlContext context,
@@ -1094,12 +1071,14 @@ public final class PolyClpRelationBuilder {
                 BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
                 Map<Integer, Integer> constLocals,
                 CyclicityEffects.Summary cycEffects,
-                Map<BasicBlock, ReturnSummaries.Vn> entryVn) {
+                Map<BasicBlock, ReturnSummaries.Vn> entryVn,
+                ExportOptions options) {
             this.cfg = cfg; this.stackAt = stackAt; this.predCounts = predCounts;
             this.entry = entry; this.n = n; this.methodNonVoid = methodNonVoid;
             this.mName = mName; this.context = context; this.cyclicity = cyclicity;
             this.sharing = sharing; this.aliasing = aliasing; this.typing = typing;
             this.constLocals = constLocals; this.cycEffects = cycEffects; this.entryVn = entryVn;
+            this.options = options;
         }
 
         /** A block inlinable into its single predecessor's edge. */

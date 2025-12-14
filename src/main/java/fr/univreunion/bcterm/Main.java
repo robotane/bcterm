@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.util.Map;
 
 import fr.univreunion.bcterm.clp.ClpPlExporter;
+import fr.univreunion.bcterm.clp.ExportOptions;
 import fr.univreunion.bcterm.clp.ItsExporter;
 import fr.univreunion.bcterm.clp.PolyClpRelationBuilder;
 import fr.univreunion.bcterm.its.ItsLocation;
@@ -101,9 +102,9 @@ public final class Main {
             // otherwise plFile already holds the correct (drop-free) program.
             java.util.Set<String> certified = certifyUniversalCallees(program, plFile);
             if (!certified.isEmpty()) {
-                PolyClpRelationBuilder.droppableCallees = certified;
-                try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
-                PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
+                try (PrintWriter pw = new PrintWriter(plFile)) {
+                    pw.print(ClpPlExporter.export(program, ExportOptions.dropping(certified)));
+                }
             }
         } else {
             try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
@@ -379,27 +380,24 @@ public final class Main {
      * already in {@code plFile} is the final one (no re-export needed).
      */
     private static java.util.Set<String> certifyUniversalCallees(Program program, File plFile) {
-        java.util.Set<String> saved = PolyClpRelationBuilder.droppableCallees;
-        PolyClpRelationBuilder.droppableCallees = java.util.Collections.emptySet();
         // Collect the candidate callees (those at composed-eligible sites) DURING the
-        // pass-1 export, so we prove only that small set — not every method.
-        PolyClpRelationBuilder.dropCandidates = new java.util.LinkedHashSet<String>();
+        // pass-1 export, so we prove only that small set — not every method. The
+        // collector and the (empty) drop set are passed per-export via ExportOptions
+        // rather than through global mutable state.
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
         java.util.Set<String> certified = new java.util.LinkedHashSet<String>();
         try {
-            try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
-            java.util.Set<String> candidates =
-                    new java.util.LinkedHashSet<String>(PolyClpRelationBuilder.dropCandidates);
+            try (PrintWriter pw = new PrintWriter(plFile)) {
+                pw.print(ClpPlExporter.export(program, ExportOptions.collecting(candidates)));
+            }
             BinTermProver cti = new BinTermProver();
-            for (String base : candidates) {
+            for (String base : new java.util.LinkedHashSet<String>(candidates)) {
                 if (cti.prove(plFile, "m_" + base) == TerminationResult.TERMINATES) {
                     certified.add(base);
                 }
             }
         } catch (IOException e) {
             return java.util.Collections.emptySet();
-        } finally {
-            PolyClpRelationBuilder.droppableCallees = saved;
-            PolyClpRelationBuilder.dropCandidates = null;
         }
         return certified;
     }
