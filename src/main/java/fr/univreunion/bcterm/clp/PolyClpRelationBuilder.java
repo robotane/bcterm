@@ -130,7 +130,7 @@ public final class PolyClpRelationBuilder {
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
 
         // Entry-stack depth per block (locals fixed at n).
-        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry, typing);
 
         // A value-returning method threads its return value's path length as a
         // trailing output argument RET of every block predicate, bound at the
@@ -177,7 +177,8 @@ public final class PolyClpRelationBuilder {
         int n = maxLocals(method, initLocals);
         if (blocks.isEmpty()) return new int[]{n, 0};
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
-        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+        BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, n);
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry, typing);
         int ms = 0;
         for (Integer s : stackAt.values()) if (s != null) ms = Math.max(ms, s.intValue());
         return new int[]{n, ms};
@@ -226,7 +227,7 @@ public final class PolyClpRelationBuilder {
 
         int n = maxLocals(method, initLocals);
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
-        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry);
+        Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry, typing);
         Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
         // Value numbering + loop membership for the composed-call continuation guard
         // (composedCallContinuation), mirroring buildBlock's EmitCtx.
@@ -1691,55 +1692,32 @@ public final class PolyClpRelationBuilder {
                 call.getMethodName(), call.getSignature());
     }
 
-    /** Entry-stack depth per block (locals fixed); BFS over the CFG. */
-    static Map<BasicBlock, Integer> stackDepths(CFG cfg, BasicBlock entry) {
+    /**
+     * Entry-stack depth per reachable block, read from the single Kildall
+     * fixpoint ({@link BytecodeTypeAnalysis}) rather than re-walked here. The
+     * former hand-maintained {@code exitStack} simulator duplicated {@code
+     * BytecodeTypeAnalysis.step}'s per-opcode stack deltas (one of four such
+     * copies the audit flagged); the type analysis already computes the same
+     * depth via {@link TypeFrame#stackCount()} (verified 0 mismatch across the
+     * corpus, 138 methods / 515 blocks). BFS preserves the prior reachable-set
+     * and key ordering; the depth value now comes from {@code typing}.
+     */
+    static Map<BasicBlock, Integer> stackDepths(CFG cfg, BasicBlock entry,
+            BytecodeTypeAnalysis.Result typing) {
         Map<BasicBlock, Integer> depth = new LinkedHashMap<BasicBlock, Integer>();
         if (entry == null) return depth;
-        depth.put(entry, 0);
         Deque<BasicBlock> q = new ArrayDeque<BasicBlock>();
         Set<BasicBlock> seen = new HashSet<BasicBlock>();
         q.add(entry); seen.add(entry);
         while (!q.isEmpty()) {
             BasicBlock b = q.poll();
-            int exit = exitStack(b.getInstructions(), depth.get(b).intValue());
+            int d = typing.entryStackDepth(b);
+            depth.put(b, d < 0 ? 0 : d);   // -1 (typing-unreachable) clamps to 0, as before
             for (BasicBlock s : cfg.successorsOf(b)) {
-                if (!depth.containsKey(s)) depth.put(s, exit);
                 if (seen.add(s)) q.add(s);
             }
         }
         return depth;
-    }
-
-    private static int exitStack(List<BytecodeInstruction> instrs, int m) {
-        for (BytecodeInstruction in : instrs) {
-            if (in instanceof CatchInstruction) m = 1;   // discard stack, push exception
-            else if (in instanceof LoadInstruction || in instanceof ConstInstruction
-                    || in instanceof NewInstruction || in instanceof DupInstruction) m++;
-            else if (in instanceof StackShuffleInstruction) m += ((StackShuffleInstruction) in).stackDelta();
-            else if (in instanceof StoreInstruction || in instanceof AddInstruction
-                    || in instanceof SubInstruction || in instanceof MulInstruction
-                    || in instanceof DivInstruction || in instanceof ShlInstruction
-                    || in instanceof ShrInstruction || in instanceof OpaqueIntOpInstruction
-                    || in instanceof IfEqOfTypeInstruction || in instanceof IfNeOfTypeInstruction) m = Math.max(0, m - 1);
-            else if (in instanceof PopInstruction) m = Math.max(0, m - ((PopInstruction) in).getCount());
-            else if (in instanceof IfCmpInstruction) m = Math.max(0, m - 2);
-            else if (in instanceof PutFieldInstruction) m = Math.max(0, m - 2);
-            else if (in instanceof GetFieldInstruction || in instanceof IncInstruction
-                    || in instanceof ArrayLengthInstruction || in instanceof NegInstruction
-                    || in instanceof OpaqueUnaryInstruction) { /* net 0 */ }
-            else if (in instanceof GetStaticInstruction) m++;            // pop 0, push 1
-            else if (in instanceof PutStaticInstruction) m = Math.max(0, m - 1);
-            else if (in instanceof ArrayLoadInstruction) m = Math.max(0, m - 1);   // pop 2, push 1
-            else if (in instanceof ArrayStoreInstruction) m = Math.max(0, m - 3);  // pop 3
-            else if (in instanceof NewArrayInstruction)
-                m = Math.max(0, m - ((NewArrayInstruction) in).getDimensions() + 1); // pop dims, push 1
-            else if (in instanceof CallInstruction) {
-                CallInstruction c = (CallInstruction) in;
-                m = Math.max(0, m - c.getActualCount());
-                if (!"void".equals(c.getReturnType())) m++;
-            }
-        }
-        return m;
     }
 
     static BytecodeInstruction instrAt(BasicBlock block, int i) {

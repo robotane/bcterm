@@ -126,6 +126,26 @@ public final class BytecodeTypeAnalysis {
 
         /** Type frame at block entry. */
         public TypeFrame entry(BasicBlock block) { return before(block, 0); }
+
+        /**
+         * Operand-stack depth (number of slots, category-2 collapsed to 1) at
+         * block entry, or {@code -1} if {@code block} is unreachable. This is the
+         * single Kildall-computed source the CLP/ITS exporters use for predicate
+         * arities, replacing the ad-hoc per-builder stack-depth walkers — the
+         * Kildall fixpoint of TOPLAS 2010 §3 already carries it via {@link
+         * TypeFrame#stackCount()}.
+         */
+        public int entryStackDepth(BasicBlock block) {
+            TypeFrame f = entry(block);
+            return f == null ? -1 : f.stackCount();
+        }
+
+        /** Operand-stack depth at block exit (after its last instruction), or {@code -1}. */
+        public int exitStackDepth(BasicBlock block) {
+            TypeFrame[] fs = frames.get(block);
+            if (fs == null || fs.length == 0) return -1;
+            return fs[fs.length - 1].stackCount();
+        }
     }
 
     // =========================================================================
