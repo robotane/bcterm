@@ -112,6 +112,9 @@ import fr.univreunion.bcterm.program.TypeEnvironment;
  *   <li>target block prefixed by {@code ifeq null} (the test that succeeded);</li>
  *   <li>fall-through block prefixed by {@code ifne null} (the negation).</li>
  * </ul>
+ * The integer ({@code if_icmp*}) and reference-identity ({@code if_acmpeq/ne})
+ * two-operand compares are wired the same way (pop-2 prefix on each successor).
+ * After this subset only {@code jsr}/{@code ret} reaches the GOTO fall-back.
  *
  * <p>The {@link TypeEnvironment} attached to each method is left empty: the
  * analyses that need type information ({@code BytecodeTypeAnalysis} and the
@@ -431,6 +434,26 @@ public final class ClassFileImporter {
                             new IfCmpInstruction(IfCmpInstruction.Op.LE),
                             new IfCmpInstruction(IfCmpInstruction.Op.GT));
                     break;
+                // Reference-identity compares pop two refs (like if_icmp). Reusing
+                // IfCmpInstruction is stack-faithful (pop 2, type-agnostic in every
+                // analysis) AND path-length-sound: EQ emits the equality SI=SI,
+                // which holds because identity-equal references denote the SAME
+                // object, hence equal path-length; NE emits nothing (neutral), sound
+                // because distinct objects say nothing about their lengths. So the
+                // equal edge carries EQ, the not-equal edge carries the neutral NE —
+                // exactly the if_icmpeq/ne wiring. (Previously these fell through to
+                // the GOTO default, which added both edges WITHOUT popping the two
+                // operands → stack desync.)
+                case Opcodes.IF_ACMPEQ:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ),
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE));
+                    break;
+                case Opcodes.IF_ACMPNE:
+                    connectConditional(cfgEdges, prefix, ambiguous, i, targetIdx, fallIdx,
+                            new IfCmpInstruction(IfCmpInstruction.Op.NE),
+                            new IfCmpInstruction(IfCmpInstruction.Op.EQ));
+                    break;
                 // Single-operand integer compare-to-zero. Stack-faithful 1-operand
                 // pop. IFGT/IFLE additionally carry the strict-positive guard
                 // ({@code i > 0} → path-length {@code ≥ 1}) onto the loop-continue
@@ -455,6 +478,10 @@ public final class ClassFileImporter {
                             new IfNeOfTypeInstruction(ConditionalOperand.INT_ZERO));
                     break;
                 default:
+                    // Only jsr/ret reach here now (every if* opcode is modelled
+                    // above). jsr pushes a return address the abstraction cannot
+                    // track, so the GOTO fall-back leaves the stack unmodelled —
+                    // a known residual hole (C4), rare in modern bytecode.
                     logger.fine("Conditional opcode " + last.getOpcode() + " treated as GOTO");
                     if (targetIdx >= 0) addEdge(cfgEdges, i, targetIdx);
                     if (fallIdx >= 0) addEdge(cfgEdges, i, fallIdx);
