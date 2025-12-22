@@ -1,7 +1,10 @@
 package fr.univreunion.bcterm.solver;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -35,13 +38,44 @@ public final class RatiProver {
     /** The RaTI jar ({@code solvers/rati/target/rati.jar}, overridable via {@code -Dbcterm.ratiJar}). */
     private static File jar() {
         String override = System.getProperty("bcterm.ratiJar");
-        return new File(override != null ? override : "solvers/rati/target/rati.jar").getAbsoluteFile();
+        return override != null ? new File(override).getAbsoluteFile()
+                                : locate("solvers/rati/target/rati.jar");
     }
 
     /** The Apron/GMP native-library directory ({@code solvers/rati/lib}, overridable via {@code -Dbcterm.ratiLib}). */
     private static File libDir() {
         String override = System.getProperty("bcterm.ratiLib");
-        return new File(override != null ? override : "solvers/rati/lib").getAbsoluteFile();
+        return override != null ? new File(override).getAbsoluteFile()
+                                : locate("solvers/rati/lib");
+    }
+
+    /**
+     * Resolves a repo-relative path first against the working directory, then by
+     * walking up the directory tree of the running code (the BCTerm jar or
+     * {@code target/classes}). Without this the relative default only resolved
+     * when launched from the repo root, so RaTI was silently {@code NOT_AVAILABLE}
+     * anywhere else. Falls back to the CWD-relative path (the documented
+     * NOT_AVAILABLE contract) when nothing matches.
+     */
+    private static File locate(String relative) {
+        File cwd = new File(relative).getAbsoluteFile();
+        if (cwd.exists()) return cwd;
+        for (File d = codeBaseDir(); d != null; d = d.getParentFile()) {
+            File cand = new File(d, relative);
+            if (cand.exists()) return cand;
+        }
+        return cwd;
+    }
+
+    /** Directory holding the running code: the jar's dir, or the classes dir itself. */
+    private static File codeBaseDir() {
+        try {
+            File loc = new File(RatiProver.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            return loc.isFile() ? loc.getParentFile() : loc;
+        } catch (Exception e) {
+            return new File(".").getAbsoluteFile();
+        }
     }
 
     /** True iff the RaTI jar has been built (submodule initialised + {@code mvn package}). */
@@ -72,12 +106,24 @@ public final class RatiProver {
                     (old, add) -> add + File.pathSeparator + old);
             pb.redirectErrorStream(true);
             Process p = pb.start();
+            // Drain stdout CONCURRENTLY: reading only after waitFor() deadlocks if
+            // the child fills the ~64KB pipe buffer (it blocks writing, never exits,
+            // we never read). Today --quiet keeps output tiny so it was masked.
+            final InputStream is = p.getInputStream();
+            final ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            Thread drainer = new Thread(() -> {
+                try { is.transferTo(buf); } catch (IOException ignored) { /* closed on destroy */ }
+            }, "rati-stdout");
+            drainer.setDaemon(true);
+            drainer.start();
             if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 System.err.println("[RaTI] timeout after " + TIMEOUT_SECONDS + "s");
                 return TerminationResult.UNKNOWN;
             }
-            String out = new String(p.getInputStream().readAllBytes()).trim();
+            drainer.join(1000);
+            String out;
+            synchronized (buf) { out = buf.toString(StandardCharsets.UTF_8).trim(); }
             switch (p.exitValue()) {
                 case 0:  return TerminationResult.TERMINATES;
                 case 1:  return TerminationResult.UNKNOWN;
