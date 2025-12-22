@@ -1,24 +1,11 @@
 package fr.univreunion.bcterm.clp;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
-import fr.univreunion.bcterm.analysis.aliasing.AliasExpression;
-import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
-import fr.univreunion.bcterm.bytecode.StoreInstruction;
-import fr.univreunion.bcterm.analysis.aliasing.AliasingState;
-import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
-import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.NC;
-import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.sharing.Sh;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
-import fr.univreunion.bcterm.program.CFG;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -81,120 +68,13 @@ public final class ClpPlRelationBuilder {
         }
     }
     // =========================================================================
-    // Live API: call-effect summary (used by ClpPlExporter/PolyClpRelationBuilder
-    // call wiring and its test) + functor naming. The legacy symbolic clause
-    // builder (build()/buildBlockClauses/apply/Sim/simulateBlockCounts) was dead
-    // (no caller) and has been removed; the polyhedral PolyClpRelationBuilder is
-    // the live builder.
+    // Live API: predicate-functor naming, shared by the polyhedral
+    // PolyClpRelationBuilder, ItsExporter, and ClpPlExporter. The legacy symbolic
+    // clause builder (build()/apply/Sim/simulateBlockCounts) and the legacy
+    // call-effect summary (callEffectData) were dead/test-only and have been
+    // removed; the live call-effect logic lives in PolyClpRelationBuilder /
+    // ReturnSummaries.
     // =========================================================================
-
-    static CallEffectData callEffectData(Method caller, CallInstruction call,
-                                         Sh sharingAtCall, AliasingState aliasesAtCall,
-                                         int callerLocals, int callerStack) {
-        int p = call.getParameterCount();
-        int x = Math.max(0, callerStack - (p + 1));
-        Set<Integer> modifiedParams = modifiedParams(caller, call, p);
-        Set<Integer> localShares = new LinkedHashSet<Integer>();
-        Set<Integer> stackShares = new LinkedHashSet<Integer>();
-        Map<Integer, Integer> localAliases = new LinkedHashMap<Integer, Integer>();
-        Map<Integer, Integer> stackAliases = new LinkedHashMap<Integer, Integer>();
-
-        for (int k = 0; k <= p; k++) {
-            String param = "s" + (x + k);
-            if (modifiedParams.contains(Integer.valueOf(k))) {
-                for (int i = 0; i < callerLocals; i++) {
-                    if (BytecodeSharingAnalysis.shares(sharingAtCall, "l" + i, param)) {
-                        localShares.add(Integer.valueOf(i));
-                    }
-                }
-                for (int i = 0; i < x; i++) {
-                    if (BytecodeSharingAnalysis.shares(sharingAtCall, "s" + i, param)) {
-                        stackShares.add(Integer.valueOf(i));
-                    }
-                }
-            }
-            for (int i = 0; i < callerLocals; i++) {
-                if (hasDefiniteAlias(aliasesAtCall, callerLocals, "l" + i, param)) {
-                    localAliases.put(Integer.valueOf(i), Integer.valueOf(k));
-                }
-            }
-            for (int i = 0; i < x; i++) {
-                if (hasDefiniteAlias(aliasesAtCall, callerLocals, "s" + i, param)) {
-                    stackAliases.put(Integer.valueOf(i), Integer.valueOf(k));
-                }
-            }
-        }
-
-        return new CallEffectData(modifiedParams, localShares, stackShares,
-                localAliases, stackAliases);
-    }
-
-    private static Set<Integer> modifiedParams(Method caller, CallInstruction call, int p) {
-        Set<Integer> modified = new LinkedHashSet<Integer>();
-        Method callee = null;
-        if (caller.getProgram() != null) {
-            try {
-                callee = caller.getProgram().getMethod(call.getMethodName());
-            } catch (IllegalArgumentException ignored) {}
-        }
-        if (callee == null) {
-            for (int k = 0; k <= p; k++) modified.add(Integer.valueOf(k));
-            return modified;
-        }
-        for (BasicBlock block : callee.getCfg().getBlocks()) {
-            for (BytecodeInstruction instr : block.getInstructions()) {
-                if (instr instanceof StoreInstruction) {
-                    int idx = ((StoreInstruction) instr).getIndex();
-                    if (idx >= 0 && idx <= p) modified.add(Integer.valueOf(idx));
-                }
-            }
-        }
-        return modified;
-    }
-
-    private static boolean hasDefiniteAlias(AliasingState aliases, int nLocals,
-                                            String a, String b) {
-        if (aliases == null) return false;
-        int ia = aliasIndex(a, nLocals, aliases.size());
-        int ib = aliasIndex(b, nLocals, aliases.size());
-        if (ia < 0 || ib < 0) return false;
-        return aliases.getAliases(ia).contains(AliasExpression.var(b))
-                || aliases.getAliases(ib).contains(AliasExpression.var(a));
-    }
-
-    private static int aliasIndex(String name, int nLocals, int size) {
-        if (name == null || name.length() < 2) return -1;
-        try {
-            int idx = Integer.parseInt(name.substring(1));
-            if (name.charAt(0) == 'l') return idx < nLocals ? idx : -1;
-            if (name.charAt(0) == 's') {
-                int pos = nLocals + idx;
-                return pos < size ? pos : -1;
-            }
-        } catch (NumberFormatException ignored) {}
-        return -1;
-    }
-
-    static final class CallEffectData {
-        final Set<Integer> modifiedParams;
-        final Set<Integer> localShares;
-        final Set<Integer> stackShares;
-        final Map<Integer, Integer> localAliases;
-        final Map<Integer, Integer> stackAliases;
-
-        CallEffectData(Set<Integer> modifiedParams,
-                       Set<Integer> localShares,
-                       Set<Integer> stackShares,
-                       Map<Integer, Integer> localAliases,
-                       Map<Integer, Integer> stackAliases) {
-            this.modifiedParams = modifiedParams;
-            this.localShares = localShares;
-            this.stackShares = stackShares;
-            this.localAliases = localAliases;
-            this.stackAliases = stackAliases;
-        }
-    }
-
 
     static String blockFunctor(String mName, BasicBlock block, ClpPlContext context) {
         return "b_" + mName + "_" + block.getId() + context.suffix();
