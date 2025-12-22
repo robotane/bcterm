@@ -140,10 +140,32 @@ public final class Program {
      * Adds a method under its immutable qualified identity. Same-named methods of
      * different classes coexist without collision; bare-name presentation is then
      * resolved per {@link #presentationName}.
+     *
+     * <p><b>Package-collision fail-safe (audit S3).</b> Our identity is the
+     * <em>simple</em> declaring class name + name + signature (the importer drops
+     * the package via {@code simpleClassName}). Two top-level classes with the
+     * same simple name in different packages ({@code a/Foo} and {@code b/Foo})
+     * therefore collapse to one key, and the second add would silently overwrite
+     * the first — so a call to {@code Foo.m} could resolve to the wrong body, an
+     * unsoundness (false YES if the evicted body diverges while the survivor
+     * terminates). A re-add of an existing key can only be this collision:
+     * overloads differ by signature (distinct keys) and no method is imported
+     * twice. Degrade safely — mark BOTH the incumbent and the newcomer
+     * unsupported so the verdict is UNKNOWN, never a wrong YES. The proper fix is
+     * end-to-end qualified identity (carry the package through CHA / resolve /
+     * clinit / functor naming), tracked as a deep chantier.
      */
     public void addMethod(Method method) {
         method.setProgram(this);
-        methods.put(method.qualifiedName(), method);
+        String key = method.qualifiedName();
+        Method incumbent = methods.get(key);
+        if (incumbent != null && incumbent != method) {
+            String reason = "ambiguous identity: another class shares simple name '"
+                    + method.getDeclaringClass() + "' (package collision; key " + key + ")";
+            incumbent.markUnsupported(reason);
+            method.markUnsupported(reason);
+        }
+        methods.put(key, method);
         bareNameCounts.merge(method.getName(), 1, Integer::sum);
         if (mainMethodName == null) {
             mainMethodName = method.qualifiedName();
