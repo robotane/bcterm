@@ -586,36 +586,43 @@ public final class ClpPlExporter {
     }
 
     /**
-     * Determines the number of initial path-length local variables for the method.
+     * Determines the number of initial path-length local variables for the method
+     * — counted in JVM local SLOTS, not parameters (audit S5). A {@code long} or
+     * {@code double} parameter occupies TWO slots, so a following reference
+     * parameter lives at a higher slot index (e.g. {@code spin(long, Node)}: the
+     * {@code Node} is at slot 2, not 1). The body indexes locals by raw JVM slot
+     * ({@code VarInsnNode.var}), so the analyses must see the same slot count to
+     * seed every genuine input local (sharing / cyclicity / the {@code __nc}
+     * acyclic context key off these indices); undercounting left a cat-2-shadowed
+     * reference parameter un-seeded. Array types {@code long[]}/{@code double[]}
+     * are references — one slot.
      *
      * <p>Convention (virtual call, Def 43): the receiver {@code this} occupies
-     * slot 0, followed by the {@code p} formal parameters.  Static methods have
-     * no receiver, so initLocals = p.
-     *
-     * <p>Constructors (name {@code <init>}) are treated as virtual.
+     * slot 0, followed by the formal parameters. Static methods have no receiver.
+     * Constructors (name {@code <init>}) are treated as virtual.
      */
     private static int computeInitLocals(Method method) {
         String sig = method.getSignature();
         if (sig == null) return 1;
 
-        // Count comma-separated params between '(' and ')'
         int open  = sig.indexOf('(');
         int close = sig.indexOf(')');
-        int paramCount = 0;
+        int paramSlots = 0;
         if (open >= 0 && close > open + 1) {
             String params = sig.substring(open + 1, close).trim();
             if (!params.isEmpty()) {
-                paramCount = 1;
-                for (char c : params.toCharArray()) if (c == ',') paramCount++;
+                for (String param : params.split(",")) {
+                    String t = param.trim();
+                    paramSlots += ("long".equals(t) || "double".equals(t)) ? 2 : 1;
+                }
             }
         }
 
-        // A static method has no receiver (initLocals = p); an instance method
-        // (incl. constructors) reserves slot 0 for `this` (initLocals = p + 1).
-        // Read from the JVM access flags (ACC_STATIC) the importer records; when
-        // flags are unavailable (Method.isStatic() is false for unset flags) we
-        // default to the virtual convention.
-        return method.isStatic() ? paramCount : paramCount + 1;
+        // A static method has no receiver (initLocals = param slots); an instance
+        // method (incl. constructors) reserves slot 0 for `this`, always one slot.
+        // ACC_STATIC comes from the JVM access flags the importer records; when
+        // unavailable (isStatic() false for unset flags) we default to virtual.
+        return method.isStatic() ? paramSlots : paramSlots + 1;
     }
 
     private static final class MethodContext {
