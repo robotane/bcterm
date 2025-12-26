@@ -167,11 +167,13 @@ public final class ClassFileImporter {
      * declaring class, so same-named methods in different classes do not collide.
      *
      * <p><b>Caveat (audit S3):</b> the declaring class is the <em>simple</em> name
-     * ({@link #simpleClassName}), so two classes with the same simple name in
-     * different packages ({@code a.Foo} and {@code b.Foo}) currently merge — CHA,
-     * resolution and {@code <clinit>} triggering would then reason on a conflated
-     * class. Harmless on the single-package examples; a real whole-program jar with
-     * cross-package name clashes needs the fully-qualified identity (a deep chantier).
+     * ({@link #simpleClassName}), so two top-level classes with the same simple name
+     * in different packages ({@code a.Foo} and {@code b.Foo}) share an identity key.
+     * Rather than let the second silently overwrite the first (which could resolve a
+     * call to the wrong body — unsound), {@link fr.univreunion.bcterm.program.Program#addMethod}
+     * detects the key clash and marks BOTH colliding methods unsupported, so the
+     * verdict degrades to UNKNOWN. Full fidelity (package through CHA / resolution /
+     * {@code <clinit>} / functor naming) is the fully-qualified-identity deep chantier.
      */
     public static Program fromJar(File jarFile) throws IOException {
         String fileName = jarFile.getName();
