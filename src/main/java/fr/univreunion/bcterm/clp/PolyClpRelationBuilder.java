@@ -1017,15 +1017,6 @@ public final class PolyClpRelationBuilder {
      * an unconstrained result — strictly weaker than CLP delegation (which calls
      * the callee's own precise predicate) — so we fall back in that case.
      */
-    private static boolean usableSummary(PLPolyhedron summary, int argc, boolean calleeNonVoid) {
-        int csc = calleeNonVoid ? 1 : 0;
-        return summary != null
-                && summary.getLi() == argc
-                && summary.getSo() == csc
-                && !summary.isTop()
-                && !summary.isBottom();
-    }
-
     // =========================================================================
     // Block inlining for tight loops
     // =========================================================================
@@ -1727,13 +1718,6 @@ public final class PolyClpRelationBuilder {
     /** Top (last) element of the analysis's value-named stack, or null if empty. */
     private static String top(List<String> stack) {
         return (stack == null || stack.isEmpty()) ? null : stack.get(stack.size() - 1);
-    }
-
-    /** Element {@code fromTop} positions below the top (0 = top), or null. */
-    private static String fromTop(List<String> stack, int fromTop) {
-        if (stack == null) return null;
-        int idx = stack.size() - 1 - fromTop;
-        return (idx >= 0 && idx < stack.size()) ? stack.get(idx) : null;
     }
 
     private static boolean[] refLocals(TypeFrame tf, int n) {
