@@ -199,13 +199,21 @@ public final class ClassFileImporter {
     }
 
     private static void addClass(Program program, ClassNode cn) {
-        String declaringClass = simpleClassName(cn.name);
+        // Fully-qualified identity (audit B.1): the raw INTERNAL name (e.g.
+        // {@code a/Foo}), not the simple name, so two classes with the same simple
+        // name in different packages stay distinct through method identity, CHA,
+        // resolution and <clinit> triggering. The internal '/' form is kept (not
+        // dotted) so it carries no '.', which CallInstruction relies on to split
+        // owner from method name. Signatures stay simple (typeToSimple) — readable
+        // and dot-free. Display simplification is a presentation concern
+        // (Program.presentationName), separate from identity.
+        String declaringClass = cn.name;
         // Record the class's direct supertypes (superclass + interfaces) so virtual
         // calls can be resolved by Class Hierarchy Analysis (Program.concreteImplementations).
         List<String> supertypes = new ArrayList<>();
-        if (cn.superName != null) supertypes.add(simpleClassName(cn.superName));
+        if (cn.superName != null) supertypes.add(cn.superName);
         if (cn.interfaces != null) {
-            for (String itf : cn.interfaces) supertypes.add(simpleClassName(itf));
+            for (String itf : cn.interfaces) supertypes.add(itf);
         }
         program.addSupertypes(declaringClass, supertypes);
         for (MethodNode mn : cn.methods) {
@@ -873,7 +881,7 @@ public final class ClassFileImporter {
             }
 
             case Opcodes.NEW:
-                return new NewInstruction(simpleClassName(((TypeInsnNode) insn).desc));
+                return new NewInstruction(((TypeInsnNode) insn).desc);   // internal name (qualified identity, B.1)
             case Opcodes.DUP:
                 return new DupInstruction();
             case Opcodes.POP:
@@ -924,10 +932,10 @@ public final class ClassFileImporter {
 
             case Opcodes.GETSTATIC: {
                 FieldInsnNode f = (FieldInsnNode) insn;
-                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)), simpleClassName(f.owner));
+                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)), f.owner);  // internal name (B.1)
             }
             case Opcodes.PUTSTATIC:
-                return new PutStaticInstruction(simpleClassName(((FieldInsnNode) insn).owner));
+                return new PutStaticInstruction(((FieldInsnNode) insn).owner);   // internal name (B.1)
 
             // Arrays — Spoto-Mesnard-Payet TOPLAS 2010, footnote 2: an array's
             // path-length is its length.
@@ -1022,7 +1030,7 @@ public final class ClassFileImporter {
             case Opcodes.INVOKEINTERFACE: {
                 MethodInsnNode m = (MethodInsnNode) insn;
                 if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
-                String callStr = simpleClassName(m.owner) + "." + m.name + buildSignature(m.desc);
+                String callStr = m.owner + "." + m.name + buildSignature(m.desc);   // internal owner (B.1)
                 boolean virtual = op == Opcodes.INVOKEVIRTUAL || op == Opcodes.INVOKEINTERFACE;
                 return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC, virtual);
             }

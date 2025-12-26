@@ -35,7 +35,12 @@ import fr.univreunion.bcterm.program.Program;
 public class VirtualDispatchTest {
 
     private static Program program;
-    private static final String SHAPE = "VirtualDiverge$Shape";
+    // Identity is the fully-qualified INTERNAL name (audit B.1): the class is read
+    // from the bytecode (cn.name), not the jar entry name, so it carries its package.
+    private static final String PKG = "fr/univreunion/bcterm/examples/";
+    private static final String SHAPE = PKG + "VirtualDiverge$Shape";
+    private static final String QUAD  = PKG + "VirtualDiverge$Quad";
+    private static final String BAD   = PKG + "VirtualDiverge$Bad";
 
     @BeforeClass
     public static void loadFixture() throws Exception {
@@ -62,10 +67,10 @@ public class VirtualDispatchTest {
     /** The loaded hierarchy is recorded: Quad/Bad are subtypes of Shape. */
     @Test
     public void hierarchyIsRecorded() {
-        assertTrue(program.isSubtype("VirtualDiverge$Quad", SHAPE));
-        assertTrue(program.isSubtype("VirtualDiverge$Bad", SHAPE));
+        assertTrue(program.isSubtype(QUAD, SHAPE));
+        assertTrue(program.isSubtype(BAD, SHAPE));
         assertTrue("a class is its own subtype", program.isSubtype(SHAPE, SHAPE));
-        assertFalse(program.isSubtype(SHAPE, "VirtualDiverge$Quad"));
+        assertFalse(program.isSubtype(SHAPE, QUAD));
     }
 
     /** CHA enumerates BOTH concrete overrides of sides(), never the abstract one. */
@@ -76,9 +81,9 @@ public class VirtualDispatchTest {
         List<String> classes = new ArrayList<>();
         for (Method m : impls) classes.add(m.getDeclaringClass());
         assertTrue("Quad.sides must be a dispatch target: " + classes,
-                classes.contains("VirtualDiverge$Quad"));
+                classes.contains(QUAD));
         assertTrue("Bad.sides must be a dispatch target: " + classes,
-                classes.contains("VirtualDiverge$Bad"));
+                classes.contains(BAD));
         assertFalse("the abstract Shape.sides has no body and is not a target",
                 classes.contains(SHAPE));
         assertEquals("exactly the two concrete overrides", 2, impls.size());
@@ -99,7 +104,7 @@ public class VirtualDispatchTest {
 
     private static String sidesSignature() {
         for (Method m : program.getMethods().values()) {
-            if (m.getName().equals("sides") && m.getDeclaringClass().equals("VirtualDiverge$Quad")) {
+            if (m.getName().equals("sides") && m.getDeclaringClass().equals(QUAD)) {
                 return m.getSignature();
             }
         }
