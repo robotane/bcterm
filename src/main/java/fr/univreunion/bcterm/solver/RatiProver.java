@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -127,6 +128,14 @@ public final class RatiProver {
             switch (p.exitValue()) {
                 case 0:  return TerminationResult.TERMINATES;
                 case 1:  return TerminationResult.UNKNOWN;
+                // 3 = NONTERMINATES of the ITS. The path-length front-end
+                // over-approximates the program, so a non-terminating ITS does NOT
+                // imply the program diverges (the divergent run may be spurious): it
+                // is not a TERMINATES, and we must not propagate non-termination —
+                // so it maps to UNKNOWN here, not a verdict. (The cross-check reads
+                // this signal separately via provesNonTermination, where ITS-level
+                // non-termination is exactly what it wants.)
+                case 3:  return TerminationResult.UNKNOWN;
                 default:
                     System.err.println("[RaTI] error (exit " + p.exitValue() + "): " + out);
                     return TerminationResult.ERROR;
@@ -134,6 +143,61 @@ public final class RatiProver {
         } catch (IOException | InterruptedException e) {
             System.err.println("[RaTI] error: " + e.getMessage());
             return TerminationResult.ERROR;
+        }
+    }
+
+    /**
+     * Cross-check probe: asks RaTI to <em>prove the ITS non-terminating</em> (its
+     * recurrent-set / Frohn-Giesl engine), rather than to rank it. This is the
+     * contradiction channel for the soundness audit ({@link fr.univreunion.bcterm.Main}
+     * {@code --cross-check}): if RaTI proves the very ITS that cTI claims TERMINATES
+     * is non-terminating, cTI is unsound on this instance (both analyse the same
+     * path-length ITS, and RaTI's NONTERMINATES is sound about it — recurrent set
+     * verified by Farkas and a concrete integer entry state re-checked by BigInteger
+     * substitution).
+     *
+     * <p>Unlike iRankFinder's {@code -nt} engines (empirically inert on these ITSs),
+     * RaTI's recurrent-set search does fire here — e.g. it disproves the divergent
+     * self-recursion {@code SlotCat2.spin}, which cTI unsoundly proves terminating.
+     * A sound over-approximation in the safe direction: a {@code true} here only
+     * declines/flags a cTI proof (cost precision), never accepts a wrong one.
+     *
+     * @return {@code true} iff RaTI emits {@code NONTERMINATES} (exit code 3);
+     *         {@code false} on TERMINATES/UNKNOWN/timeout/any failure.
+     */
+    public boolean provesNonTermination(File koatFile) {
+        File jar = jar(), lib = libDir();
+        if (!jar.isFile()) return false;
+        String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+        List<String> cmd = new ArrayList<String>();
+        cmd.add(java);
+        cmd.add("-Djava.library.path=" + lib.getAbsolutePath());
+        cmd.add("--enable-native-access=ALL-UNNAMED");
+        cmd.add("-jar");
+        cmd.add(jar.getAbsolutePath());
+        cmd.add(koatFile.getAbsolutePath());
+        cmd.add("--quiet");
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.environment().merge("LD_LIBRARY_PATH", lib.getAbsolutePath(),
+                    (old, add) -> add + File.pathSeparator + old);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            // Drain concurrently to avoid the pipe-buffer deadlock (see prove()).
+            final InputStream is = p.getInputStream();
+            Thread drainer = new Thread(() -> {
+                try { is.transferTo(OutputStream.nullOutputStream()); }
+                catch (IOException ignored) { /* closed on destroy */ }
+            }, "rati-nt-stdout");
+            drainer.setDaemon(true);
+            drainer.start();
+            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            return p.exitValue() == 3;
+        } catch (IOException | InterruptedException e) {
+            return false;
         }
     }
 }

@@ -10,12 +10,17 @@ import java.io.PrintWriter;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ItsExporter;
+import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
+import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
@@ -87,5 +92,54 @@ public class CrossCheckAuditTest {
         // ctiYes && guardFlag the audit declines cTI's proof — the safe bucket.
         assertEquals("cTI-only YES on a guard-flagged divergent loop must be DECLINED, not trusted",
                 Main.Trust.CTI_DECLINED, Main.classifyTrust(false, ctiYes, guardFlag));
+    }
+
+    /**
+     * The contradiction channel with teeth: {@code SlotCat2.spin} recurses on the
+     * <em>same</em> node (never advances {@code n = n.next}), so it diverges whenever
+     * {@code n != null} — a sound analysis must NOT prove it terminating. cTI
+     * <em>unsoundly</em> does; RaTI's recurrent-set engine proves the very same ITS
+     * non-terminating. The cross-check must therefore raise a CONTRADICTION (this is
+     * the firing signal iRF's {@code -nt} engine never delivered). Gated on RaTI being
+     * built; cTI half asserted separately so the test still witnesses RaTI-NO firing
+     * even without cTI.
+     */
+    @Test
+    public void ratiRefutesCtiOnDivergentSpin() throws Exception {
+        assumeTrue("RaTI jar required (mvn -f solvers/rati package)", RatiProver.isAvailable());
+
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/SlotCat2.class");
+        assumeTrue("SlotCat2.class must exist (run mvn compile first)", f.exists());
+        Program slot = ClassFileImporter.fromFile(f);
+        ItsExporter.Result slotIts = ItsExporter.export(slot);
+
+        String entry = slotIts.entryByMethod.get("spin");
+        assertTrue("spin must have an ITS entry", entry != null);
+        File koat = File.createTempFile("bcterm-spin-", ".koat");
+        Files.write(koat.toPath(),
+                KoatPrinter.print(slotIts.its, entry).getBytes(StandardCharsets.UTF_8));
+
+        // RaTI proves the ITS non-terminating — the contradiction witness.
+        boolean ratiNo = new RatiProver().provesNonTermination(koat);
+        koat.delete();
+        assertTrue("RaTI must refute cTI by proving spin's ITS non-terminating "
+                + "(the teeth iRF-NO never had)", ratiNo);
+
+        // If cTI is present, it unsoundly proves the same default-predicate ITS
+        // terminating, so ctiYes && ratiNo is a genuine contradiction.
+        if (BinTermProver.findCtiSrc() != null) {
+            boolean ctiYes = new BinTermProver().prove(plFileFor(slot), "m_spin")
+                    == TerminationResult.TERMINATES;
+            assertTrue("cTI is unsound on spin — it must (wrongly) prove the divergent "
+                    + "self-recursion terminating, which RaTI-NO refutes", ctiYes);
+        }
+    }
+
+    private static File plFileFor(Program p) throws Exception {
+        File pl = File.createTempFile("bcterm-xck-pl-", ".pl");
+        try (PrintWriter pw = new PrintWriter(pl)) {
+            pw.print(ClpPlExporter.export(p));
+        }
+        return pl;
     }
 }

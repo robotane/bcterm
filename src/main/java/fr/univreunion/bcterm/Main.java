@@ -382,6 +382,29 @@ public final class Main {
         }
     }
 
+    /**
+     * Writes the method's KoAT sub-system to a temp file and asks RaTI to
+     * <em>prove it non-terminating</em> (recurrent-set search). Unlike iRF's
+     * {@code -nt} engines, RaTI's does fire on these path-length ITSs — this is the
+     * contradiction channel that gives the cross-check teeth.
+     */
+    private static boolean proveRatiNonTerm(RatiProver rati,
+            ItsExporter.Result its, String method) {
+        if (its == null || !RatiProver.isAvailable()) return false;
+        String entry = its.entryByMethod.get(method);
+        if (entry == null) return false;
+        try {
+            File koat = File.createTempFile("bcterm-xck-rati-" + method + "-", ".koat");
+            Files.write(koat.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+            boolean no = rati.provesNonTermination(koat);
+            koat.delete();
+            return no;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** Where a method's TERMINATES verdict's trust rests (roadmap D.1 audit). */
     enum Trust {
         /** A sound prover (RaTI / iRF) proved it — fully trustworthy. */
@@ -418,14 +441,16 @@ public final class Main {
      * </ul>
      * The audit's product is the <b>risk surface</b>: methods whose TERMINATES rests on
      * cTI alone, unconfirmed by a sound prover and uncaught by the guard
-     * ({@link Trust#CTI_ONLY_TRUSTED}). On the present corpus this set is empty — every
-     * TERMINATES is sound-backed — so the audit doubles as a regression sentinel for that
-     * property. The {@link Trust#CTI_DECLINED} bucket shows the guard doing its job
+     * ({@link Trust#CTI_ONLY_TRUSTED}) — the audit doubles as a regression sentinel for
+     * that surface. The {@link Trust#CTI_DECLINED} bucket shows the guard doing its job
      * (e.g. the divergent CE 4.1 {@code main_div_neg_diverges}: cTI says TERMINATES,
-     * guard flags it, portfolio declines). A CONTRADICTION alarm fires if a sound prover
-     * proves the very ITS cTI calls terminating to be non-terminating — currently inert
-     * (iRF's non-termination engine does not fire on these path-length ITSs), wired for
-     * the day a firing non-termination prover is available.
+     * guard flags it, portfolio declines). A CONTRADICTION alarm fires when a sound
+     * prover proves the very ITS cTI calls terminating to be non-terminating: RaTI's
+     * recurrent-set engine gives this channel teeth (iRF's {@code -nt} engine is inert
+     * on these path-length ITSs), e.g. it refutes cTI on the divergent self-recursion
+     * {@code SlotCat2.spin}. Only cTI's UNCONDITIONAL (default-predicate) proof can be
+     * contradicted — a conditional acyclic-input proof has a different premise than a
+     * full-ITS non-termination witness, so it is excluded by construction.
      */
     private static void runCrossCheck(Program program, File plFile, ItsExporter.Result its,
             BinTermProver cti, IRankFinderProver irf, RatiProver rati,
@@ -448,8 +473,16 @@ public final class Main {
             boolean ctiYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                     its.its, its.entryByMethod.get(name));
-            // Contradiction channel: only meaningful when cTI claims TERMINATES.
-            boolean contradiction = ctiYes && proveIrfNonTerm(irf, its, name, irfAvailable);
+            // Contradiction channel: only meaningful when cTI claims TERMINATES
+            // (the default, UNCONDITIONAL predicate — a conditional/acyclic-input
+            // cTI proof is NOT contradicted by a full-ITS non-termination witness,
+            // and ctiYes here uses that default predicate, so it is excluded by
+            // construction). A sound prover proving the SAME ITS non-terminating
+            // refutes cTI. RaTI's recurrent-set engine fires on these ITSs where
+            // iRF's is inert; both are consulted (either witness suffices).
+            boolean contradiction = ctiYes
+                    && (proveRatiNonTerm(rati, its, name)
+                        || proveIrfNonTerm(irf, its, name, irfAvailable));
 
             Trust trust = classifyTrust(soundYes, ctiYes, guardFlag);
             if (trust == Trust.CTI_ONLY_TRUSTED) risk++;
