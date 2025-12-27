@@ -522,6 +522,11 @@ public final class ClassFileImporter {
                 for (AbstractInsnNode insn = tcb.start;
                         insn != null && insn != tcb.end; insn = insn.getNext()) {
                     if (!canThrow(insn)) continue;
+                    // Type-aware pruning (TOPLAS §5): skip the edge when this catch
+                    // type provably cannot catch any exception the instruction raises
+                    // (e.g. a getfield's NPE vs catch (IOException)). Sound — see
+                    // handlerCatches; open-typed instrs (invoke/athrow) keep the edge.
+                    if (!handlerCatches(insn, tcb.type)) continue;
                     Integer src = insnToRawBlock.get(insn);
                     if (src != null && src.intValue() != hIdx.intValue()) {
                         addEdge(cfgEdges, src, hIdx);
@@ -1315,6 +1320,76 @@ public final class ClassFileImporter {
      * {@code Init.n} bug). A later null-pointer analysis refines this per call site
      * (a provably-non-null receiver cannot throw NPE, so its catch edge is pruned).
      */
+    /**
+     * Whether an exception thrown by {@code insn} can be caught by a handler whose
+     * declared catch type is {@code catchType} (an internal class name, or
+     * {@code null} for a {@code finally} / catch-all). Drives the type-aware
+     * exceptional-edge pruning (TOPLAS 2010 §5 {@code top_is_instance_of}): an
+     * {@code if_icmp}-free {@code getfield} can only raise a {@code
+     * NullPointerException}, so a {@code catch (IOException)} over it is unreachable
+     * and its edge is spurious. Sound because a JVM built-in exception's ancestor
+     * chain is fixed and fully known (all in {@code java.lang}/{@code java.io}, and
+     * no user class can be inserted above it), so "this catch type catches it" is
+     * decidable exactly. Conservative: instructions with an OPEN exception set
+     * ({@code invoke*} — the callee may throw anything; {@code athrow} — the stack
+     * top is any type; monitors — fuzzy) return {@code true} (never pruned).
+     */
+    private static boolean handlerCatches(AbstractInsnNode insn, String catchType) {
+        if (catchType == null) return true;                 // finally / catch-all
+        Set<String> thrown = thrownExceptionTypes(insn);
+        if (thrown == null) return true;                    // open exception set → keep
+        return thrown.contains(catchType);                  // closed: caught iff catch type is an ancestor
+    }
+
+    /**
+     * The ancestor-closed set of JVM exception types {@code insn} can raise (each
+     * thrown type plus all its supertypes up to {@code Throwable}), or {@code null}
+     * when the set is open (the caller must then never prune). A catch type catches
+     * the instruction iff it is a member of this union of ancestor chains.
+     */
+    private static Set<String> thrownExceptionTypes(AbstractInsnNode insn) {
+        switch (insn.getOpcode()) {
+            case Opcodes.GETFIELD:
+            case Opcodes.PUTFIELD:
+            case Opcodes.ARRAYLENGTH:
+                return runtimeChain("java/lang/NullPointerException");
+            case Opcodes.IDIV: case Opcodes.LDIV:
+            case Opcodes.IREM: case Opcodes.LREM:
+                return runtimeChain("java/lang/ArithmeticException");
+            case Opcodes.CHECKCAST:
+                return runtimeChain("java/lang/ClassCastException");
+            case Opcodes.NEWARRAY: case Opcodes.ANEWARRAY: case Opcodes.MULTIANEWARRAY:
+                return runtimeChain("java/lang/NegativeArraySizeException");
+            case Opcodes.IALOAD: case Opcodes.LALOAD: case Opcodes.FALOAD:
+            case Opcodes.DALOAD: case Opcodes.AALOAD: case Opcodes.BALOAD:
+            case Opcodes.CALOAD: case Opcodes.SALOAD:
+                return runtimeChain("java/lang/NullPointerException",
+                        "java/lang/ArrayIndexOutOfBoundsException", "java/lang/IndexOutOfBoundsException");
+            case Opcodes.IASTORE: case Opcodes.LASTORE: case Opcodes.FASTORE:
+            case Opcodes.DASTORE: case Opcodes.BASTORE: case Opcodes.CASTORE: case Opcodes.SASTORE:
+                return runtimeChain("java/lang/NullPointerException",
+                        "java/lang/ArrayIndexOutOfBoundsException", "java/lang/IndexOutOfBoundsException");
+            case Opcodes.AASTORE:   // additionally ArrayStoreException
+                return runtimeChain("java/lang/NullPointerException",
+                        "java/lang/ArrayIndexOutOfBoundsException", "java/lang/IndexOutOfBoundsException",
+                        "java/lang/ArrayStoreException");
+            default:
+                // invoke* (callee throws anything), athrow (any stack-top type),
+                // monitorenter/exit (NPE + IllegalMonitorStateException, fuzzy): OPEN.
+                return null;
+        }
+    }
+
+    /** {@code specifics} plus the shared RuntimeException→Exception→Throwable tail. */
+    private static Set<String> runtimeChain(String... specifics) {
+        Set<String> s = new java.util.LinkedHashSet<String>();
+        for (String c : specifics) s.add(c);
+        s.add("java/lang/RuntimeException");
+        s.add("java/lang/Exception");
+        s.add("java/lang/Throwable");
+        return s;
+    }
+
     private static boolean canThrow(AbstractInsnNode insn) {
         switch (insn.getOpcode()) {
             case Opcodes.GETFIELD:

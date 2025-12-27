@@ -123,4 +123,30 @@ public class Exc {
             i--;
         }
     }
+
+    /**
+     * Type-aware exceptional-edge pruning (TOPLAS 2010 §5 {@code top_is_instance_of}).
+     * Byte-for-byte the loop of {@code main_exc_param} — a {@code putfield} on a
+     * <em>parameter</em> receiver (possibly null, so the null analysis does NOT prune
+     * its NPE edge) and a handler that re-enters the loop without decrementing — EXCEPT
+     * the catch type is {@code ArithmeticException}, which can never catch the
+     * {@code putfield}'s {@code NullPointerException}. The handler is therefore
+     * unreachable from this instruction: a real NPE propagates out of the method, it
+     * does not re-enter the loop. Type-pruning removes the spurious edge, leaving the
+     * plain down-counter — TERMINATES. The contrast with {@code main_exc_param}
+     * (catch {@code NullPointerException} → edge kept → UNKNOWN) is exactly the
+     * precision the typed dispatch buys, and the matched-type case is the soundness
+     * guard that it is not over-pruning.
+     */
+    public static void main_typed_catch_mismatch(Exc e, int n) {
+        int i = n;
+        while (i > 0) {
+            try {
+                e.f = 5;                // putfield on a parameter — NPE only, edge kept by null analysis
+            } catch (ArithmeticException ex) {   // cannot catch NPE → edge is spurious
+                continue;
+            }
+            i--;
+        }
+    }
 }

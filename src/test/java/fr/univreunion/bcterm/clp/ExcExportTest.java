@@ -113,4 +113,24 @@ public class ExcExportTest {
                 TerminationResult.TERMINATES,
                 new BinTermProver().prove(pl, "m_main_arith_catch"));
     }
+
+    /**
+     * Type-aware pruning (TOPLAS §5). {@code main_typed_catch_mismatch} is the loop
+     * of {@code main_exc_param} (parameter receiver → the null analysis keeps the
+     * putfield's NPE edge) but with a {@code catch (ArithmeticException)} that can
+     * NEVER catch the {@code putfield}'s {@code NullPointerException}. The spurious
+     * edge is pruned by type, the body collapses to the plain down-counter, and it
+     * TERMINATES — whereas the type-matched {@code main_exc_param} stays UNKNOWN
+     * (above). The pair is precision (this) + soundness (that): pruning fires only
+     * when the catch type provably cannot catch the thrown exception.
+     */
+    @Test(timeout = 60000)
+    public void mismatchedCatchTypeIsPrunedAndTerminates() throws Exception {
+        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        File pl = exportToPl(load());
+        assertEquals("catch(ArithmeticException) cannot catch the putfield NPE — "
+                + "spurious edge pruned, main_typed_catch_mismatch TERMINATES",
+                TerminationResult.TERMINATES,
+                new BinTermProver().prove(pl, "m_main_typed_catch_mismatch"));
+    }
 }
