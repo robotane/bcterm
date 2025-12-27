@@ -22,14 +22,21 @@ import java.util.TreeSet;
  *       e.g. {@code sh1.expand(sh2)} when the arguments are independent.</li>
  * </ul>
  *
- * <p>A pair {@code (i, j)} with {@code i < j} is encoded as {@code i*1000 + j}.
+ * <p>A pair {@code (i, j)} with {@code i &lt; j} is encoded as {@code i*PAIR_BASE + j}.
+ * {@code PAIR_BASE} is the JVM's local-variable ceiling (65536, one past the max
+ * index 65535), so the encoding is injective for every valid local pair — a
+ * smaller base (the old 1000) collided once a method had &ge; ~1500 locals
+ * (e.g. {@code (0,1500)} and {@code (1,500)} both mapped to 1500), which would
+ * silently conflate two disjointness facts. Encoding/decoding ({@link #suffix})
+ * share the base, so the rendered {@code _i_j} suffix is unchanged.
  */
 final class ClpPlContext implements Comparable<ClpPlContext> {
 
     static final ClpPlContext DEFAULT =
             new ClpPlContext(Collections.<Integer>emptySet(), Collections.<Long>emptySet());
 
-    private static final long PAIR_BASE = 1000L;
+    /** JVM max locals is 65535, so a base one past it makes {@link #pairKey} injective. */
+    private static final long PAIR_BASE = 65536L;
 
     private final Set<Integer> nonCyclicInputs;
     private final Set<Long> disjointInputs;
