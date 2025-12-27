@@ -74,6 +74,50 @@ public final class IRankFinderProver {
         }
     }
 
+    /**
+     * Cross-check probe: asks iRankFinder to <em>prove the ITS non-terminating</em>
+     * (its {@code -nt} recurrent-set / fixpoint engines, with reachability), rather
+     * than to rank it. This is the contradiction channel for the soundness audit
+     * ({@link fr.univreunion.bcterm.Main} {@code --cross-check}): if iRF proves the
+     * very ITS that cTI claims TERMINATES is non-terminating, cTI is unsound on this
+     * instance (both analyse the same path-length ITS, and iRF is sound on it).
+     *
+     * <p>Empirically this fires rarely on path-length ITSs (iRF's non-termination
+     * engine is incomplete on the multi-location, non-deterministic systems the
+     * abstraction produces — measured MAYBE even on the known-divergent CE 4.1).
+     * It is wired so the alarm lights up automatically the day a non-termination
+     * prover that <em>does</em> fire on these systems is plugged in. A sound
+     * over-approximation in the safe direction: a false {@code NO} would only
+     * decline a cТI proof (cost precision), never accept a wrong one.
+     *
+     * @return {@code true} iff iRF emits {@code NO} (ITS proven non-terminating);
+     *         {@code false} on {@code YES}/{@code MAYBE}/timeout/any failure.
+     */
+    public boolean provesNonTermination(File koatFile) {
+        String docker = findDocker();
+        File dir = koatFile.getAbsoluteFile().getParentFile();
+        String name = koatFile.getName();
+        try {
+            ProcessBuilder pb = new ProcessBuilder(docker, "run", "--rm",
+                    "-v", dir.getAbsolutePath() + ":/work",
+                    IMAGE, "-f", "/work/" + name,
+                    "-nt", "monotonicrecset", "fixpoint", "-nt-reach", "-i", "polyhedra");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            String out = new String(p.getInputStream().readAllBytes());
+            for (String line : out.split("\\R")) {
+                if ("NO".equals(line.trim())) return true;
+            }
+            return false;
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
+    }
+
     private static String findDocker() {
         for (String p : new String[]{"/usr/bin/docker", "/usr/local/bin/docker"}) {
             if (new File(p).canExecute()) return p;

@@ -60,6 +60,7 @@ public final class Main {
         Backend backend = Backend.PORTFOLIO;
         boolean dumpKoat = false;
         boolean complexity = false;
+        boolean crossCheck = false;
 
         for (String a : args) {
             if (a.equals("--cti")) backend = Backend.CTI;
@@ -68,6 +69,7 @@ public final class Main {
             else if (a.equals("--portfolio")) backend = Backend.PORTFOLIO;
             else if (a.equals("--koat")) dumpKoat = true;
             else if (a.equals("--complexity")) complexity = true;
+            else if (a.equals("--cross-check")) crossCheck = true;
             else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
             else if (classArg == null) classArg = a;
             else if (methodFilter == null) methodFilter = a;
@@ -113,7 +115,7 @@ public final class Main {
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
-        if (backend != Backend.CTI || dumpKoat || complexity) {
+        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck) {
             its = ItsExporter.export(program);
         }
         if (dumpKoat && its != null) {
@@ -142,6 +144,19 @@ public final class Main {
         if (usesRati && !RatiProver.isAvailable()) {
             System.err.println("[BCTerm] RaTI jar not found — initialise and build the submodule with:");
             System.err.println("           git submodule update --init && (cd rati && mvn -q package)");
+        }
+
+        // --- Soundness cross-check audit (--cross-check) -----------------------
+        // Systematic trust-boundary audit (roadmap D.1): for every method, compare
+        // the UNSOUND paper backend (cTI) against the SOUND backends (RaTI / iRF) and
+        // the negative-recursion guard, and classify where each TERMINATES verdict's
+        // trust actually rests. Reports the residual risk surface — TERMINATES that
+        // rests on cTI ALONE (unconfirmed by a sound prover, unflagged by the guard)
+        // — which is exactly what a CeTA certification pass (D.2) would target. A
+        // separate read-only mode; it does not change any verdict.
+        if (crossCheck) {
+            runCrossCheck(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
+            return;
         }
 
         boolean anyResult = false;
@@ -343,6 +358,121 @@ public final class Main {
             return r;
         } catch (IOException e) {
             return TerminationResult.ERROR;
+        }
+    }
+
+    /**
+     * Writes the method's KoAT sub-system to a temp file and asks iRankFinder to
+     * <em>prove it non-terminating</em> (the cross-check contradiction channel).
+     */
+    private static boolean proveIrfNonTerm(IRankFinderProver irf,
+            ItsExporter.Result its, String method, boolean available) {
+        if (!available || its == null) return false;
+        String entry = its.entryByMethod.get(method);
+        if (entry == null) return false;
+        try {
+            File koat = File.createTempFile("bcterm-xck-" + method + "-", ".koat");
+            Files.write(koat.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+            boolean no = irf.provesNonTermination(koat);
+            koat.delete();
+            return no;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Where a method's TERMINATES verdict's trust rests (roadmap D.1 audit). */
+    enum Trust {
+        /** A sound prover (RaTI / iRF) proved it — fully trustworthy. */
+        SOUND_BACKED,
+        /** Only cTI proves it AND the guard clears it — the residual risk surface. */
+        CTI_ONLY_TRUSTED,
+        /** Only cTI proves it but the guard flags it — declined by the portfolio (safe). */
+        CTI_DECLINED,
+        /** No backend proves it (honest UNKNOWN). */
+        UNKNOWN
+    }
+
+    /**
+     * Pure trust classification (roadmap D.1). A sound proof is decisive; otherwise a
+     * cTI-only proof is trusted only if the negative-recursion guard clears it, and
+     * declined (safe) if the guard flags it; nothing proving it is UNKNOWN. The
+     * {@link Trust#CTI_ONLY_TRUSTED} case is the residual risk surface.
+     */
+    static Trust classifyTrust(boolean soundYes, boolean ctiYes, boolean guardFlag) {
+        if (soundYes) return Trust.SOUND_BACKED;
+        if (ctiYes && !guardFlag) return Trust.CTI_ONLY_TRUSTED;
+        if (ctiYes) return Trust.CTI_DECLINED;
+        return Trust.UNKNOWN;
+    }
+
+    /**
+     * Systematic soundness cross-check (roadmap D.1). For each method it confronts the
+     * three sources of a TERMINATES verdict and classifies where trust rests:
+     * <ul>
+     *   <li>a SOUND prover (RaTI, then iRF) — a real ranking certificate;</li>
+     *   <li>the UNSOUND paper backend cTI on the same default-context predicate;</li>
+     *   <li>{@link NegativeRecursionGuard} — the heuristic gate the portfolio uses to
+     *       decline a cTI-only proof whose recursion can be negative (cTI's blind spot).</li>
+     * </ul>
+     * The audit's product is the <b>risk surface</b>: methods whose TERMINATES rests on
+     * cTI alone, unconfirmed by a sound prover and uncaught by the guard
+     * ({@link Trust#CTI_ONLY_TRUSTED}). On the present corpus this set is empty — every
+     * TERMINATES is sound-backed — so the audit doubles as a regression sentinel for that
+     * property. The {@link Trust#CTI_DECLINED} bucket shows the guard doing its job
+     * (e.g. the divergent CE 4.1 {@code main_div_neg_diverges}: cTI says TERMINATES,
+     * guard flags it, portfolio declines). A CONTRADICTION alarm fires if a sound prover
+     * proves the very ITS cTI calls terminating to be non-terminating — currently inert
+     * (iRF's non-termination engine does not fire on these path-length ITSs), wired for
+     * the day a firing non-termination prover is available.
+     */
+    private static void runCrossCheck(Program program, File plFile, ItsExporter.Result its,
+            BinTermProver cti, IRankFinderProver irf, RatiProver rati,
+            boolean irfAvailable, String methodFilter) {
+        boolean ctiAvailable = BinTermProver.findCtiSrc() != null;
+        System.out.println("=== Soundness cross-check (cTI vs sound backends + neg-recursion guard) ===");
+        if (!ctiAvailable) {
+            System.out.println("[cross-check] cTI unavailable — cannot audit the unsound backend; aborting.");
+            return;
+        }
+        int risk = 0, contradictions = 0, audited = 0;
+        for (Method m : program.getMethods().values()) {
+            if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
+            if (m.isUnsupported()) continue;
+            audited++;
+            String name = m.presentationName();
+
+            boolean soundYes = proveRanking(rati, its, name) == TerminationResult.TERMINATES
+                    || (irfAvailable && proveIrf(irf, its, name, true) == TerminationResult.TERMINATES);
+            boolean ctiYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
+            boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
+                    its.its, its.entryByMethod.get(name));
+            // Contradiction channel: only meaningful when cTI claims TERMINATES.
+            boolean contradiction = ctiYes && proveIrfNonTerm(irf, its, name, irfAvailable);
+
+            Trust trust = classifyTrust(soundYes, ctiYes, guardFlag);
+            if (trust == Trust.CTI_ONLY_TRUSTED) risk++;
+            if (contradiction) contradictions++;
+
+            String tag = contradiction ? "  !!! CONTRADICTION (sound prover refutes cTI's ITS)" : "";
+            System.out.printf("[cross-check] %-40s sound=%-3s cti=%-3s guard=%-9s -> %s%s%n",
+                    m.getName() + m.getSignature(),
+                    soundYes ? "YES" : "-", ctiYes ? "YES" : "-",
+                    guardFlag ? "neg-risk" : "clear", trust, tag);
+        }
+        System.out.println("-------------------------------------------------------------------------");
+        System.out.printf("[cross-check] audited %d method(s): risk surface (cTI-only trusted) = %d, "
+                + "contradictions = %d%n", audited, risk, contradictions);
+        if (contradictions > 0) {
+            System.out.println("[cross-check] UNSOUNDNESS ALARM: a sound prover refuted cTI on the shared "
+                    + "ITS — the verdict path trusts cTI there only if the guard misses it. Investigate.");
+        } else if (risk == 0) {
+            System.out.println("[cross-check] OK: no TERMINATES rests on cTI alone — every proof is "
+                    + "sound-backed or guard-declined.");
+        } else {
+            System.out.println("[cross-check] NOTE: " + risk + " TERMINATES rest on cTI alone (guard-cleared, "
+                    + "sound-unconfirmed) — the surface a CeTA pass (D.2) should certify.");
         }
     }
 
