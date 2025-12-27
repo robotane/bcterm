@@ -1,6 +1,8 @@
 package fr.univreunion.bcterm.program;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -12,13 +14,16 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.IncInstruction;
 
 /**
- * Audit S3 — package-collision fail-safe. The importer identifies a method by its
- * SIMPLE declaring class name + name + signature, so two top-level classes with
- * the same simple name in different packages ({@code a/Foo}, {@code b/Foo})
- * collapse to one key. Without a guard the second {@code addMethod} silently
- * overwrites the first, so a call to {@code Foo.m} could resolve to the wrong body
- * (unsound: a false YES if the evicted body diverges). {@link Program#addMethod}
- * now degrades safely by marking BOTH colliding methods unsupported (→ UNKNOWN).
+ * Audit S3 / B.1 — package-collision soundness. After B.1 the importer keys method
+ * identity on the fully-qualified INTERNAL class name, so two top-level classes
+ * with the same simple name in different packages ({@code a/Foo}, {@code b/Foo})
+ * are distinct and COEXIST ({@link #crossPackageSameSimpleNameClassesCoexist}).
+ * The earlier fail-safe in {@link Program#addMethod} remains as a tight defensive
+ * net for the one residual: two methods that still produce the SAME identity key
+ * (e.g. two overloads of one class differing only by a same-simple-name parameter
+ * from different packages, which the simple signature collapses) are both marked
+ * unsupported → UNKNOWN rather than silently overwriting
+ * ({@link #collidingKeysAreBothMarkedUnsupported}).
  */
 public class PackageCollisionTest {
 
@@ -30,17 +35,38 @@ public class PackageCollisionTest {
         return m;
     }
 
+    /** Two methods that produce the SAME identity key (here both declared in "Foo")
+     *  must both degrade to unsupported rather than one silently overwriting. */
     @Test
-    public void collidingSimpleClassNamesAreBothMarkedUnsupported() {
+    public void collidingKeysAreBothMarkedUnsupported() {
         Program p = new Program("P");
-        Method fromPkgA = fooMethod();                       // would-be a/Foo.m
-        Method fromPkgB = fooMethod(new IncInstruction(0, 1)); // would-be b/Foo.m (different body)
-        p.addMethod(fromPkgA);
-        assertFalse("first add: no collision yet", fromPkgA.isUnsupported());
+        Method first  = fooMethod();
+        Method second = fooMethod(new IncInstruction(0, 1));   // same key, different body
+        p.addMethod(first);
+        assertFalse("first add: no collision yet", first.isUnsupported());
 
-        p.addMethod(fromPkgB);
-        assertTrue("incumbent must be degraded on collision", fromPkgA.isUnsupported());
-        assertTrue("newcomer must be degraded on collision", fromPkgB.isUnsupported());
+        p.addMethod(second);
+        assertTrue("incumbent must be degraded on collision", first.isUnsupported());
+        assertTrue("newcomer must be degraded on collision", second.isUnsupported());
+    }
+
+    /** B.1: a/Foo.m and b/Foo.m have DISTINCT qualified identities, so they coexist
+     *  and each resolves to its own body — no overwrite, no fail-safe degradation. */
+    @Test
+    public void crossPackageSameSimpleNameClassesCoexist() {
+        Program p = new Program("P");
+        Method a = fooMethod();                       a.setDeclaringClass("a/Foo");
+        Method b = fooMethod(new IncInstruction(0, 1)); b.setDeclaringClass("b/Foo");
+        p.addMethod(a);
+        p.addMethod(b);
+
+        assertFalse("a/Foo.m stays analysable", a.isUnsupported());
+        assertFalse("b/Foo.m stays analysable", b.isUnsupported());
+        assertEquals("both coexist in the program", 2, p.getMethods().size());
+        assertSame("a/Foo resolves to its own body", a,
+                p.resolve(Arrays.asList("a/Foo"), "m", "():void"));
+        assertSame("b/Foo resolves to its own body", b,
+                p.resolve(Arrays.asList("b/Foo"), "m", "():void"));
     }
 
     @Test
