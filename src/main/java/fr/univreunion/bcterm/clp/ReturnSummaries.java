@@ -280,6 +280,10 @@ public final class ReturnSummaries {
                 CallTarget target = resolver.resolve(u.method, call, resolverArgs,
                         u.cyclicity.before(b, i), u.sharing.before(b, i));
                 PLPolyhedron calleeSum = table.get(target.methodFunctor);
+                // External JDK callee with no loaded body: use a hand-authored
+                // library summary if recognised (keeps this fixpoint and the live
+                // ITS path in agreement).
+                if (calleeSum == null) calleeSum = JdkSummaries.summaryFor(call);
 
                 // The precise extend^PL path (ExtendPL.of) is built around the
                 // p+1 receiver+params shape (Def 44); for a static call (no receiver)

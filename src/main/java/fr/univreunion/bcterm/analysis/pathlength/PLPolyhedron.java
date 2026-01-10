@@ -7,7 +7,10 @@ import apron.Abstract1;
 import apron.ApronException;
 import apron.Environment;
 import apron.Lincons1;
+import apron.Linexpr1;
+import apron.Linterm1;
 import apron.Manager;
+import apron.MpqScalar;
 import apron.Polka;
 
 /**
@@ -78,6 +81,47 @@ public final class PLPolyhedron {
             abs = abs.meetCopy(MGR, cs);
             return new PLPolyhedron(li, si, lo, so, abs);
         } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Synthetic summary for a one-argument (receiver-only), value-returning
+     * library method modelled as a <em>destructive read</em> that strictly
+     * decreases the receiver's path-length measure: {@code PL_{1,0 → 1,1}} with
+     * {@code lo0 ≤ li0 − 1}. The returned value's length ({@code so0}) is left
+     * unconstrained (sound over-approximation).
+     *
+     * <p>This is the standard well-founded model of {@code java.util.Iterator.next()}
+     * (and {@code ListIterator.next()}): each call consumes one element, so on a
+     * finite collection's iterator {@code next()} can be invoked at most
+     * {@code (remaining)} times. We map that "remaining" quantity onto the
+     * iterator receiver's otherwise-opaque path-length slot. Since path lengths
+     * are non-negative integers and this summary makes the slot strictly
+     * decrease, an iterator local threaded through a loop becomes a ranking
+     * function on its own — independent of how the {@code hasNext()} guard is
+     * encoded. The {@code extend^PL} MSA-out group then carries the decrease onto
+     * the caller variable that aliases the iterator (Def 44).
+     *
+     * <p><b>Soundness assumption (explicit, standard).</b> This is sound exactly
+     * when the receiver's iterator is finite — true for every {@code java.util}
+     * collection iterator, which is the contract callers rely on. It is the same
+     * documented assumption COSTA/AProVE make for library iterators; an
+     * adversarial infinite {@code Iterator} (e.g. {@code Stream.iterate(…)
+     * .iterator()}) would violate it, so the recogniser ({@code JdkSummaries})
+     * confines this summary to the {@code java.util.Iterator}/{@code ListIterator}
+     * {@code next()} entry points.
+     */
+    public static PLPolyhedron strictlyDecreasingReceiver() {
+        try {
+            Environment env = buildEnv(1, 0, 1, 1);          // li0 ; lo0 ; so0
+            // li0 − lo0 − 1 ≥ 0   ⇔   lo0 ≤ li0 − 1
+            Linexpr1 e = new Linexpr1(env, new Linterm1[]{
+                    new Linterm1(li(0), new MpqScalar(1)),
+                    new Linterm1(lo(0), new MpqScalar(-1))},
+                    new MpqScalar(-1));
+            Abstract1 abs = new Abstract1(MGR, env)
+                    .meetCopy(MGR, new Lincons1[]{ new Lincons1(Lincons1.SUPEQ, e) });
+            return new PLPolyhedron(1, 0, 1, 1, abs);
+        } catch (ApronException ex) { throw new RuntimeException(ex); }
     }
 
     // =========================================================================

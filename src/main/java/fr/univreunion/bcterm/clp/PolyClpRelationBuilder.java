@@ -735,6 +735,9 @@ public final class PolyClpRelationBuilder {
                 cyclicity.before(block, callIdx), sharing.before(block, callIdx));
         PLPolyhedron summary = returnSummaries == null ? null
                 : returnSummaries.get(target.methodFunctor);
+        // No loaded body (external JDK callee): fall back to a hand-authored
+        // library summary when one is recognised, before the conservative ⊤.
+        if (summary == null) summary = JdkSummaries.summaryFor(call);
 
         // Heap-mutation set of the callee. The cyclicity summary is keyed by bare
         // method name and merges same-named loaded methods (a sound union for a
@@ -744,9 +747,17 @@ public final class PolyClpRelationBuilder {
         // would keep caller survivors (US/UL) the real callee may have grown (audit
         // S2). So an unresolved callee gets the conservative "every actual may be
         // mutated".
-        Set<Integer> modParams = lookup(program, call) != null
-                ? ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1)
-                : allBelow(argc);
+        Set<Integer> modParams;
+        if (lookup(program, call) != null) {
+            modParams = ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1);
+        } else {
+            // External callee: a recognised JDK observer mutates nothing (so caller
+            // locals survive the call — preserving a loop's iterator/counter), and
+            // Iterator.next() mutates only its receiver; an unrecognised external
+            // callee stays at the conservative "every actual may be mutated".
+            Set<Integer> jdk = JdkSummaries.modifiedParams(call);
+            modParams = jdk != null ? jdk : allBelow(argc);
+        }
         ReturnSummaries.Vn vnAtCall = callSiteVn(entryVn, n, block, callIdx, mIn);
         int xStack = mPre - argc;
         Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
