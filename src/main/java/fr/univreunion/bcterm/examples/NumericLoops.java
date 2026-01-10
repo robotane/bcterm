@@ -1,13 +1,13 @@
 package fr.univreunion.bcterm.examples;
 
 /**
- * Numeric (integer) termination patterns that exercise the ranking power
- * <em>beyond</em> cTI's single affine level mapping — nested loops
+ * Numeric (integer) termination patterns that exercise ranking power
+ * <em>beyond</em> a single affine level mapping — nested loops
  * (lexicographic), phase-change loops (multiphase), and constant-bounded
  * increasing counters. These are the everyday shapes of real imperative code,
- * under-represented in the heap-centric paper corpus, and are where iRankFinder's
- * lexicographic / multiphase ranking is expected to prove termination that the
- * cTI backend reports UNKNOWN.
+ * under-represented in the heap-centric paper corpus, and are where the
+ * lexicographic / multiphase ranking engines (RaTI, iRankFinder) prove
+ * termination that a single affine level mapping leaves open.
  *
  * <p>All loops here genuinely terminate; the diverging guard lives in
  * {@link IntLoop#main_count_sub_neg}.
@@ -17,8 +17,9 @@ public class NumericLoops {
     /**
      * Doubly-nested counted loop {@code for i<n { for j<m {} }}. The inner counter
      * resets every outer iteration, so no single affine function decreases on every
-     * step — a <em>lexicographic</em> ranking {@code (n-i, m-j)} is needed. cTI's
-     * single level mapping cannot express it; iRankFinder synthesises the pair.
+     * step — a <em>lexicographic</em> ranking {@code (n-i, m-j)} is needed. A single
+     * affine level mapping cannot express it; the ranking engines (RaTI / iRankFinder)
+     * synthesise the pair.
      */
     public static void nested(int n, int m) {
         for (int i = 0; i < n; i++) {
@@ -46,9 +47,9 @@ public class NumericLoops {
 
     /**
      * Constant-bounded <em>increasing</em> counter with a non-unit step
-     * ({@code i += 3; i < 100}). The same shape as {@code Exc.main}: cTI cannot rank
-     * an increasing counter against a literal bound, iRankFinder synthesises the
-     * rank {@code (100 - i)}.
+     * ({@code i += 3; i < 100}). The same shape as {@code Exc.main}: an increasing
+     * counter against a literal bound, ranked by the ranking engines (RaTI /
+     * iRankFinder) with the rank {@code (100 - i)}.
      */
     public static void boundedUp(String[] args) {
         for (int i = 0; i < 100; i += 3) {

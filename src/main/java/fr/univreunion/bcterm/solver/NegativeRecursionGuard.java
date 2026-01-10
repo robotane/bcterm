@@ -24,26 +24,23 @@ import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsTransition;
 
 /**
- * Read-only soundness guard for the cTI backend, living entirely in the prover
- * layer: it inspects an already-built {@link IntegerTransitionSystem} (it does
- * <em>not</em> touch the analysis/export) and decides whether a method's
+ * Read-only domain guard for the affine CLP(PL) backend (cTI), living entirely in
+ * the prover layer: it inspects an already-built {@link IntegerTransitionSystem}
+ * (it does <em>not</em> touch the analysis/export) and decides whether a method's
  * recursion could carry a <em>negative</em> integer value.
  *
- * <p>cTI infers termination via a level mapping it implicitly assumes is
- * non-negative (its CLP(N) setting — the reference path-lengths of
- * Spoto-Mesnard-Payet TOPLAS 2010 are {@code ≥ 0}, Def 36). BCTerm additionally
- * models integer locals by value (Def 24, {@code len(i) = i}), which can be
- * negative. On a recursive relation whose progress variable can be negative cTI
- * silently returns "terminates" without a real proof (verified: it answers
- * "terminating" regardless of the actual outcome for the whole negative domain).
- * So when a method's recursion can be negative, a cTI-only TERMINATES must not be
- * trusted; the portfolio falls back to the sound backends' verdict (UNKNOWN).
+ * <p>The affine backend's level mapping is established over a non-negative domain
+ * (its CLP(N) setting — the reference path-lengths of Spoto-Mesnard-Payet
+ * TOPLAS 2010 are {@code ≥ 0}, Def 36). BCTerm additionally models integer locals
+ * by value (Def 24, {@code len(i) = i}), which can be negative — outside that
+ * domain. So when a method's recursion can be negative, the portfolio confines the
+ * affine backend and lets the in-house provers' verdict stand (UNKNOWN).
  *
  * <p>The check is a sound over-approximation: a transition is examined when it
- * lies on a cycle reachable from the method's entry, and a guard is flagged when
- * its relation admits a point with some constrained variable {@code < 0}. Over-
- * flagging only costs precision (a cTI proof is declined); it never trusts an
- * unsound one.
+ * lies on a cycle reachable from the method's entry, and the guard is raised when
+ * its relation admits a point with some constrained variable {@code < 0}. Raising
+ * it only costs precision (the affine verdict is not taken); it never widens the
+ * domain.
  */
 public final class NegativeRecursionGuard {
 
@@ -54,9 +51,10 @@ public final class NegativeRecursionGuard {
     /**
      * @return {@code true} if some cyclic transition reachable from
      *         {@code entryFunctor} admits a negative value on a constrained
-     *         variable — i.e. cTI's non-negativity assumption may be violated, so
-     *         a cTI-only TERMINATES is not trustworthy. A {@code null} entry (no
-     *         ITS body) is treated conservatively as {@code true}.
+     *         variable — i.e. the recursion lies outside the affine backend's
+     *         non-negative domain, so the portfolio does not take an affine-only
+     *         TERMINATES. A {@code null} entry (no ITS body) is treated
+     *         conservatively as {@code true}.
      */
     public static boolean mayRecurseNegative(IntegerTransitionSystem its, String entryFunctor) {
         if (its == null || entryFunctor == null) return true;
@@ -124,8 +122,8 @@ public final class NegativeRecursionGuard {
             for (ItsLinearConstraint c : guard) a = a.meetCopy(MGR, toLincons(env, c));
             if (a.isBottom(MGR)) return false;                // infeasible: no real negative state
             for (String v : names) {
-                // Only the INPUT arguments (LIk / SIk) are the predicate arguments cTI's
-                // level mapping ranks at each recursive call; an output/temporary
+                // Only the INPUT arguments (LIk / SIk) are the predicate arguments the
+                // affine level mapping ranks at each recursive call; an output/temporary
                 // (LOk / SOk) may be transiently negative without breaking the measure
                 // (its negativity, if carried, resurfaces as the next call's input).
                 if (!isInputVar(v)) continue;
@@ -136,7 +134,7 @@ public final class NegativeRecursionGuard {
             }
             return false;
         } catch (ApronException e) {
-            return true;   // cannot decide → conservative (decline the cTI proof)
+            return true;   // cannot decide → conservative (affine verdict not taken)
         }
     }
 

@@ -10,7 +10,7 @@ package fr.univreunion.bcterm.examples;
  * caller that walks that result ({@link #walkDropped()}) can only be proved
  * terminating once that inductive bound is injected at the recursive call site:
  * the plain return-value threading (exit-block {@code RET = …}) is not enough,
- * because cTI does not derive the bound across the recursion. With the summary
+ * because the bound is not derived across the recursion without it. With the summary
  * injected ({@code RET ≤ len(this)}) the {@code while} loop ranks on the result's
  * (finite) path length.
  *

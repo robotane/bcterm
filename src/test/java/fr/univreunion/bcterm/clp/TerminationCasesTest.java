@@ -127,7 +127,7 @@ public class TerminationCasesTest {
     // (extend^PL) into the SINGLE recursive loop-body clause — no _ft split — and
     // that clause must keep a context-sensitive cursor decrease (non-strict cyclic,
     // strict acyclic) and NOT carry a free-value growth bound (a free input-stack
-    // SI there derails cTI's ranking; see PolyClpRelationBuilder).
+    // SI there would admit a spurious affine ranking; see PolyClpRelationBuilder).
     // -----------------------------------------------------------------------
 
     /**

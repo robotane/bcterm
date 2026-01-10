@@ -55,8 +55,9 @@ public class StaticTraversalTest {
         BinTermProver prover = new BinTermProver();
         // walk(n) = `while (n != null) n = n.next` terminates only for an ACYCLIC n.
         // Analysed standalone, n is an unconstrained parameter that may be cyclic, so
-        // cTI's term-condition for m_walk/1 is 0 ("cannot prove") and the honest
-        // verdict is UNKNOWN. (The verdict must match the source predicate's exact
+        // cTI's term-condition for m_walk/1 is 0 (a possibly-cyclic walk is not
+        // proved terminating) and the honest verdict is UNKNOWN. (The verdict must
+        // match the source predicate's exact
         // arity: cTI also emits an internal binary-unfolding m_walk/2 whose Cond is
         // non-zero — matching it would wrongly report TERMINATES here.)
         assertNotEquals("walk standalone (possibly-cyclic input) must not be proved terminating",

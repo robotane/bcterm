@@ -35,7 +35,7 @@ import fr.univreunion.bcterm.program.Program;
  *   <li><b>terminate</b> — every reachable call to it provably terminates;</li>
  *   <li><b>introduces</b> non-termination — it might diverge because of a loop
  *       inside its <em>own</em> code (one of its block predicates lies on a
- *       cycle of the CLP call graph and cTI cannot prove it terminating);</li>
+ *       cycle of the CLP call graph not proved terminating);</li>
  *   <li><b>inherits</b> non-termination — it might diverge only because it calls
  *       (transitively) a method that introduces non-termination.</li>
  * </ul>

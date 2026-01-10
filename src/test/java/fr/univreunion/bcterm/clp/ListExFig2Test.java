@@ -30,8 +30,8 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  * dead value's sharing pruned), {@code l1} stays acyclic, the acyclic-receiver
  * contexts are generated, and the methods are proved.
  *
- * <p>{@code reverse} stays UNKNOWN — a documented cTI limitation (the paper uses
- * BinTerm, which is unavailable); see the article-comparison notes.
+ * <p>{@code reverse} stays UNKNOWN with the available backends (the paper uses
+ * BinTerm, which is unavailable here); see the article-comparison notes.
  */
 public class ListExFig2Test {
 

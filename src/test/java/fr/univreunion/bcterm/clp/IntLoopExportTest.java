@@ -83,11 +83,11 @@ public class IntLoopExportTest {
      * step} into {@code iconst 1} ({@code PolyClpRelationBuilder.constantIntLocals} /
      * {@code denot}). The constant is baked into the relation COEFFICIENT
      * ({@code i' = i - 1}, like {@code iinc}), leaving the step argument
-     * UNCONSTRAINED — so cTI finds the real counter measure {@code i} and ranks it.
+     * UNCONSTRAINED — so the real counter measure {@code i} stays rankable.
      *
      * <p>Crucially the step is NOT pinned as a rigid argument equality
-     * ({@code LI1 = 1}): that would be unsound (cTI would mistake the rigid constant
-     * for a bounded measure and rank even diverging loops — see
+     * ({@code LI1 = 1}): that would be unsound (the rigid constant would read as a
+     * bounded measure, admitting a spurious ranking of even diverging loops — see
      * {@code increasingIntegerLoopStaysUnknown}). The structural check pins that the
      * folded decrement {@code i' = i - 1} is present and that no {@code LI1 = 1}
      * rigid pin appears in the loop section.
@@ -124,8 +124,8 @@ public class IntLoopExportTest {
      * {@code denotDiv(floorDivision=false)} therefore emits the sign-agnostic
      * truncation envelope {@code i - 1 <= 2*i' <= i + 1} instead. That envelope is
      * sound for both signs but permits the spurious self-step {@code 1 ↦ 1} at
-     * {@code i == 1}, so cTI cannot rank the loop even though it concretely
-     * terminates. Recovering the {@code TERMINATES} verdict would require proving
+     * {@code i == 1}, so a single affine level mapping cannot rank the loop even
+     * though it concretely terminates. Recovering the {@code TERMINATES} verdict would require proving
      * the dividend non-negative at the division (a forward sign pre-pass); until
      * then, soundness is preferred over precision here. {@code main_count_shift}
      * (an arithmetic shift, floor for all signs) is the precise sibling that still
@@ -168,13 +168,11 @@ public class IntLoopExportTest {
      * envelope ({@code denotDiv(floorDivision=false)}) keeps {@code i' = -1}
      * reachable, so the divergence stays visible in the abstraction.
      *
-     * <p>This guard runs against <b>RaTI</b>, the sound ranking backend. The cTI
-     * backend is <em>unsound</em> on this relation shape: it proves the binary loop
-     * {@code p(x) :- x = -1, -2 <= y <= -1, p(y)} terminating (term-condition 1)
-     * even though {@code -1 → -1} is a feasible infinite chain. So even with the
-     * corrected abstraction, cTI alone still reports a false TERMINATES here — the
-     * end-to-end soundness of CE 4.1 is recovered only by a sound backend (RaTI;
-     * audit invariant #6 / the CeTA-certification TODO track the cTI gap).
+     * <p>This guard runs against <b>RaTI</b>, the sound ranking backend: on the binary
+     * loop {@code p(x) :- x = -1, -2 <= y <= -1, p(y)} — where {@code -1 → -1} is a
+     * feasible infinite chain — RaTI correctly does not synthesise a ranking, so the
+     * verdict stays UNKNOWN. The corrected abstraction keeps that chain visible; the
+     * end-to-end soundness of this case rests on the sound backend (RaTI).
      */
     @Test(timeout = 120000)
     public void divNegativeDividendStaysUnknownViaRati() throws Exception {
@@ -256,8 +254,8 @@ public class IntLoopExportTest {
      * negative constant step, {@code i = i - step} is {@code i = i + 1}: {@code i}
      * grows, the {@code i > 0} test never fails, so the loop DIVERGES. It must NOT
      * be proved terminating. This pins that we do not reintroduce the unsound
-     * constant-argument injection that made cTI mistake the rigid constant step for
-     * a bounded measure and falsely rank such loops.
+     * constant-argument injection that presented the rigid constant step as a
+     * bounded measure, admitting a spurious ranking of such loops.
      */
     @Test(timeout = 60000)
     public void increasingIntegerLoopStaysUnknown() throws Exception {

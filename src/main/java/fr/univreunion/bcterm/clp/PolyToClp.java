@@ -62,8 +62,8 @@ public final class PolyToClp {
      * input variable or a constant are eliminated (the equality is dropped and
      * the output is represented by that input/constant), exactly as a
      * value-threaded encoding would.  This keeps the emitted constraint set small
-     * — important because cTI's boolean term-condition computation blows up on
-     * verbose programs full of {@code LOk = LIk} identities.
+     * — important because the affine backend's boolean term-condition computation
+     * is costly on verbose programs full of {@code LOk = LIk} identities.
      */
     public static final class Emitted {
         /** Compacted linear constraints. */

@@ -49,8 +49,8 @@ public class IntLoop {
      * constant step, {@code i = i - step} is {@code i = i + 1}: {@code i} grows, the
      * {@code i > 0} test never fails, so the loop <strong>diverges</strong> and must
      * stay UNKNOWN. It pins that we never reintroduce the unsound constant-argument
-     * injection: pinning the rigid step with an in-loop equality made cTI mistake
-     * the constant for a bounded measure and falsely prove such loops terminating.
+     * injection: pinning the rigid step with an in-loop equality presented the
+     * constant as a bounded measure, admitting a spurious ranking of such (diverging) loops.
      */
     public static void main_count_sub_neg(String[] args) {
         int step = -1;

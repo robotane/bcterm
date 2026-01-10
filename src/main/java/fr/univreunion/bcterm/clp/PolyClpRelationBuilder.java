@@ -503,12 +503,12 @@ public final class PolyClpRelationBuilder {
      * per-SCC ranking — NOT a change of encoding (clauses (5) and (6) are always the
      * faithful Def 53 ones), only the omission of a logically-redundant clause (6)
      * for a callee that can never diverge. It recovers the paper's reported RESULTS
-     * (e.g. FactSumList.factSum terminates) that strict cTI cannot, because cTI
-     * rejects the free-variable callee atom clause (6) puts on a caller's loop.
+     * (e.g. FactSumList.factSum terminates): the free-variable callee atom that
+     * clause (6) puts on a caller's loop otherwise blocks the affine level mapping.
      *
      * <p>On by default. Disable with {@code -Dbcterm.divergentDrop=false} for the
      * strict, drop-free Def 53 encoding — then a loop-with-call traversal stays
-     * UNKNOWN under cTI, a documented prover limitation. Driving the drop is
+     * UNKNOWN under a single affine level mapping. Driving the drop is
      * {@link fr.univreunion.bcterm.Main}'s two-pass (a first cTI pass over the full
      * sound CLP certifies the universal callees), which it now passes per-export via
      * {@link ExportOptions} — the {@code droppableCallees} input and the
@@ -680,7 +680,7 @@ public final class PolyClpRelationBuilder {
         // at each invoke (commit 6202c6a "Split CFG blocks at method calls"), so the
         // isOnlyCall() gate above is always true and the Def 53 composition is the
         // SOLE call encoding. The former clause-(5) m_callee delegation + `_ft`
-        // fallthrough predicate (a non-paper artifact cTI ranked poorly) has been
+        // fallthrough predicate (a non-paper artifact) has been
         // removed. Reaching here means a multi-call block slipped through — a
         // CFG-construction invariant violation. Fail loudly: the exporters' fail-safe
         // turns this into a sound UNKNOWN for the method, rather than emitting a block
@@ -803,7 +803,7 @@ public final class PolyClpRelationBuilder {
         // loss in this pipeline: it emits an l_j^i = l_k^i / s_j^i = s_k^i equality
         // for every definite alias — including the many transient `dup` stack aliases
         // — which bloats the CLP that PolyToClp's compaction works to keep small and
-        // makes cTI time out (e.g. ListEx.main 120s), with no verdict gain on the
+        // makes the affine backend time out (e.g. ListEx.main 120s), with no verdict gain on the
         // corpus. Left off pending a selective injection (loop-carried locals only).
         AliasingState al = null;
         PLPolyhedron c = identity(n, mIn, tf, al);
@@ -874,7 +874,7 @@ public final class PolyClpRelationBuilder {
      * static one — no receiver). Generalises {@link #composeCall} so the static
      * loop-with-call traversals (FactSumList.factSum → fact, LinkedList.size →
      * access$000) compose into a single self-recursive predicate instead of the
-     * {@code _ft} split cTI cannot rank.
+     * {@code _ft} split that the affine level mapping cannot rank.
      *
      * <p>The callee's {@code argc} inputs map to {@code li0..li_{argc-1}}; param
      * indices in {@code modified}/{@code *Aliases} are in this 0-based actual order
@@ -1024,9 +1024,9 @@ public final class PolyClpRelationBuilder {
     // A loop-test block branches to a guard-led loop-body block which loops back.
     // Emitted as separate predicates, the comparison guard (in the body, on its
     // entry-stack operands) and the counter update (also in the body) end up split
-    // from the test across a 2-predicate cycle, and cTI cannot synthesise a
-    // two-variable ranking function (n − i) across that split — only single-variable
-    // ones (a down-counter's i). Inlining a guard-led, single-predecessor, call-free
+    // from the test across a 2-predicate cycle, and a single affine level mapping
+    // cannot synthesise a two-variable ranking function (n − i) across that split —
+    // only single-variable ones (a down-counter's i). Inlining a guard-led, single-predecessor, call-free
     // successor into its predecessor's edge (compose the whole body relation, the
     // guard included, via seqCompose — which projects the operands onto the locals
     // the loads produced) collapses the loop into ONE self-recursive predicate, the
@@ -1112,8 +1112,8 @@ public final class PolyClpRelationBuilder {
      * relation coefficient (e.g. {@code lo3 = li3 - 1}, like {@code iinc}'s
      * {@code -1}) WITHOUT leaving a rigid constant <em>argument</em>. The latter is
      * essential for soundness: pinning the constant as a head-argument equality
-     * makes cTI mistake the rigid argument for a trivially-bounded measure and
-     * wrongly rank even diverging integer loops (see {@code main_count_sub_neg}).
+     * would present the rigid argument as a trivially-bounded measure, admitting a
+     * spurious ranking of even diverging integer loops (see {@code main_count_sub_neg}).
      * Folding leaves the step argument unconstrained, so cTI finds the real counter
      * measure when the loop decreases and nothing when it diverges.
      *
@@ -1296,11 +1296,11 @@ public final class PolyClpRelationBuilder {
      * we modelled by CLP delegation, not by a Def 51 callee summary). Its path
      * length is therefore <em>unknown</em> here, so the Def 37 growth bound
      * {@code li_i + si_value ≥ lo_i} references a free variable. In straight-line
-     * code cTI handles that fine (the caller pins {@code si_value} to a constant
-     * and the bound stays useful), but when the call block lies on a CFG cycle
-     * the {@code _ft} predicate is recursive and the free {@code si_value}
-     * derails cTI's level-mapping into a spurious ranking (the unbounded
-     * term-condition is read as "terminates"). We therefore pass
+     * code that is fine (the caller pins {@code si_value} to a constant and the
+     * bound stays useful), but when the call block lies on a CFG cycle the
+     * {@code _ft} predicate is recursive and the free {@code si_value} would let
+     * the affine level mapping read the unbounded term-condition as "terminates".
+     * We therefore pass
      * {@code valueKnown = !blockInLoop}: only inside a loop is the growth bound
      * dropped. Dropping an upper bound only <em>enlarges</em> the polyhedron, so
      * this is a sound over-approximation; the precise bound returns once the
@@ -1350,7 +1350,7 @@ public final class PolyClpRelationBuilder {
             // The constant flows into the following add/sub and the stack operand is
             // projected out by seqCompose, baking the constant into the relation
             // coefficient (lo = li - c, like iinc) WITHOUT leaving a rigid constant
-            // argument that cTI would mistake for a bounded measure (see
+            // argument that would read as a bounded measure (see
             // constantIntLocals).
             //
             // Restricted to an arithmetic-operand use (next instr is add/sub). A
@@ -1537,7 +1537,7 @@ public final class PolyClpRelationBuilder {
         String value = stackName(stk, m, m - 1);
         // When the stored value's path length is unknown (a post-call survivor,
         // see composeTail), the growth bound li_i + si_value ≥ lo_i references a
-        // free unbounded variable that derails cTI's ranking; suppress it by
+        // free unbounded variable that would admit a spurious affine ranking; suppress it by
         // taking the no-growth branch (sound: it only drops an upper bound).
         boolean recvShareVal = !valueKnown
                 || (valTy == Ty.UNKNOWN)

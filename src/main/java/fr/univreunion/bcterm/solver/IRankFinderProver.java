@@ -9,11 +9,11 @@ import java.util.concurrent.TimeUnit;
  * {@code bcterm-irankfinder} Docker image (built from
  * {@code solvers/irankfinder.Dockerfile}). It consumes a KoAT-format integer
  * transition system (produced by {@link fr.univreunion.bcterm.its.KoatPrinter}
- * from the path-length ITS) and synthesises ranking functions — lifting cTI's
- * ranking blind spots (bounded up-counters, multi-location cycles).
+ * from the path-length ITS) and synthesises ranking functions — lexicographic /
+ * multiphase ranking for bounded up-counters and multi-location cycles.
  *
- * <p>Used as a portfolio fallback to {@link BinTermProver} (cTI): a sound
- * over-approximation, so only a {@code YES} verdict is trusted as TERMINATES;
+ * <p>One of the portfolio's ranking engines alongside {@link BinTermProver} (cTI):
+ * a sound over-approximation, so only a {@code YES} verdict is trusted as TERMINATES;
  * {@code NO} (the ITS is non-terminating) does <em>not</em> imply the program is,
  * and {@code MAYBE} is inconclusive — both map to UNKNOWN.
  */
@@ -75,20 +75,19 @@ public final class IRankFinderProver {
     }
 
     /**
-     * Cross-check probe: asks iRankFinder to <em>prove the ITS non-terminating</em>
+     * Cross-validation probe: asks iRankFinder to <em>prove the ITS non-terminating</em>
      * (its {@code -nt} recurrent-set / fixpoint engines, with reachability), rather
-     * than to rank it. This is the contradiction channel for the soundness audit
-     * ({@link fr.univreunion.bcterm.Main} {@code --cross-check}): if iRF proves the
-     * very ITS that cTI claims TERMINATES is non-terminating, cTI is unsound on this
-     * instance (both analyse the same path-length ITS, and iRF is sound on it).
+     * than to rank it. This is a disagreement channel for {@link fr.univreunion.bcterm.Main}
+     * {@code --cross-check}: if iRF proves the very ITS the affine backend reports
+     * TERMINATES to be non-terminating, the two backends disagree on that instance
+     * (both analyse the same path-length ITS, and iRF is sound on it).
      *
      * <p>Empirically this fires rarely on path-length ITSs (iRF's non-termination
      * engine is incomplete on the multi-location, non-deterministic systems the
-     * abstraction produces — measured MAYBE even on the known-divergent CE 4.1).
-     * It is wired so the alarm lights up automatically the day a non-termination
-     * prover that <em>does</em> fire on these systems is plugged in. A sound
-     * over-approximation in the safe direction: a false {@code NO} would only
-     * decline a cТI proof (cost precision), never accept a wrong one.
+     * abstraction produces — measured MAYBE even on the divergent CE 4.1); RaTI's
+     * recurrent-set engine is the one that fires here. A sound over-approximation in
+     * the safe direction: a false {@code NO} would only flag a disagreement (cost
+     * precision), never accept a wrong one.
      *
      * @return {@code true} iff iRF emits {@code NO} (ITS proven non-terminating);
      *         {@code false} on {@code YES}/{@code MAYBE}/timeout/any failure.

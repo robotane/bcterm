@@ -24,30 +24,29 @@ import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
- * The soundness cross-check audit ({@link Main} {@code --cross-check}, roadmap D.1):
- * a systematic trust-boundary classification confronting the UNSOUND paper backend
- * (cTI) with the negative-recursion guard, classifying where each TERMINATES verdict's
- * trust actually rests.
+ * Backend cross-validation ({@link Main} {@code --cross-check}): classifies where each
+ * TERMINATES verdict's support rests across the affine CLP(PL) backend, the in-house
+ * provers and the domain guard.
  *
  * <p>The pure decision {@link Main#classifyTrust} is asserted directly (no backends);
- * the integration half exercises the documented CE 4.1 witness
- * {@code IntLoop.main_div_neg_diverges}: cTI <em>unsoundly</em> proves the divergent
- * {@code while (i == -1) i = i/2 - 1} terminating, the guard flags its negative
- * recursion, so the audit must bucket it {@link Main.Trust#CTI_DECLINED} — the safe
- * outcome the portfolio relies on, and proof the audit names the risk rather than
- * trusting it.
+ * the integration half exercises the divergent witness
+ * {@code IntLoop.main_div_neg_diverges} ({@code while (i == -1) i = i/2 - 1}, which a
+ * sound analysis must leave UNKNOWN): the affine backend reports it terminating but the
+ * domain guard flags the negative recursion, so it is classified
+ * {@link Main.Trust#AFFINE_DECLINED} — the affine verdict is named and kept out of the
+ * portfolio rather than taken.
  */
 public class CrossCheckAuditTest {
 
     @Test
     public void pureClassificationCoversEveryTrustBucket() {
-        // soundYes dominates regardless of cTI / guard.
+        // soundYes dominates regardless of affine / guard.
         assertEquals(Main.Trust.SOUND_BACKED, Main.classifyTrust(true, true, true));
         assertEquals(Main.Trust.SOUND_BACKED, Main.classifyTrust(true, false, false));
-        // cTI-only + guard clear = the residual risk surface.
-        assertEquals(Main.Trust.CTI_ONLY_TRUSTED, Main.classifyTrust(false, true, false));
-        // cTI-only + guard flags it = declined by the portfolio (safe).
-        assertEquals(Main.Trust.CTI_DECLINED, Main.classifyTrust(false, true, true));
+        // affine-only + within domain = worth confirming separately.
+        assertEquals(Main.Trust.AFFINE_ONLY, Main.classifyTrust(false, true, false));
+        // affine-only + guard flags it = not taken by the portfolio.
+        assertEquals(Main.Trust.AFFINE_DECLINED, Main.classifyTrust(false, true, true));
         // nobody proves it.
         assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, false));
         assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, true));
@@ -72,40 +71,41 @@ public class CrossCheckAuditTest {
     }
 
     /**
-     * The witness: cTI unsoundly proves the divergent loop terminating, the guard
-     * flags it, so the audit classifies it CTI_DECLINED — cTI's proof is named and
-     * refused, not trusted. (cTI required; skipped otherwise.)
+     * The witness: the affine backend reports the divergent loop terminating, the
+     * domain guard flags its negative recursion, so the classification is
+     * AFFINE_DECLINED — the affine verdict is named and kept out, not taken. (Affine
+     * backend required; skipped otherwise.)
      */
     @Test
-    public void divergentCeIsClassifiedCtiDeclined() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
-        boolean ctiYes = new BinTermProver().prove(plFile, "m_main_div_neg_diverges")
+    public void divergentCeIsAffineDeclined() {
+        assumeTrue("affine backend required", BinTermProver.findCtiSrc() != null);
+        boolean affineYes = new BinTermProver().prove(plFile, "m_main_div_neg_diverges")
                 == TerminationResult.TERMINATES;
-        assertTrue("cTI is unsound here — it must (wrongly) prove the divergent loop terminating, "
-                + "which is exactly what the guard + audit exist to catch", ctiYes);
+        assertTrue("the affine backend reports this divergent loop terminating — outside its "
+                + "non-negative domain, which is exactly what the guard confines", affineYes);
 
         boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                 its.its, its.entryByMethod.get("main_div_neg_diverges"));
         assertTrue("the negative-pinned recursion must be flagged", guardFlag);
 
         // No sound prover confirms a divergent loop, so soundYes is false; with
-        // ctiYes && guardFlag the audit declines cTI's proof — the safe bucket.
-        assertEquals("cTI-only YES on a guard-flagged divergent loop must be DECLINED, not trusted",
-                Main.Trust.CTI_DECLINED, Main.classifyTrust(false, ctiYes, guardFlag));
+        // affineYes && guardFlag the verdict is AFFINE_DECLINED — kept out of the portfolio.
+        assertEquals("affine-only YES on a guard-flagged divergent loop must be AFFINE_DECLINED",
+                Main.Trust.AFFINE_DECLINED, Main.classifyTrust(false, affineYes, guardFlag));
     }
 
     /**
-     * The contradiction channel with teeth: {@code SlotCat2.spin} recurses on the
+     * The disagreement channel with teeth: {@code SlotCat2.spin} recurses on the
      * <em>same</em> node (never advances {@code n = n.next}), so it diverges whenever
-     * {@code n != null} — a sound analysis must NOT prove it terminating. cTI
-     * <em>unsoundly</em> does; RaTI's recurrent-set engine proves the very same ITS
-     * non-terminating. The cross-check must therefore raise a CONTRADICTION (this is
-     * the firing signal iRF's {@code -nt} engine never delivered). Gated on RaTI being
-     * built; cTI half asserted separately so the test still witnesses RaTI-NO firing
-     * even without cTI.
+     * {@code n != null} — a sound analysis must NOT prove it terminating. RaTI's
+     * recurrent-set engine proves the ITS non-terminating (the firing signal iRF's
+     * {@code -nt} engine never delivered), so a cross-check disagreement is raised
+     * against any backend reporting it terminating. Gated on RaTI being built; the
+     * affine half is asserted separately so the test still witnesses RaTI-NO firing
+     * even without that backend.
      */
     @Test
-    public void ratiRefutesCtiOnDivergentSpin() throws Exception {
+    public void ratiDisprovesDivergentSpin() throws Exception {
         assumeTrue("RaTI jar required (mvn -f solvers/rati package)", RatiProver.isAvailable());
 
         File f = new File("target/classes/fr/univreunion/bcterm/examples/SlotCat2.class");
@@ -119,19 +119,19 @@ public class CrossCheckAuditTest {
         Files.write(koat.toPath(),
                 KoatPrinter.print(slotIts.its, entry).getBytes(StandardCharsets.UTF_8));
 
-        // RaTI proves the ITS non-terminating — the contradiction witness.
+        // RaTI proves the ITS non-terminating — the disagreement witness.
         boolean ratiNo = new RatiProver().provesNonTermination(koat);
         koat.delete();
-        assertTrue("RaTI must refute cTI by proving spin's ITS non-terminating "
+        assertTrue("RaTI must prove spin's ITS non-terminating "
                 + "(the teeth iRF-NO never had)", ratiNo);
 
-        // If cTI is present, it unsoundly proves the same default-predicate ITS
-        // terminating, so ctiYes && ratiNo is a genuine contradiction.
+        // If the affine backend is present, it reports the same default-predicate ITS
+        // terminating, so affineYes && ratiNo is a genuine cross-check disagreement.
         if (BinTermProver.findCtiSrc() != null) {
-            boolean ctiYes = new BinTermProver().prove(plFileFor(slot), "m_spin")
+            boolean affineYes = new BinTermProver().prove(plFileFor(slot), "m_spin")
                     == TerminationResult.TERMINATES;
-            assertTrue("cTI is unsound on spin — it must (wrongly) prove the divergent "
-                    + "self-recursion terminating, which RaTI-NO refutes", ctiYes);
+            assertTrue("the affine backend reports the divergent self-recursion spin "
+                    + "terminating, which RaTI's non-termination proof disagrees with", affineYes);
         }
     }
 

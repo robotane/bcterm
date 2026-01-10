@@ -43,9 +43,9 @@ public class Exc {
      *
      * <p>(No inner {@code if}, unlike {@code main_exc}: that would split the body
      * into a diamond whose join block blocks loop inlining, leaving a multi-predicate
-     * 2-variable cycle cTI cannot rank — a prover limitation unrelated to exceptions.
-     * {@code main_exc} itself stays UNKNOWN because its bound is a constant, which
-     * cTI cannot rank for an increasing counter — also unrelated to exceptions.)
+     * 2-variable cycle that needs a ranking engine — a backend-precision matter
+     * unrelated to exceptions. {@code main_exc} itself, an increasing counter with a
+     * constant bound, is ranked by the in-house prover — also unrelated to exceptions.)
      */
     public static void main_exc_var(int n) {
         Exc e = new Exc();

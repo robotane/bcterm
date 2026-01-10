@@ -67,8 +67,8 @@ public class BinTermProver implements TerminationProver {
         // doubled arity (e.g. m_walk/2) whose Cond can be 1 even when the real
         // source predicate m_walk/1 has Cond=0. An arity-agnostic functor(H,N,_)
         // match would pick the internal one and wrongly report TERMINATES for a
-        // method cTI cannot prove (e.g. walk on a possibly-cyclic list, which does
-        // not terminate). We therefore match functor(H, N, A) with A read from the
+        // non-terminating method (e.g. walk on a possibly-cyclic list). We
+        // therefore match functor(H, N, A) with A read from the
         // emitted .pl clause head.
         int arity = arityOf(plFile, mainPredicate);
         String functorArity = arity >= 0 ? Integer.toString(arity) : "_";

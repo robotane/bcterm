@@ -22,7 +22,7 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  * Example 5 ({@code Exc}). The path-length analyses build one (non-inlined,
  * inter-procedurally connected) integer transition system, {@link KoatPrinter}
  * renders the part reachable from a method in KoAT format, and iRankFinder
- * synthesises ranking functions — proving cases cTI's affine ranking cannot (the
+ * synthesises ranking functions — proving cases a single affine ranking cannot (the
  * constant-bounded up-counter of {@code main_exc}), and, crucially, <em>not</em>
  * proving the genuinely non-terminating ones (a divergent callee is a
  * non-terminating ITS path, not a havoced no-op).
@@ -71,8 +71,8 @@ public class ItsExportTest {
 
     /**
      * The headline: {@code main_exc} is the constant-bounded up-counter
-     * ({@code i += 2; i < 20}) that cTI cannot rank. iRankFinder synthesises
-     * {@code 19 - i} and proves it — a verdict the cTI backend reports UNKNOWN.
+     * ({@code i += 2; i < 20}) that needs a ranking engine. iRankFinder synthesises
+     * {@code 19 - i} and proves it — a verdict a single affine level mapping leaves UNKNOWN.
      */
     @Test(timeout = 120000)
     public void boundedUpCounterTerminatesViaIRankFinder() throws Exception {

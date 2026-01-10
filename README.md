@@ -7,18 +7,20 @@ Termination Analyser for Java Bytecode Based on Path-Length*, TOPLAS 2010).
 
 The four abstract analyses (sharing, cyclicity, aliasing, path-length) are
 implemented one-to-one with their reference papers, then compiled to a CLP(PL)
-program (Def 53) and to an explicit **Integer Transition System (ITS)**. Two
+program (Def 53) and to an explicit **Integer Transition System (ITS)**. Several
 termination backends consume these:
 
 | Backend         | Input        | Role                                                        |
 |-----------------|--------------|-------------------------------------------------------------|
-| **cTI**         | CLP(PL) `.pl`| Paper-faithful backend (Mesnard-Payet); affine ranking.     |
-| **iRankFinder** | KoAT `.koat` | Lifts cTI's ranking limits (lexicographic / multiphase / bounded up-counters / multi-location cycles). |
-| **KoAT2**       | KoAT `.koat` | Worst-case **complexity bounds** (`O(n)`, `O(n^2)`, …) — a capability cTI/iRankFinder do not provide. |
+| **RaTI**        | KoAT `.koat` | In-house prover: Farkas/ADFG lexicographic ranking (`TERMINATES`) **and** recurrent-set **non-termination** (`NONTERMINATES`). The primary backend. |
+| **iRankFinder** | KoAT `.koat` | A second ranking engine (lexicographic / multiphase / bounded up-counters / multi-location cycles), tried after RaTI. |
+| **cTI**         | CLP(PL) `.pl`| Paper-faithful backend (Mesnard-Payet); affine ranking. |
+| **KoAT2**       | KoAT `.koat` | Worst-case **complexity bounds** (`O(n)`, `O(n^2)`, …) — a capability the others do not provide. |
 
-The default `--portfolio` mode runs cTI first and falls back to iRankFinder for
-the methods cTI leaves UNKNOWN, so it never regresses below cTI. `--complexity`
-additionally runs KoAT2 on the same ITS to infer a runtime bound per method.
+The default `--portfolio` mode runs RaTI, then iRankFinder, then cTI, reporting a
+method as TERMINATES as soon as a backend proves it. `--complexity` additionally
+runs KoAT2 on the same ITS for a runtime bound; `--cross-check` cross-validates
+each TERMINATES verdict across the backends.
 
 ## Reference papers
 
@@ -40,7 +42,7 @@ PDFs are in `docs/references/`.
 | JDK 17+, Maven  | build & run           | compiles to Java 8 bytecode.                                          |
 | Apron (native)  | path-length polyhedra | JNI libs shipped in `lib/`; pass `-Djava.library.path=lib`.          |
 | SWI-Prolog (`swipl`) + cTI submodule | cTI backend | `git submodule update --init solvers/cti`.                |
-| RaTI submodule (`solvers/rati`) | ranking backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`. |
+| RaTI submodule (`solvers/rati`) | sound ranking + non-termination backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`. |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
 | KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
 
@@ -79,14 +81,15 @@ solvers/koat/fetch.sh                            # downloads the static binary
 ## Running an analysis
 
 ```
-bcterm <Example.class> [method] [--cti | --irankfinder | --portfolio] [--koat]
+bcterm <Example.class> [method] [--portfolio | --ranking | --irankfinder | --cti] [--koat] [--complexity] [--cross-check]
 ```
 
 - omit `method` to analyse every method;
-- `--portfolio` (default) = cTI, then iRankFinder for what cTI leaves UNKNOWN;
-- `--cti` = cTI only; `--irankfinder` = iRankFinder only;
+- `--portfolio` (default) = RaTI, then iRankFinder, then cTI;
+- `--ranking` = RaTI only; `--irankfinder` = iRankFinder only; `--cti` = cTI only;
 - `--koat` = also dump each method's KoAT-format ITS next to the `.class`;
-- `--complexity` = also run KoAT2 for a worst-case runtime bound per method.
+- `--complexity` = also run KoAT2 for a worst-case runtime bound per method;
+- `--cross-check` = cross-validate each verdict across the backends (read-only).
 
 Apron is a JNI library, so **every** run needs the native lib path:
 
@@ -105,7 +108,7 @@ The example `.class` files are compiled to `target/classes/fr/univreunion/bcterm
 ### Examples to try
 
 ```bash
-# Integer loops (counters, sub/div/shift/bitwise) — all via cTI
+# Integer loops (counters, sub/div/shift/bitwise) — via the sound portfolio
 bcterm target/classes/fr/univreunion/bcterm/examples/IntLoop.class
 
 # Exceptions (try/catch, null-pointer pruning), Example 5 / Fig 3 of TOPLAS 2010
@@ -115,19 +118,14 @@ bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class
 bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc_var
 ```
 
-### The headline: a case cTI cannot rank, iRankFinder can
+### Ranking a constant-bounded increasing counter
 
-`Exc.main_exc` is a constant-bounded *increasing* counter (`i += 2; i < 20`).
-cTI's affine ranking cannot handle a literal-bounded increasing counter:
+`Exc.main_exc` is a constant-bounded *increasing* counter (`i += 2; i < 20`). The
+portfolio ranks it with RaTI, which synthesises the bound `(17 - i)/2`:
 
 ```bash
-# cTI only → UNKNOWN
-bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc --cti
-#   [BCTerm] main_exc(String[]):void : UNKNOWN  (via cTI)
-
-# portfolio (default) → iRankFinder synthesises rank 19 - i → TERMINATES
 bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
-#   [BCTerm] main_exc(String[]):void : TERMINATES  (via iRankFinder)
+#   [BCTerm] main_exc(String[]):void : TERMINATES  (via RaTI)
 ```
 
 ### Complexity bounds (KoAT2)
@@ -168,20 +166,24 @@ docker run --rm -v "$PWD/target/classes/fr/univreunion/bcterm/examples/Exc.koat.
 
 ## Ranking backend (RaTI)
 
-The `--ranking` / `--portfolio` backends synthesise ranking functions with **RaTI**
+The `--ranking` / `--portfolio` backends use **RaTI**
 (Ranking-based Termination Inference, <https://github.com/robotane/rati>), an
-in-house Farkas/ADFG lexicographic-ranking prover. It is a standalone tool with no
-bytecode or path-length coupling — it consumes a KoAT-format integer transition
-system and answers `TERMINATES` (with a ranking certificate) or `UNKNOWN` — pinned
-here as the `solvers/rati` git submodule and invoked as an external process by
-`solver/RatiProver` (the same pattern as the cTI and iRankFinder backends). BCTerm
-writes one KoAT file per method (and per acyclic-input context) via `KoatPrinter`
-and runs RaTI on it; only `TERMINATES` is trusted (a sound over-approximation).
+in-house **sound** prover. It is a standalone tool with no bytecode or path-length
+coupling — it consumes a KoAT-format integer transition system and answers
+`TERMINATES` (Farkas/ADFG lexicographic-ranking certificate), `NONTERMINATES`
+(recurrent-set witness) or `UNKNOWN` — pinned here as the `solvers/rati` git
+submodule and invoked as an external process by `solver/RatiProver` (the same
+pattern as the cTI and iRankFinder backends). BCTerm writes one KoAT file per
+method (and per acyclic-input context) via `KoatPrinter` and runs RaTI on it. Only
+`TERMINATES` lifts to a program verdict (a sound over-approximation); RaTI's
+`NONTERMINATES` is about the ITS as given — the path-length ITS over-approximates,
+so it is **not** propagated to the program; it feeds `--cross-check`, which
+cross-validates verdicts across the backends.
 
 Run RaTI directly on any `.koat` (e.g. one dumped by `--koat`):
 
 ```bash
-cd rati
+cd solvers/rati
 LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat> [--entry F] [--quiet]
 #   TERMINATES
 #   certificate:
@@ -192,7 +194,7 @@ LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat
 
 `--entry` overrides the start functor (default: the file's `(STARTTERM …)`);
 `--quiet` suppresses the certificate. Exit code: `0` TERMINATES, `1` UNKNOWN,
-`2` usage / I/O error.
+`2` usage / I/O error, `3` NONTERMINATES (with a recurrent-set witness).
 
 ## Running the tests
 

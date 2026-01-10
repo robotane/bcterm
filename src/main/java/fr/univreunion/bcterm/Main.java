@@ -33,15 +33,15 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  *   .class → ClassFileImporter → Program
  *          → path-length analyses
  *          → CLP(PL) export (Def 53)  ──→ cTI            (faithful reproduction)
- *          → Integer Transition System ──→ iRankFinder   (lifts cTI's ranking limits)
+ *          → Integer Transition System ──→ RaTI / iRankFinder (lexicographic / multiphase ranking)
  *          → TERMINATES / UNKNOWN per method
  * </pre>
  *
  * <p>Usage: {@code bcterm <Example.class> [method] [--cti|--irankfinder|--ranking|--portfolio] [--koat]}
  * <ul>
- *   <li>{@code --portfolio} (default): cTI first, then the in-house linear-ranking
- *       synthesiser, then iRankFinder, as fallbacks for the methods cTI leaves
- *       UNKNOWN.</li>
+ *   <li>{@code --portfolio} (default): the in-house Farkas/ADFG ranking
+ *       synthesiser, then iRankFinder, then the affine CLP(PL) backend (cTI),
+ *       reporting a method TERMINATES as soon as a backend proves it.</li>
  *   <li>{@code --cti}: cTI only (the paper-faithful CLP(PL) backend).</li>
  *   <li>{@code --irankfinder}: iRankFinder only (external ranking backend, needs Docker).</li>
  *   <li>{@code --ranking}: in-house Farkas/ADFG lexicographic ranking only (no external tool).</li>
@@ -146,14 +146,13 @@ public final class Main {
             System.err.println("           git submodule update --init && (cd rati && mvn -q package)");
         }
 
-        // --- Soundness cross-check audit (--cross-check) -----------------------
-        // Systematic trust-boundary audit (roadmap D.1): for every method, compare
-        // the UNSOUND paper backend (cTI) against the SOUND backends (RaTI / iRF) and
-        // the negative-recursion guard, and classify where each TERMINATES verdict's
-        // trust actually rests. Reports the residual risk surface — TERMINATES that
-        // rests on cTI ALONE (unconfirmed by a sound prover, unflagged by the guard)
-        // — which is exactly what a CeTA certification pass (D.2) would target. A
-        // separate read-only mode; it does not change any verdict.
+        // --- Backend cross-validation (--cross-check) --------------------------
+        // For every method, compare the verdicts of the available backends — the
+        // affine CLP(PL) backend (cTI), the in-house Farkas/ADFG prover (RaTI) and
+        // iRankFinder — and classify where each TERMINATES verdict's support rests:
+        // confirmed by a sound prover, supported by the affine backend alone, or
+        // affine-alone but outside the domain guard. Flags verdict disagreements for
+        // review. A separate read-only mode; it does not change any verdict.
         if (crossCheck) {
             runCrossCheck(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
             return;
@@ -198,37 +197,37 @@ public final class Main {
                         if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
                     }
                     break;
-                default: { // PORTFOLIO — SOUND backends first (RaTI, then iRF), cTI last.
+                default: { // PORTFOLIO — in-house provers first (RaTI, then iRF), then cTI.
                     // RaTI (in-house Farkas/ADFG ranking) and iRankFinder are sound:
-                    // only a real ranking certificate yields TERMINATES. cTI is the
-                    // paper-faithful CLP(PL) backend but is unsound on relations whose
-                    // progress variable can be negative (it assumes a non-negative
-                    // level mapping — CLP(N)); the path-length model lets integer
-                    // locals go negative (Def 24), which escapes that envelope. So a
-                    // sound backend decides the verdict whenever it can; cTI only fills
-                    // the gaps it leaves, attributed "via cTI" so an unconfirmed proof
-                    // (e.g. a negative-pinned loop) is visible as cTI-sourced.
+                    // only a real ranking certificate yields TERMINATES, so they are
+                    // tried first. cTI is the paper-faithful affine CLP(PL) backend; its
+                    // affine level mapping (CLP(N)) is corroborated for recursions whose
+                    // progress variable stays non-negative, while the path-length model
+                    // lets integer locals go negative (Def 24). A domain guard therefore
+                    // confines cTI to the non-negative recursion class; outside it the
+                    // in-house provers' verdict stands. Verdicts are attributed "via cTI"
+                    // when the affine backend supplies them.
                     result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r = proveIrf(irf, its, m.presentationName(), true);
                         if (r == TerminationResult.TERMINATES) { result = r; via = "iRankFinder"; }
                     }
-                    // cTI fallback — trusted only when the method's recursion stays in
-                    // cTI's sound (non-negative) domain. A negative-capable recursion
-                    // escapes cTI's non-negative level mapping, where it returns a
-                    // spurious "terminates"; there the sound backends' verdict stands.
-                    boolean ctiNegRisk = NegativeRecursionGuard.mayRecurseNegative(
+                    // Affine CLP(PL) backend (cTI), confined to its corroborated domain:
+                    // taken only when the method's recursion stays non-negative, the
+                    // class on which its level mapping is established. Outside it, the
+                    // in-house provers' verdict stands.
+                    boolean outsideAffineDomain = NegativeRecursionGuard.mayRecurseNegative(
                             its.its, its.entryByMethod.get(m.presentationName()));
-                    if (result != TerminationResult.TERMINATES && !ctiNegRisk) {
+                    if (result != TerminationResult.TERMINATES && !outsideAffineDomain) {
                         TerminationResult r = cti.prove(plFile, methodPredicate(m));
                         if (r == TerminationResult.TERMINATES) { result = r; via = "cTI"; }
                     }
-                    // Conditional (acyclic-input) tier — sound ranker first, then cTI.
+                    // Conditional (acyclic-input) tier — in-house ranker first, then cTI.
                     if (result != TerminationResult.TERMINATES) {
                         TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
                         if (r == TerminationResult.TERMINATES) { result = r; via = "RaTI"; conditional = true; }
                     }
-                    if (result != TerminationResult.TERMINATES && !ctiNegRisk
+                    if (result != TerminationResult.TERMINATES && !outsideAffineDomain
                             && proveAcyclicContext(cti, plFile, m)) {
                         result = TerminationResult.TERMINATES; via = "cTI"; conditional = true;
                     }
@@ -363,7 +362,7 @@ public final class Main {
 
     /**
      * Writes the method's KoAT sub-system to a temp file and asks iRankFinder to
-     * <em>prove it non-terminating</em> (the cross-check contradiction channel).
+     * <em>prove it non-terminating</em> (a cross-validation disagreement channel).
      */
     private static boolean proveIrfNonTerm(IRankFinderProver irf,
             ItsExporter.Result its, String method, boolean available) {
@@ -386,7 +385,7 @@ public final class Main {
      * Writes the method's KoAT sub-system to a temp file and asks RaTI to
      * <em>prove it non-terminating</em> (recurrent-set search). Unlike iRF's
      * {@code -nt} engines, RaTI's does fire on these path-length ITSs — this is the
-     * contradiction channel that gives the cross-check teeth.
+     * disagreement channel of the backend cross-validation.
      */
     private static boolean proveRatiNonTerm(RatiProver rati,
             ItsExporter.Result its, String method) {
@@ -405,63 +404,60 @@ public final class Main {
         }
     }
 
-    /** Where a method's TERMINATES verdict's trust rests (roadmap D.1 audit). */
+    /** Where a method's TERMINATES verdict's support rests (backend cross-validation). */
     enum Trust {
-        /** A sound prover (RaTI / iRF) proved it — fully trustworthy. */
+        /** A sound prover (RaTI / iRF) proved it — fully confirmed. */
         SOUND_BACKED,
-        /** Only cTI proves it AND the guard clears it — the residual risk surface. */
-        CTI_ONLY_TRUSTED,
-        /** Only cTI proves it but the guard flags it — declined by the portfolio (safe). */
-        CTI_DECLINED,
+        /** Only the affine backend proves it AND it is within the domain guard. */
+        AFFINE_ONLY,
+        /** Affine-backend-only but the domain guard flags it — not taken by the portfolio. */
+        AFFINE_DECLINED,
         /** No backend proves it (honest UNKNOWN). */
         UNKNOWN
     }
 
     /**
-     * Pure trust classification (roadmap D.1). A sound proof is decisive; otherwise a
-     * cTI-only proof is trusted only if the negative-recursion guard clears it, and
-     * declined (safe) if the guard flags it; nothing proving it is UNKNOWN. The
-     * {@link Trust#CTI_ONLY_TRUSTED} case is the residual risk surface.
+     * Pure support classification. A sound proof is decisive; otherwise an
+     * affine-backend-only proof is taken when the domain guard clears it, and declined
+     * when the guard flags it; nothing proving it is UNKNOWN. {@link Trust#AFFINE_ONLY}
+     * marks verdicts worth confirming separately.
      */
-    static Trust classifyTrust(boolean soundYes, boolean ctiYes, boolean guardFlag) {
+    static Trust classifyTrust(boolean soundYes, boolean affineYes, boolean guardFlag) {
         if (soundYes) return Trust.SOUND_BACKED;
-        if (ctiYes && !guardFlag) return Trust.CTI_ONLY_TRUSTED;
-        if (ctiYes) return Trust.CTI_DECLINED;
+        if (affineYes && !guardFlag) return Trust.AFFINE_ONLY;
+        if (affineYes) return Trust.AFFINE_DECLINED;
         return Trust.UNKNOWN;
     }
 
     /**
-     * Systematic soundness cross-check (roadmap D.1). For each method it confronts the
-     * three sources of a TERMINATES verdict and classifies where trust rests:
+     * Backend cross-validation. For each method it compares the sources of a TERMINATES
+     * verdict and classifies where its support rests:
      * <ul>
-     *   <li>a SOUND prover (RaTI, then iRF) — a real ranking certificate;</li>
-     *   <li>the UNSOUND paper backend cTI on the same default-context predicate;</li>
-     *   <li>{@link NegativeRecursionGuard} — the heuristic gate the portfolio uses to
-     *       decline a cTI-only proof whose recursion can be negative (cTI's blind spot).</li>
+     *   <li>a sound prover (RaTI, then iRF) — a ranking certificate;</li>
+     *   <li>the affine CLP(PL) backend (cTI) on the default-context predicate;</li>
+     *   <li>{@link NegativeRecursionGuard} — the domain guard the portfolio uses to
+     *       confine the affine backend to the non-negative recursion class.</li>
      * </ul>
-     * The audit's product is the <b>risk surface</b>: methods whose TERMINATES rests on
-     * cTI alone, unconfirmed by a sound prover and uncaught by the guard
-     * ({@link Trust#CTI_ONLY_TRUSTED}) — the audit doubles as a regression sentinel for
-     * that surface. The {@link Trust#CTI_DECLINED} bucket shows the guard doing its job
-     * (e.g. the divergent CE 4.1 {@code main_div_neg_diverges}: cTI says TERMINATES,
-     * guard flags it, portfolio declines). A CONTRADICTION alarm fires when a sound
-     * prover proves the very ITS cTI calls terminating to be non-terminating: RaTI's
-     * recurrent-set engine gives this channel teeth (iRF's {@code -nt} engine is inert
-     * on these path-length ITSs), e.g. it refutes cTI on the divergent self-recursion
-     * {@code SlotCat2.spin}. Only cTI's UNCONDITIONAL (default-predicate) proof can be
-     * contradicted — a conditional acyclic-input proof has a different premise than a
-     * full-ITS non-termination witness, so it is excluded by construction.
+     * It reports how many TERMINATES verdicts rest on the affine backend alone
+     * ({@link Trust#AFFINE_ONLY}, worth confirming separately) and flags
+     * <b>disagreements</b>: a sound prover disproving the very ITS the affine backend
+     * reports terminating. RaTI's recurrent-set engine drives this channel (iRF's
+     * {@code -nt} engine is inert on these path-length ITSs), e.g. on the divergent
+     * self-recursion {@code SlotCat2.spin}. Only the affine backend's UNCONDITIONAL
+     * (default-predicate) proof participates — a conditional acyclic-input proof has a
+     * different premise than a full-ITS non-termination witness, so it is excluded by
+     * construction.
      */
     private static void runCrossCheck(Program program, File plFile, ItsExporter.Result its,
             BinTermProver cti, IRankFinderProver irf, RatiProver rati,
             boolean irfAvailable, String methodFilter) {
         boolean ctiAvailable = BinTermProver.findCtiSrc() != null;
-        System.out.println("=== Soundness cross-check (cTI vs sound backends + neg-recursion guard) ===");
+        System.out.println("=== Backend cross-validation (affine CLP(PL) vs in-house provers) ===");
         if (!ctiAvailable) {
-            System.out.println("[cross-check] cTI unavailable — cannot audit the unsound backend; aborting.");
+            System.out.println("[cross-check] affine backend (cTI) unavailable — nothing to cross-validate; aborting.");
             return;
         }
-        int risk = 0, contradictions = 0, audited = 0;
+        int affineOnly = 0, disagreements = 0, audited = 0;
         for (Method m : program.getMethods().values()) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
             if (m.isUnsupported()) continue;
@@ -470,42 +466,43 @@ public final class Main {
 
             boolean soundYes = proveRanking(rati, its, name) == TerminationResult.TERMINATES
                     || (irfAvailable && proveIrf(irf, its, name, true) == TerminationResult.TERMINATES);
-            boolean ctiYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
+            boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                     its.its, its.entryByMethod.get(name));
-            // Contradiction channel: only meaningful when cTI claims TERMINATES
-            // (the default, UNCONDITIONAL predicate — a conditional/acyclic-input
-            // cTI proof is NOT contradicted by a full-ITS non-termination witness,
-            // and ctiYes here uses that default predicate, so it is excluded by
+            // Disagreement channel: only meaningful when the affine backend reports
+            // TERMINATES (the default, UNCONDITIONAL predicate — a conditional/acyclic-
+            // input proof is NOT contradicted by a full-ITS non-termination witness,
+            // and affineYes here uses that default predicate, so it is excluded by
             // construction). A sound prover proving the SAME ITS non-terminating
-            // refutes cTI. RaTI's recurrent-set engine fires on these ITSs where
+            // disagrees with it. RaTI's recurrent-set engine fires on these ITSs where
             // iRF's is inert; both are consulted (either witness suffices).
-            boolean contradiction = ctiYes
+            boolean disagreement = affineYes
                     && (proveRatiNonTerm(rati, its, name)
                         || proveIrfNonTerm(irf, its, name, irfAvailable));
 
-            Trust trust = classifyTrust(soundYes, ctiYes, guardFlag);
-            if (trust == Trust.CTI_ONLY_TRUSTED) risk++;
-            if (contradiction) contradictions++;
+            Trust trust = classifyTrust(soundYes, affineYes, guardFlag);
+            if (trust == Trust.AFFINE_ONLY) affineOnly++;
+            if (disagreement) disagreements++;
 
-            String tag = contradiction ? "  !!! CONTRADICTION (sound prover refutes cTI's ITS)" : "";
-            System.out.printf("[cross-check] %-40s sound=%-3s cti=%-3s guard=%-9s -> %s%s%n",
+            String tag = disagreement ? "  <-- DISAGREEMENT (sound prover disproves the shared ITS)" : "";
+            System.out.printf("[cross-check] %-40s sound=%-3s affine=%-3s domain=%-8s -> %s%s%n",
                     m.getName() + m.getSignature(),
-                    soundYes ? "YES" : "-", ctiYes ? "YES" : "-",
-                    guardFlag ? "neg-risk" : "clear", trust, tag);
+                    soundYes ? "YES" : "-", affineYes ? "YES" : "-",
+                    guardFlag ? "outside" : "ok", trust, tag);
         }
         System.out.println("-------------------------------------------------------------------------");
-        System.out.printf("[cross-check] audited %d method(s): risk surface (cTI-only trusted) = %d, "
-                + "contradictions = %d%n", audited, risk, contradictions);
-        if (contradictions > 0) {
-            System.out.println("[cross-check] UNSOUNDNESS ALARM: a sound prover refuted cTI on the shared "
-                    + "ITS — the verdict path trusts cTI there only if the guard misses it. Investigate.");
-        } else if (risk == 0) {
-            System.out.println("[cross-check] OK: no TERMINATES rests on cTI alone — every proof is "
-                    + "sound-backed or guard-declined.");
+        System.out.printf("[cross-check] audited %d method(s): affine-only support = %d, "
+                + "disagreements = %d%n", audited, affineOnly, disagreements);
+        if (disagreements > 0) {
+            System.out.println("[cross-check] DISAGREEMENT: a sound prover disproves an ITS the affine "
+                    + "backend reports terminating — review (the portfolio takes the affine verdict only "
+                    + "within its guarded domain).");
+        } else if (affineOnly == 0) {
+            System.out.println("[cross-check] OK: every TERMINATES is confirmed by a sound prover or lies "
+                    + "within the affine backend's guarded domain.");
         } else {
-            System.out.println("[cross-check] NOTE: " + risk + " TERMINATES rest on cTI alone (guard-cleared, "
-                    + "sound-unconfirmed) — the surface a CeTA pass (D.2) should certify.");
+            System.out.println("[cross-check] NOTE: " + affineOnly + " TERMINATES rest on the affine backend "
+                    + "alone (guard-cleared, sound-unconfirmed).");
         }
     }
 

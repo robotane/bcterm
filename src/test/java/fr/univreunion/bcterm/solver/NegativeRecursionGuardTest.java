@@ -14,15 +14,14 @@ import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Program;
 
 /**
- * The prover-layer soundness gate {@link NegativeRecursionGuard}: a cTI-only
- * TERMINATES is trusted only when the method's recursion stays in cTI's sound
- * (non-negative) domain. cTI is unsound on a recursive relation whose progress
- * variable can be negative (it assumes a non-negative level mapping); BCTerm's
- * by-value integers (Def 24) can be negative, escaping that envelope.
+ * The prover-layer domain gate {@link NegativeRecursionGuard}: an affine-backend-only
+ * TERMINATES is taken only when the method's recursion stays in the affine backend's
+ * non-negative domain (the class on which its level mapping is established). BCTerm's
+ * by-value integers (Def 24) can be negative, outside that domain.
  *
  * <p>{@code main_div_neg_diverges} ({@code while (i == -1) i = i/2 - 1;}) pins the
  * recursion variable to {@code -1} and diverges — the guard must flag it so the
- * portfolio declines cTI's spurious "terminates" there (closing CE 4.1). A method
+ * portfolio keeps the affine verdict out there (the divergent witness). A method
  * with no recursion ({@code <init>}) must not be flagged.
  */
 public class NegativeRecursionGuardTest {

@@ -16,8 +16,8 @@ import java.util.concurrent.TimeUnit;
  * in-house ranking engine published as a standalone tool and pinned here as the
  * {@code solvers/rati} git submodule. It consumes a KoAT-format integer transition system
  * (produced by {@link fr.univreunion.bcterm.its.KoatPrinter} from the path-length
- * ITS) and synthesises a lexicographic ranking function — lifting cTI's ranking
- * blind spots (bounded up-counters, multi-location cycles, region-split loops).
+ * ITS) and synthesises a lexicographic ranking function — covering bounded
+ * up-counters, multi-location cycles and region-split loops.
  *
  * <p>Invoked as an external process exactly like {@link IRankFinderProver}, so the
  * engine stays fully decoupled from the bytecode analyser (single source of truth
@@ -147,20 +147,20 @@ public final class RatiProver {
     }
 
     /**
-     * Cross-check probe: asks RaTI to <em>prove the ITS non-terminating</em> (its
-     * recurrent-set / Frohn-Giesl engine), rather than to rank it. This is the
-     * contradiction channel for the soundness audit ({@link fr.univreunion.bcterm.Main}
-     * {@code --cross-check}): if RaTI proves the very ITS that cTI claims TERMINATES
-     * is non-terminating, cTI is unsound on this instance (both analyse the same
-     * path-length ITS, and RaTI's NONTERMINATES is sound about it — recurrent set
+     * Cross-validation probe: asks RaTI to <em>prove the ITS non-terminating</em>
+     * (its recurrent-set / Frohn-Giesl engine), rather than to rank it. This is the
+     * disagreement channel for {@link fr.univreunion.bcterm.Main} {@code --cross-check}:
+     * if RaTI proves the very ITS the affine backend reports TERMINATES to be
+     * non-terminating, the two backends disagree on that instance (both analyse the
+     * same path-length ITS, and RaTI's NONTERMINATES is sound about it — recurrent set
      * verified by Farkas and a concrete integer entry state re-checked by BigInteger
      * substitution).
      *
      * <p>Unlike iRankFinder's {@code -nt} engines (empirically inert on these ITSs),
      * RaTI's recurrent-set search does fire here — e.g. it disproves the divergent
-     * self-recursion {@code SlotCat2.spin}, which cTI unsoundly proves terminating.
-     * A sound over-approximation in the safe direction: a {@code true} here only
-     * declines/flags a cTI proof (cost precision), never accepts a wrong one.
+     * self-recursion {@code SlotCat2.spin}. A sound over-approximation in the safe
+     * direction: a {@code true} here only flags a disagreement (and keeps the affine
+     * verdict out of the portfolio for that method), never accepts a wrong one.
      *
      * @return {@code true} iff RaTI emits {@code NONTERMINATES} (exit code 3);
      *         {@code false} on TERMINATES/UNKNOWN/timeout/any failure.
