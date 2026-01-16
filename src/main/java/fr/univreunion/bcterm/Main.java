@@ -166,8 +166,8 @@ public final class Main {
             // Fail-safe: a method with an unmodelled opcode is not analysed at all
             // (its body would be a corrupted model). Report it honestly as UNKNOWN.
             if (m.isUnsupported()) {
-                System.out.printf("[BCTerm] %s%s : %s  (%s)%n",
-                        m.getName(), m.getSignature(),
+                System.out.printf("[BCTerm] %s : %s  (%s)%n",
+                        m.displayName(),
                         TerminationResult.UNKNOWN, m.getUnsupportedReason());
                 continue;
             }
@@ -233,8 +233,8 @@ public final class Main {
                     }
                 }
             }
-            System.out.printf("[BCTerm] %s%s : %s  (%svia %s)%n",
-                    m.getName(), m.getSignature(), result,
+            System.out.printf("[BCTerm] %s : %s  (%svia %s)%n",
+                    m.displayName(), result,
                     conditional ? "acyclic inputs, " : "", via);
         }
 
@@ -256,12 +256,12 @@ public final class Main {
                 for (Method m : program.getMethods().values()) {
                     if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
                     if (m.isUnsupported()) {
-                        System.out.printf("[KoAT] %s%s : %s  (%s)%n", m.getName(),
-                                m.getSignature(), ComplexityResult.UNAVAILABLE, m.getUnsupportedReason());
+                        System.out.printf("[KoAT] %s : %s  (%s)%n", m.displayName(),
+                                ComplexityResult.UNAVAILABLE, m.getUnsupportedReason());
                         continue;
                     }
                     ComplexityResult c = complexityOf(koat, its, m.presentationName());
-                    System.out.printf("[KoAT] %s%s : %s%n", m.getName(), m.getSignature(), c);
+                    System.out.printf("[KoAT] %s : %s%n", m.displayName(), c);
                 }
             }
         }
@@ -486,7 +486,7 @@ public final class Main {
 
             String tag = disagreement ? "  <-- DISAGREEMENT (sound prover disproves the shared ITS)" : "";
             System.out.printf("[cross-check] %-40s sound=%-3s affine=%-3s domain=%-8s -> %s%s%n",
-                    m.getName() + m.getSignature(),
+                    m.displayName(),
                     soundYes ? "YES" : "-", affineYes ? "YES" : "-",
                     guardFlag ? "outside" : "ok", trust, tag);
         }

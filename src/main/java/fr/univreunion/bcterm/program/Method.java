@@ -79,6 +79,22 @@ public final class Method {
     }
 
     /**
+     * Human-facing label for verdict reports: {@code SimpleClass.name(signature)},
+     * using the simple (last-segment) declaring-class name. Unlike
+     * {@link #presentationName()} — which stays bare when the name is unique, to
+     * match the paper's single-class predicate naming — this <em>always</em> carries
+     * the class, so a report line is attributable (which {@code accept(Object)};
+     * whose synthetic {@code <init>(String,int)} enum constructor). Presentation
+     * only: it is not an identity and is not used as a key.
+     */
+    public String displayName() {
+        String simple = declaringClass;
+        int slash = simple.lastIndexOf('/');
+        if (slash >= 0) simple = simple.substring(slash + 1);
+        return (simple.isEmpty() ? "" : simple + ".") + name + signature;
+    }
+
+    /**
      * How this method is presented in CLP/ITS predicate names and reports: the bare
      * {@link #name} when that name is unique in the program (paper-faithful, the
      * common single-class case), falling back to the qualified identity only when a
