@@ -1286,7 +1286,16 @@ public final class ClassFileImporter {
             for (String owner : owners) {
                 Method clinit = program.resolve(
                         java.util.Collections.singletonList(owner), "<clinit>", clinitSig);
-                if (clinit == null || clinit == m) continue;     // no loaded <clinit>, or self
+                // Skip when there is no loaded <clinit>, or when the access is to a
+                // static of the method's OWN class: by JVM rule a class is already
+                // initialised (or mid-init, for its own <init>/<clinit>/$values chain)
+                // before any of its methods run, so a same-class access never triggers
+                // a fresh <clinit>. Injecting one anyway creates a spurious
+                // <clinit> ↔ $values recursion (an enum's <clinit> calls $values, which
+                // reads the enum constants) that makes every enum-touching method
+                // UNKNOWN. Guarding on the declaring class (not just clinit == m) cuts
+                // that cycle. Sound: clinit runs at most once (JLS §12.4).
+                if (clinit == null || owner.equals(m.getDeclaringClass())) continue;
                 BasicBlock oldEntry = m.getStartBlock();
                 List<BytecodeInstruction> instrs = new ArrayList<>();
                 instrs.add(new CallInstruction(owner + ".<clinit>" + clinit.getSignature(), true));

@@ -100,6 +100,14 @@ public final class Program {
                 if (m != null) return m;
             }
         }
+        // A constructor is class-specific: invokespecial names an EXACT owner and
+        // <init> is never inherited, so it can only resolve by the exact-owner match
+        // above. The bare cross-class fallback must NOT apply to it — otherwise an
+        // unloaded super() call (e.g. an enum's super Enum.<init>(String,int)) would
+        // resolve to a same-signature <init> in the current loaded class, fabricating
+        // a self-recursion (the spurious enum <init>/<clinit> cycle that left every
+        // enum-touching method UNKNOWN).
+        if ("<init>".equals(name)) return null;
         return resolveBare(name + sig);
     }
 
