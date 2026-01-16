@@ -233,9 +233,18 @@ public final class Main {
                     }
                 }
             }
-            System.out.printf("[BCTerm] %s : %s  (%svia %s)%n",
+            // For an UNKNOWN verdict, say WHY when we can: a method blocked only on
+            // external/library callees (no loop of its own) terminates structurally
+            // and the advisory points at the calls to review for billing, distinct
+            // from a genuine non-rankable loop (poja_deploy_gate TODO #4).
+            String reason = null;
+            if (result == TerminationResult.UNKNOWN) {
+                reason = ExternalCallAdvisor.scan(m, program).unknownReason();
+            }
+            System.out.printf("[BCTerm] %s : %s  (%svia %s%s)%n",
                     m.displayName(), result,
-                    conditional ? "acyclic inputs, " : "", via);
+                    conditional ? "acyclic inputs, " : "", via,
+                    reason != null ? "; " + reason : "");
         }
 
         if (!anyResult) {
