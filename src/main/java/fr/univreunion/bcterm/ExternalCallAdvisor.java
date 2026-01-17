@@ -44,29 +44,41 @@ public final class ExternalCallAdvisor {
         public final Set<String> blockingCalls;
         /** Whether the method has a loop of its own (a CFG back-edge). */
         public final boolean hasInternalLoop;
+        /** Whether the method calls any LOADED method (which may itself diverge). */
+        public final boolean hasLoadedCallee;
 
-        Advisory(Set<String> externalCalls, Set<String> blockingCalls, boolean hasInternalLoop) {
+        Advisory(Set<String> externalCalls, Set<String> blockingCalls,
+                boolean hasInternalLoop, boolean hasLoadedCallee) {
             this.externalCalls = externalCalls;
             this.blockingCalls = blockingCalls;
             this.hasInternalLoop = hasInternalLoop;
+            this.hasLoadedCallee = hasLoadedCallee;
         }
 
         public boolean hasExternalCall() { return !externalCalls.isEmpty(); }
         public boolean hasBlockingCall() { return !blockingCalls.isEmpty(); }
 
         /**
-         * Short reason for an UNKNOWN verdict: distinguishes a method blocked only
-         * on external callees from one with a genuine non-rankable loop. {@code null}
-         * when nothing notable is found (the bare verdict stands).
+         * Short reason for an UNKNOWN verdict, or {@code null} (bare verdict stands).
+         * <ul>
+         *   <li>An internal loop → a genuine non-rankable loop/recursion.</li>
+         *   <li>Loop-free with external callees and <em>no</em> loaded callee → the
+         *       method genuinely terminates structurally (an external call creates no
+         *       divergent edge), so it is only unprovable for billing reasons.</li>
+         * </ul>
+         * When the method is loop-free but DOES call a loaded method, that callee may
+         * be the divergence source (e.g. a controller delegating to a non-terminating
+         * service), so no claim is made — attributing the UNKNOWN to a benign external
+         * call like {@code List.of} would be misleading. Bare UNKNOWN, honestly.
          */
         public String unknownReason() {
-            if (!hasInternalLoop && hasExternalCall()) {
+            if (hasInternalLoop) return "non-rankable loop/recursion";
+            if (hasExternalCall() && !hasLoadedCallee) {
                 Set<String> shown = hasBlockingCall() ? blockingCalls : externalCalls;
                 return "external call" + (hasBlockingCall() ? "/blocking" : "")
                         + ": " + String.join(", ", shown)
                         + " — terminates structurally; review for billing";
             }
-            if (hasInternalLoop) return "non-rankable loop/recursion";
             return null;
         }
     }
@@ -75,6 +87,7 @@ public final class ExternalCallAdvisor {
     public static Advisory scan(Method m, Program program) {
         Set<String> external = new LinkedHashSet<String>();
         Set<String> blocking = new LinkedHashSet<String>();
+        boolean loadedCallee = false;
         CFG cfg = m.getCfg();
         if (cfg != null) {
             for (BasicBlock b : cfg.getBlocks()) {
@@ -85,11 +98,13 @@ public final class ExternalCallAdvisor {
                         String label = simpleOwner(call) + "." + call.getMethodName();
                         external.add(label);
                         if (isBlocking(call)) blocking.add(label);
+                    } else {
+                        loadedCallee = true;
                     }
                 }
             }
         }
-        return new Advisory(external, blocking, hasBackEdge(cfg));
+        return new Advisory(external, blocking, hasBackEdge(cfg), loadedCallee);
     }
 
     /** A callee the program does not load — its body is invisible to the analysis. */
