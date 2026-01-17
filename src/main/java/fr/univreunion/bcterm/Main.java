@@ -122,7 +122,10 @@ public final class Main {
             File koatDir = siblingFile(classFile, ".koat.d");
             koatDir.mkdirs();
             for (Map.Entry<String, String> e : its.entryByMethod.entrySet()) {
-                File f = new File(koatDir, e.getKey() + ".koat");
+                // Sanitise the presentation name: a qualified key (Class.m on a name
+                // collision) carries '/' from the internal class name, which would be
+                // read as a path separator and abort the whole dump.
+                File f = new File(koatDir, Program.sanitize(e.getKey()) + ".koat");
                 Files.write(f.toPath(),
                         KoatPrinter.print(its.its, e.getValue()).getBytes(StandardCharsets.UTF_8));
             }
