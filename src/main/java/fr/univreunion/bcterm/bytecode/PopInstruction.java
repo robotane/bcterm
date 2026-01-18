@@ -8,9 +8,10 @@ package fr.univreunion.bcterm.bytecode;
  * discarded non-void call result like {@code list.append(x);}). Without it the
  * discarded value lingers on the abstract stack, where — because pair-sharing is
  * tracked transitively — it can spuriously link two otherwise-disjoint operands
- * (and so contaminate cyclicity). {@code count} is 1 for {@code pop} and 2 for
- * {@code pop2} (we model only one-word ref/int values, so {@code pop2} drops two
- * slots).
+ * (and so contaminate cyclicity). {@code count} is 1 for {@code pop}; for
+ * {@code pop2} it is width-resolved in {@code ClassFileImporter.pop2For} from the
+ * verifier frame — 1 when the top is a category-2 value (a {@code long}/{@code double},
+ * one element in the abstract stack), 2 when it is two category-1 values.
  */
 public final class PopInstruction extends BytecodeInstruction {
 

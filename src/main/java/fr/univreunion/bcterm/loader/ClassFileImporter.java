@@ -573,9 +573,15 @@ public final class ClassFileImporter {
                     }
                 }
 
-                BytecodeInstruction translated = isAmbiguousDup(insn.getOpcode())
-                        ? shuffleFor(insn.getOpcode(), frameBefore(frames, mn, insn))
-                        : translate(insn);
+                int op = insn.getOpcode();
+                BytecodeInstruction translated;
+                if (isAmbiguousDup(op)) {
+                    translated = shuffleFor(op, frameBefore(frames, mn, insn));
+                } else if (op == Opcodes.POP2) {
+                    translated = pop2For(frameBefore(frames, mn, insn));
+                } else {
+                    translated = translate(insn);
+                }
                 if (translated != null) {
                     bcInstrs.add(translated);
                 } else if (insn.getOpcode() >= 0 && !isBenignNull(insn)) {
@@ -891,8 +897,11 @@ public final class ClassFileImporter {
                 return new DupInstruction();
             case Opcodes.POP:
                 return new PopInstruction(1);
-            case Opcodes.POP2:
-                return new PopInstruction(2);
+            // POP2 is width-ambiguous: form2 drops ONE category-2 value (a single
+            // element in the abstract stack), form1 drops two category-1 values. It is
+            // frame-resolved in the block builder (see pop2For), exactly like the
+            // category-2-capable dup opcodes — not translated here. Modelling it as a
+            // fixed two-slot pop over-popped a single long/double, desyncing the stack.
 
             // nop: no operand, no effect — a deliberate skip (added to isBenignNull
             // so it is not mis-reported as an unmodelled opcode).
@@ -1034,7 +1043,16 @@ public final class ClassFileImporter {
             case Opcodes.INVOKESTATIC:
             case Opcodes.INVOKEINTERFACE: {
                 MethodInsnNode m = (MethodInsnNode) insn;
-                if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name)) return null;
+                // Object.<init>()V has no path-length effect but DOES consume its receiver
+                // (one slot, no args). Modelling it as a no-op skip left a phantom reference
+                // on the abstract stack for an UNPAIRED call — an explicit `new Object()`
+                // compiles to `new/dup/invokespecial Object.<init>`, where the peephole below
+                // does not fire — desyncing the stack and spuriously linking later operands
+                // through transitive pair-sharing. Pop the receiver. (The common
+                // `aload_0; invokespecial Object.<init>` super() form is cancelled as a
+                // balanced push/pop pair earlier in the block builder, so it never reaches here.)
+                if ("java/lang/Object".equals(m.owner) && "<init>".equals(m.name))
+                    return new PopInstruction(1);
                 String callStr = m.owner + "." + m.name + buildSignature(m.desc);   // internal owner (B.1)
                 boolean virtual = op == Opcodes.INVOKEVIRTUAL || op == Opcodes.INVOKEINTERFACE;
                 return new CallInstruction(callStr, op == Opcodes.INVOKESTATIC, virtual);
@@ -1067,17 +1085,19 @@ public final class ClassFileImporter {
     }
 
     /**
-     * Verifier frames (operand-stack value sizes) for {@code mn}, computed only when an
-     * ambiguous dup opcode is present; {@code null} otherwise or when the dataflow fails
-     * (then the opcode stays unmodelled → UNKNOWN, which is sound). {@link BasicInterpreter}
-     * gives long/double a value of {@link BasicValue#getSize() size} 2.
+     * Verifier frames (operand-stack value sizes) for {@code mn}, computed only when a
+     * width-ambiguous opcode is present (a category-2-capable {@code dup*} or {@code pop2});
+     * {@code null} otherwise or when the dataflow fails (then the opcode stays unmodelled →
+     * UNKNOWN, which is sound). {@link BasicInterpreter} gives long/double a value of
+     * {@link BasicValue#getSize() size} 2.
      */
     private static Frame<BasicValue>[] computeFrames(MethodNode mn, String ownerInternal) {
-        boolean ambiguous = false;
+        boolean needsFrame = false;
         for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (isAmbiguousDup(insn.getOpcode())) { ambiguous = true; break; }
+            int op = insn.getOpcode();
+            if (isAmbiguousDup(op) || op == Opcodes.POP2) { needsFrame = true; break; }
         }
-        if (!ambiguous) return null;
+        if (!needsFrame) return null;
         try {
             return new Analyzer<BasicValue>(new BasicInterpreter()).analyze(ownerInternal, mn);
         } catch (AnalyzerException e) {
@@ -1136,9 +1156,25 @@ public final class ClassFileImporter {
     }
 
     /**
-     * Whether a {@code null} from {@link #translate} is a harmless skip rather
-     * than an unmodelled opcode: a bare {@code invokespecial Object.<init>}
-     * (the no-arg super constructor) carries no path-length effect.
+     * Resolves {@code pop2} to its element-level pop, given the frame before it. {@code pop2}
+     * has two forms: form2 discards ONE category-2 value (a {@code long}/{@code double} — a
+     * single element in the abstract stack, where a cat-2 value occupies one slot), form1
+     * discards two category-1 values. Returns {@code null} when the frame is unavailable —
+     * the opcode is then left unsupported (UNKNOWN), which is sound, rather than guessing a
+     * width and risking an over- or under-pop.
+     */
+    private static BytecodeInstruction pop2For(Frame<BasicValue> frame) {
+        if (frame == null) return null;
+        int sp = frame.getStackSize();
+        int size1 = sp >= 1 ? frame.getStack(sp - 1).getSize() : 1;   // top value's category
+        return new PopInstruction(size1 == 2 ? 1 : 2);
+    }
+
+    /**
+     * Whether a {@code null} from {@link #translate} is a harmless skip rather than an
+     * unmodelled opcode: {@code checkcast}/{@code instanceof} (net-zero on stack depth),
+     * {@code nop}, and the value-preserving numeric conversions modelled as identity.
+     * ({@code Object.<init>} is no longer skipped — it pops its receiver, see translate.)
      */
     private static boolean isBenignNull(AbstractInsnNode insn) {
         int op = insn.getOpcode();
@@ -1159,10 +1195,6 @@ public final class ClassFileImporter {
                 return true;
             default:
                 break;
-        }
-        if (insn instanceof MethodInsnNode) {
-            MethodInsnNode m = (MethodInsnNode) insn;
-            return "java/lang/Object".equals(m.owner) && "<init>".equals(m.name);
         }
         return false;
     }
