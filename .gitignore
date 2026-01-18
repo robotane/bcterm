@@ -48,3 +48,5 @@ benchmarks/**/*_classes/
 examples/fig16/classes/
 examples/fig16/jars/
 cp.txt
+# Memory-graph PNGs and CLP(PL) dumps emitted by a BCTerm run (large, reproducible)
+generated/
