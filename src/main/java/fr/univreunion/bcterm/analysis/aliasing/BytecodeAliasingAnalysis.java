@@ -43,6 +43,7 @@ import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.analysis.Fixpoints;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -77,6 +78,7 @@ public final class BytecodeAliasingAnalysis {
 
         boolean changed;
         int guard = 0;
+        int cap = Fixpoints.cap(blocks.size());
         do {
             changed = false;
             guard++;
@@ -99,7 +101,8 @@ public final class BytecodeAliasingAnalysis {
                     }
                 }
             }
-        } while (changed && guard < 32);
+        } while (changed && guard < cap);
+        if (changed) throw Fixpoints.diverged(method, "aliasing", cap);
 
         Map<BasicBlock, List<AliasingState>> before =
                 new LinkedHashMap<BasicBlock, List<AliasingState>>();

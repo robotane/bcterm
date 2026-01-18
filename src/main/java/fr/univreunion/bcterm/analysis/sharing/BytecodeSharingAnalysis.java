@@ -43,6 +43,7 @@ import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.analysis.Fixpoints;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -71,6 +72,15 @@ public final class BytecodeSharingAnalysis {
      *        reference pair models the sound worst case for an unknown caller.
      */
     public static Result analyze(Method method, int initLocals, Set<Long> maySharePairs) {
+        return analyze(method, initLocals, maySharePairs,
+                Fixpoints.cap(method.getCfg().getBlocks().size()));
+    }
+
+    /**
+     * Package-private overload with an explicit iteration cap, for exercising the
+     * non-convergence guard ({@link Fixpoints#diverged}) with an injected small cap.
+     */
+    static Result analyze(Method method, int initLocals, Set<Long> maySharePairs, int cap) {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
@@ -104,7 +114,8 @@ public final class BytecodeSharingAnalysis {
                     }
                 }
             }
-        } while (changed && guard < 32);
+        } while (changed && guard < cap);
+        if (changed) throw Fixpoints.diverged(method, "sharing", cap);
 
         Map<BasicBlock, List<Sh>> before = new LinkedHashMap<BasicBlock, List<Sh>>();
         Map<BasicBlock, List<Sh>> after = new LinkedHashMap<BasicBlock, List<Sh>>();

@@ -45,6 +45,7 @@ import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
+import fr.univreunion.bcterm.analysis.Fixpoints;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -103,6 +104,7 @@ public final class BytecodeCyclicityAnalysis {
 
         boolean changed;
         int guard = 0;
+        int cap = Fixpoints.cap(blocks.size());
         do {
             changed = false;
             guard++;
@@ -125,7 +127,8 @@ public final class BytecodeCyclicityAnalysis {
                     }
                 }
             }
-        } while (changed && guard < 32);
+        } while (changed && guard < cap);
+        if (changed) throw Fixpoints.diverged(method, "cyclicity", cap);
 
         Map<BasicBlock, List<NC>> before = new LinkedHashMap<BasicBlock, List<NC>>();
         Map<BasicBlock, List<NC>> after = new LinkedHashMap<BasicBlock, List<NC>>();

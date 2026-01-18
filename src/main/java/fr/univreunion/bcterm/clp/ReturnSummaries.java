@@ -160,6 +160,7 @@ public final class ReturnSummaries {
         }
 
         // Outer fixpoint over the call graph with widening.
+        boolean converged = false;
         for (int round = 0; round < MAX_OUTER; round++) {
             boolean changed = false;
             for (Unit unit : units) {
@@ -176,7 +177,16 @@ public final class ReturnSummaries {
                     changed = true;
                 }
             }
-            if (!changed) break;
+            if (!changed) { converged = true; break; }
+        }
+        if (!converged) {
+            // Call-graph fixpoint did not stabilise within MAX_OUTER rounds (with widening this
+            // should not happen): the summaries are still ascending — i.e. too tight relative to
+            // the post-fixpoint — which would be unsound. Top-out every unit so each callee
+            // summary is the sound unconstrained relation (callers prove nothing from them).
+            for (Unit unit : units) {
+                table.put(unit.functor, PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
+            }
         }
         return table;
     }
@@ -240,6 +250,15 @@ public final class ReturnSummaries {
                     if (!wl.contains(s)) wl.add(s);
                 }
             }
+        }
+
+        if (!wl.isEmpty()) {
+            // Worklist not drained within MAX_INNER iterations → no fixpoint reached. The
+            // per-block relations are a truncated (too-tight) under-approximation; building a
+            // summary from them would be unsound (it can manufacture a false decrease). Fall
+            // back to TOP: the body may change path lengths arbitrarily, so the caller proves
+            // nothing from it (an honest UNKNOWN).
+            return PLPolyhedron.top(u.argc, 0, u.n, u.nonVoid ? 1 : 0);
         }
 
         // Summary = join over exit blocks of the body relation (Def 50).
