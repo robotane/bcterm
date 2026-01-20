@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -84,6 +85,17 @@ public final class CyclicityEffects {
      */
     static final int STATIC_TAINT = Integer.MIN_VALUE;
 
+    /**
+     * Sentinel "reach" tag for a value that is <em>intrinsically cyclic</em>: a structure the
+     * method made self-referential on a FRESH object (e.g. {@code n.next = n}) and then
+     * returns. Such a value reaches no parameter and no static, so the reaches-parameter
+     * abstraction would otherwise infer it acyclic (audit U3) — a caller walking it then looks
+     * to decrease a finite path length and is falsely proved terminating. Like
+     * {@link #STATIC_TAINT}, it propagates through return-reach and forces "cyclic" at the call
+     * site; consumers indexing {@code args} by a reach value must skip it ({@code j < 0}).
+     */
+    static final int SELF_CYCLIC = Integer.MIN_VALUE + 1;
+
     /** Per-program summary: {@code mutated} and {@code returnReaches} keyed by method name. */
     public static final class Summary {
         public final Map<String, Set<Integer>> mutated;
@@ -143,6 +155,15 @@ public final class CyclicityEffects {
                 new LinkedHashMap<BasicBlock, List<Set<Integer>>>();
         entryState.put(entry, initialState(n, frameAt.get(entry)));
 
+        // Allocation identity: each `new` site gets a unique negative token so a putfield can
+        // recognise a value stored back into its OWN fresh object (a self-cycle). cyclicAllocs
+        // collects the sites found cyclic; rawReturn holds the returned value's raw tokens,
+        // finalised below (allocation tokens stripped, a cyclic one surfaced as SELF_CYCLIC).
+        Map<BytecodeInstruction, Integer> allocIds = allocIds(cfg);
+        Set<Integer> allAllocIds = new HashSet<Integer>(allocIds.values());
+        Set<Integer> cyclicAllocs = new LinkedHashSet<Integer>();
+        Set<Integer> rawReturn = new LinkedHashSet<Integer>();
+
         Deque<BasicBlock> work = new ArrayDeque<BasicBlock>();
         work.add(entry);
         Set<BasicBlock> queued = new HashSet<BasicBlock>();
@@ -155,11 +176,12 @@ public final class CyclicityEffects {
             if (in == null) continue;
             int[] bf = frameAt.get(b);
             int bLocals = bf == null ? in.size() : bf[0];
-            List<Set<Integer>> out = transfer(b, copy(in), bLocals, summary, mutatedOut);
+            List<Set<Integer>> out = transfer(b, copy(in), bLocals, summary, mutatedOut,
+                    allocIds, allAllocIds, cyclicAllocs);
 
             Set<BasicBlock> succs = cfg.successorsOf(b);
             if (succs.isEmpty()) {
-                if (nonVoid && out.size() > bLocals) returnOut.addAll(out.get(out.size() - 1));
+                if (nonVoid && out.size() > bLocals) rawReturn.addAll(out.get(out.size() - 1));
                 continue;
             }
             for (BasicBlock s : succs) {
@@ -167,11 +189,49 @@ public final class CyclicityEffects {
                 if (join(entryState, s, sIn) && queued.add(s)) work.add(s);
             }
         }
+
+        // Finalise return-reach: keep parameter indices and STATIC_TAINT; drop the internal
+        // allocation tokens, but if the returned value reaches a fresh object found cyclic,
+        // surface that as SELF_CYCLIC (audit U3). An already-tagged SELF_CYCLIC (from a callee
+        // that returns a cyclic fresh structure) carries through.
+        for (int t : rawReturn) {
+            if (t == STATIC_TAINT || t == SELF_CYCLIC) returnOut.add(t);
+            else if (allAllocIds.contains(t)) {
+                if (cyclicAllocs.contains(t)) returnOut.add(SELF_CYCLIC);
+            } else {
+                returnOut.add(t);   // a parameter index (≥ 0)
+            }
+        }
+    }
+
+    /**
+     * Unique negative identity token per {@code new} site — distinct from parameter indices
+     * ({@code ≥ 0}) and the {@link #STATIC_TAINT}/{@link #SELF_CYCLIC} sentinels — so a
+     * putfield can tell a value stored into its own fresh object from one stored elsewhere.
+     */
+    private static Map<BytecodeInstruction, Integer> allocIds(CFG cfg) {
+        Map<BytecodeInstruction, Integer> ids = new IdentityHashMap<BytecodeInstruction, Integer>();
+        int next = -1000;
+        for (BasicBlock b : cfg.getBlocks())
+            for (BytecodeInstruction i : b.getInstructions())
+                if (i instanceof NewInstruction) ids.put(i, Integer.valueOf(next--));
+        return ids;
+    }
+
+    /**
+     * Add only caller-visible reach tokens — parameter indices and {@link #STATIC_TAINT} — to
+     * {@code dst}, skipping the internal allocation identities and the {@link #SELF_CYCLIC}
+     * tag (meaningless to a caller's mutated-parameter view).
+     */
+    private static void addReachable(Set<Integer> dst, Set<Integer> src) {
+        for (int t : src) if (t == STATIC_TAINT || t >= 0) dst.add(t);
     }
 
     /** Simulates one block; returns the exit slot-state. Accumulates mutated params. */
     private static List<Set<Integer>> transfer(BasicBlock b, List<Set<Integer>> state,
-            int nLocals, Summary summary, Set<Integer> mutatedOut) {
+            int nLocals, Summary summary, Set<Integer> mutatedOut,
+            Map<BytecodeInstruction, Integer> allocIds, Set<Integer> allAllocIds,
+            Set<Integer> cyclicAllocs) {
         Deque<Set<Integer>> stack = new ArrayDeque<Set<Integer>>();
         int split = Math.min(nLocals, state.size());
         List<Set<Integer>> locals = new ArrayList<Set<Integer>>(state.subList(0, split));
@@ -187,7 +247,12 @@ public final class CyclicityEffects {
                 Set<Integer> v = pop(stack);
                 while (locals.size() <= idx) locals.add(new LinkedHashSet<Integer>());
                 locals.set(idx, v);
-            } else if (instr instanceof NewInstruction || instr instanceof ConstInstruction) {
+            } else if (instr instanceof NewInstruction) {
+                Set<Integer> fresh = new LinkedHashSet<Integer>();
+                Integer id = allocIds.get(instr);
+                if (id != null) fresh.add(id);   // tag this allocation's identity
+                stack.addLast(fresh);
+            } else if (instr instanceof ConstInstruction) {
                 stack.addLast(new LinkedHashSet<Integer>());
             } else if (instr instanceof CatchInstruction) {
                 // Handler entry: discard the stack, push the exception slot (reaches
@@ -210,8 +275,13 @@ public final class CyclicityEffects {
             } else if (instr instanceof GetFieldInstruction) {
                 stack.addLast(new LinkedHashSet<Integer>(pop(stack))); // field reaches receiver's params
             } else if (instr instanceof PutFieldInstruction) {
-                pop(stack);                        // value
-                mutatedOut.addAll(pop(stack));     // writing into receiver mutates its params
+                Set<Integer> value = pop(stack);
+                Set<Integer> recv = pop(stack);
+                // Self-cycle: a value stored into recv that reaches recv's OWN fresh object
+                // makes that object cyclic (e.g. n.next = n) — audit U3.
+                for (int a : recv)
+                    if (allAllocIds.contains(a) && value.contains(a)) cyclicAllocs.add(a);
+                addReachable(mutatedOut, recv);    // writing into receiver mutates its params
             } else if (instr instanceof AddInstruction || instr instanceof SubInstruction
                     || instr instanceof MulInstruction || instr instanceof DivInstruction
                     || instr instanceof ShlInstruction || instr instanceof ShrInstruction
@@ -242,8 +312,8 @@ public final class CyclicityEffects {
                 pop(stack);                                     // index
                 Set<Integer> array = pop(stack);                // array
                 if (((ArrayStoreInstruction) instr).isReferenceElement()) {
-                    mutatedOut.addAll(array);                   // writing mutates the array's params
-                    mutatedOut.addAll(value);
+                    addReachable(mutatedOut, array);            // writing mutates the array's params
+                    addReachable(mutatedOut, value);
                 }
             } else if (instr instanceof GetStaticInstruction) {
                 // A primitive static is an acyclic int; a REFERENCE static may hold an
@@ -260,9 +330,9 @@ public final class CyclicityEffects {
                 for (int i = 0; i < call.getActualCount(); i++) args.add(0, pop(stack));
                 Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
                 if (calleeMut != null) {
-                    for (int j : calleeMut) if (j >= 0 && j < args.size()) mutatedOut.addAll(args.get(j));
+                    for (int j : calleeMut) if (j >= 0 && j < args.size()) addReachable(mutatedOut, args.get(j));
                 } else {
-                    for (Set<Integer> a : args) mutatedOut.addAll(a);  // unknown callee
+                    for (Set<Integer> a : args) addReachable(mutatedOut, a);  // unknown callee
                 }
                 if (!"void".equals(call.getReturnType())) {
                     Set<Integer> res = new LinkedHashSet<Integer>();
@@ -273,6 +343,7 @@ public final class CyclicityEffects {
                         // through unchanged (the callee returns a static-derived value).
                         for (int j : calleeRet) {
                             if (j == STATIC_TAINT) res.add(STATIC_TAINT);
+                            else if (j == SELF_CYCLIC) res.add(SELF_CYCLIC);
                             else if (j >= 0 && j < args.size()) res.addAll(args.get(j));
                         }
                     } else {
