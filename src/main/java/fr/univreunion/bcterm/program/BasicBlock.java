@@ -16,11 +16,11 @@ import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 public final class BasicBlock {
 
     private final int id;
-    private final List<BytecodeInstruction> instructions;
+    private List<BytecodeInstruction> instructions;
 
     public BasicBlock(int id, List<BytecodeInstruction> instructions) {
         this.id = id;
-        this.instructions = Collections.unmodifiableList(instructions);
+        this.instructions = new java.util.ArrayList<>(instructions);
     }
 
     public int getId() {
@@ -28,6 +28,16 @@ public final class BasicBlock {
     }
 
     public List<BytecodeInstruction> getInstructions() {
-        return instructions;
+        return Collections.unmodifiableList(instructions);
+    }
+
+    /**
+     * Replaces this block's instruction list in place, preserving block identity
+     * (and therefore every CFG edge keyed on it). Used by the static-invariant
+     * hoisting pass to capture a loop-stable static field into a synthetic local
+     * and rewrite its reads.
+     */
+    public void replaceInstructions(List<BytecodeInstruction> newInstructions) {
+        this.instructions = new java.util.ArrayList<>(newInstructions);
     }
 }

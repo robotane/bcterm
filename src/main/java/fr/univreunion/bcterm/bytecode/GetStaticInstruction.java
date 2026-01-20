@@ -14,14 +14,24 @@ public final class GetStaticInstruction extends BytecodeInstruction {
     private final boolean primitive;
     /** Declaring class of the static field — its first access triggers that class's {@code <clinit>}. */
     private final String owner;
+    /** Field name (e.g. {@code BOUND}); {@code null} if not recorded. */
+    private final String name;
+    /** JVM field descriptor (e.g. {@code I}); {@code null} if not recorded. */
+    private final String desc;
 
     public GetStaticInstruction(boolean primitive) {
-        this(primitive, null);
+        this(primitive, null, null, null);
     }
 
     public GetStaticInstruction(boolean primitive, String owner) {
+        this(primitive, owner, null, null);
+    }
+
+    public GetStaticInstruction(boolean primitive, String owner, String name, String desc) {
         this.primitive = primitive;
         this.owner = owner;
+        this.name = name;
+        this.desc = desc;
     }
 
     public boolean isPrimitive() {
@@ -31,6 +41,21 @@ public final class GetStaticInstruction extends BytecodeInstruction {
     /** The class whose static field is read ({@code null} if not recorded). */
     public String getOwner() {
         return owner;
+    }
+
+    /** The static field's name ({@code null} if not recorded). */
+    public String getName() {
+        return name;
+    }
+
+    /** The static field's JVM descriptor ({@code null} if not recorded). */
+    public String getDesc() {
+        return desc;
+    }
+
+    /** Stable identity {@code owner.name} of the field, or {@code null} if either part is missing. */
+    public String fieldKey() {
+        return (owner == null || name == null) ? null : owner + "." + name;
     }
 
     @Override

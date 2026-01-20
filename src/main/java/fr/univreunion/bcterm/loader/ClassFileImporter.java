@@ -156,6 +156,7 @@ public final class ClassFileImporter {
         String name = (programName == null || programName.isEmpty()) ? simpleName : programName;
         Program program = new Program(name);
         addClass(program, cn);
+        StaticInvariantHoisting.apply(program);
         injectClinitTriggers(program);
         return program;
     }
@@ -194,6 +195,7 @@ public final class ClassFileImporter {
                 }
             }
         }
+        StaticInvariantHoisting.apply(program);
         injectClinitTriggers(program);
         return program;
     }
@@ -981,10 +983,12 @@ public final class ClassFileImporter {
 
             case Opcodes.GETSTATIC: {
                 FieldInsnNode f = (FieldInsnNode) insn;
-                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)), f.owner);  // internal name (B.1)
+                return new GetStaticInstruction("prim".equals(fieldKind(f.desc)), f.owner, f.name, f.desc);  // internal name (B.1)
             }
-            case Opcodes.PUTSTATIC:
-                return new PutStaticInstruction(((FieldInsnNode) insn).owner);   // internal name (B.1)
+            case Opcodes.PUTSTATIC: {
+                FieldInsnNode f = (FieldInsnNode) insn;
+                return new PutStaticInstruction(f.owner, f.name);   // internal name (B.1)
+            }
 
             // Arrays — Spoto-Mesnard-Payet TOPLAS 2010, footnote 2: an array's
             // path-length is its length.
