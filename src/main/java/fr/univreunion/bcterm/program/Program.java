@@ -28,6 +28,15 @@ public final class Program {
     private final Map<String, Integer> bareNameCounts = new LinkedHashMap<>();
     /** Direct supertypes (superclass + interfaces, simple names) of each loaded class. */
     private final Map<String, List<String>> supertypes = new LinkedHashMap<>();
+    /**
+     * Closure bodies per functional-interface method (audit 1b). Key is the SAM
+     * identity {@code interfaceInternal + "." + name + signature}; value is the set
+     * of {@code lambda$X$N} / method-reference implementation methods built (by some
+     * {@code invokedynamic} in the program) for that SAM. Used as the sound CHA
+     * over-approximation for a functional-interface call whose receiver closure
+     * could not be pinned to a single body by the intra-procedural points-to.
+     */
+    private final Map<String, java.util.LinkedHashSet<String>> lambdaImpls = new LinkedHashMap<>();
     private String mainMethodName;
 
     public Program(String name) {
@@ -183,6 +192,40 @@ public final class Program {
     /** Records a loaded class's direct supertypes (its superclass and interfaces). */
     public void addSupertypes(String cls, List<String> directSupertypes) {
         supertypes.put(cls, new ArrayList<>(directSupertypes));
+    }
+
+    /**
+     * Records that some {@code invokedynamic} builds a closure implementing the SAM
+     * {@code interfaceInternal.name+signature} with body {@code implMethodKey} (a
+     * {@code cls.name+sig} method key). Feeds {@link #lambdaImplementationsFor}.
+     */
+    public void registerLambdaImpl(String interfaceInternal, String name, String signature,
+                                   String implMethodKey) {
+        lambdaImpls.computeIfAbsent(interfaceInternal + "." + name + signature,
+                k -> new java.util.LinkedHashSet<>()).add(implMethodKey);
+    }
+
+    /**
+     * Every loaded closure body that could satisfy a functional-interface call to
+     * {@code staticType.name+signature} — i.e. registered for that SAM on any loaded
+     * subtype of {@code staticType}. The sound CHA over-approximation for a call
+     * whose receiver closure was not pinned to a single body (escaped lambda).
+     */
+    public List<Method> lambdaImplementationsFor(String staticType, String name, String signature) {
+        String sig = signature == null ? "" : signature;
+        List<Method> impls = new ArrayList<>();
+        for (Map.Entry<String, java.util.LinkedHashSet<String>> e : lambdaImpls.entrySet()) {
+            int dot = e.getKey().indexOf('.');
+            String itf = e.getKey().substring(0, dot);
+            String samNameSig = e.getKey().substring(dot + 1);
+            if (!samNameSig.equals(name + sig)) continue;
+            if (!isSubtype(itf, staticType)) continue;
+            for (String key : e.getValue()) {
+                Method m = methods.get(key);
+                if (m != null && m.getStartBlock() != null) impls.add(m);
+            }
+        }
+        return impls;
     }
 
     /** True iff {@code sub} equals {@code sup} or transitively extends/implements it. */

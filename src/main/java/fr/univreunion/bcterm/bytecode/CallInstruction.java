@@ -33,6 +33,16 @@ public final class CallInstruction extends BytecodeInstruction {
     /** {@code true} for {@code invokevirtual}/{@code invokeinterface} — runtime dispatch (CHA applies). */
     private final boolean virtual;
 
+    /**
+     * When the receiver is a closure whose implementation method was resolved by the
+     * intra-procedural lambda points-to ({@code LambdaLinks}, audit 1b), the exact
+     * {@code lambda$X$N} / method-reference body this functional-interface call
+     * dispatches to: {@code [ownerInternal, name, signature]} in BCTerm form. Null
+     * unless the closure identity is unambiguous at this site. The resolver uses it
+     * for a single precise divergent edge instead of the CHA over-approximation.
+     */
+    private String[] lambdaImpl;
+
     public CallInstruction(String callString) {
         this(callString, false, false);
     }
@@ -116,6 +126,20 @@ public final class CallInstruction extends BytecodeInstruction {
     /** {@code true} for a dynamically-dispatched call ({@code invokevirtual}/{@code invokeinterface}). */
     public boolean isVirtual() {
         return virtual;
+    }
+
+    /**
+     * Pin this functional-interface call to the closure body its receiver provably
+     * holds (audit 1b). {@code owner} is the internal class name, {@code signature}
+     * the BCTerm form (e.g. {@code "(int):int"}).
+     */
+    public void setLambdaImpl(String owner, String name, String signature) {
+        this.lambdaImpl = new String[] { owner, name, signature };
+    }
+
+    /** The resolved closure body {@code [ownerInternal, name, signature]}, or {@code null}. */
+    public String[] getLambdaImpl() {
+        return lambdaImpl;
     }
 
     /**

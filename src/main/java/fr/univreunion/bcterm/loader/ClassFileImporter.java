@@ -237,7 +237,12 @@ public final class ClassFileImporter {
             // imported (so it is reported and its calls are seen) but marked
             // unsupported, which makes its verdict UNKNOWN and skips its CLP/ITS body.
             java.util.LinkedHashSet<String> unsupportedOps = new java.util.LinkedHashSet<>();
-            CFG cfg = buildCFG(mn, unsupportedOps, ownerInternal);
+            // Lambda points-to (audit 1b): resolve each functional-interface call whose
+            // receiver is a local closure to its lambda$X$N body, and register every
+            // closure-creating invokedynamic so escaped lambdas keep a sound CHA fallback.
+            Map<AbstractInsnNode, LambdaLinks.ImplRef> lambdaLinks = LambdaLinks.analyze(mn, ownerInternal);
+            registerLambdaImpls(mn, program);
+            CFG cfg = buildCFG(mn, unsupportedOps, ownerInternal, lambdaLinks);
             if (cfg != null && !cfg.getBlocks().isEmpty()) {
                 String sig = buildSignature(mn.desc);
                 String returnType = parseReturnType(sig);
@@ -282,7 +287,29 @@ public final class ClassFileImporter {
     // CFG construction — six phases
     // -------------------------------------------------------------------------
 
-    private static CFG buildCFG(MethodNode mn, Set<String> unsupportedOps, String ownerInternal) {
+    /**
+     * Register every closure built by a LambdaMetafactory {@code invokedynamic} in
+     * {@code mn} under the SAM it implements, so a functional-interface call whose
+     * receiver could not be pinned to one body still enumerates them (sound CHA
+     * fallback for audit 1b). The SAM is the indy's produced interface + name +
+     * erased descriptor ({@code bsmArgs[0]}); the body is the implementation handle.
+     */
+    private static void registerLambdaImpls(MethodNode mn, Program program) {
+        for (AbstractInsnNode insn : mn.instructions) {
+            if (!(insn instanceof InvokeDynamicInsnNode)) continue;
+            InvokeDynamicInsnNode indy = (InvokeDynamicInsnNode) insn;
+            if (!LambdaLinks.isLambdaFactory(indy)) continue;
+            LambdaLinks.ImplRef impl = LambdaLinks.implOf(indy);
+            if (impl == null || indy.bsmArgs.length == 0 || !(indy.bsmArgs[0] instanceof Type)) continue;
+            String itf = Type.getReturnType(indy.desc).getInternalName();
+            String samSig = buildSignature(((Type) indy.bsmArgs[0]).getDescriptor());
+            String implKey = impl.ownerInternal + "." + impl.name + buildSignature(impl.jvmDesc);
+            program.registerLambdaImpl(itf, indy.name, samSig, implKey);
+        }
+    }
+
+    private static CFG buildCFG(MethodNode mn, Set<String> unsupportedOps, String ownerInternal,
+            Map<AbstractInsnNode, LambdaLinks.ImplRef> lambdaLinks) {
 
         // Resolve the category-1/category-2 form of the ambiguous dup opcodes
         // (dup2 / dup_x2 / dup2_x1 / dup2_x2) from the verifier frames — only when one
@@ -583,6 +610,14 @@ public final class ClassFileImporter {
                     translated = translate(insn);
                 }
                 if (translated != null) {
+                    // Pin a functional-interface call to the closure body its receiver
+                    // provably holds (audit 1b), so the resolver emits one precise
+                    // divergent edge into lambda$X$N instead of the CHA sink.
+                    LambdaLinks.ImplRef impl = lambdaLinks.get(insn);
+                    if (impl != null && translated instanceof CallInstruction) {
+                        ((CallInstruction) translated).setLambdaImpl(
+                                impl.ownerInternal, impl.name, buildSignature(impl.jvmDesc));
+                    }
                     bcInstrs.add(translated);
                 } else if (insn.getOpcode() >= 0 && !isBenignNull(insn)) {
                     // A real opcode translate cannot model — record it so the method

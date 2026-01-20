@@ -306,6 +306,11 @@ public final class ClpPlExporter {
             @Override
             public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
                                                            List<String> callArgs, NC ncBefore, Sh shBefore) {
+                // Lambda points-to (audit 1b): the receiver is a closure pinned to one
+                // body, so dispatch precisely to it rather than to the body-less
+                // functional-interface method (a terminating sink).
+                Method lambda = lambdaImplMethod(call);
+                if (lambda != null) return targetFor(lambda, callArgs, ncBefore, shBefore);
                 Method callee = program.resolve(call.getImplementationClasses(),
                         call.getMethodName(), call.getSignature());
                 if (callee == null) {
@@ -322,15 +327,29 @@ public final class ClpPlExporter {
             @Override
             public List<ClpPlRelationBuilder.CallTarget> resolveAll(Method caller, CallInstruction call,
                     List<String> callArgs, NC ncBefore, Sh shBefore) {
+                // Lambda points-to (audit 1b): a pinned closure has exactly one body.
+                Method lambda = lambdaImplMethod(call);
+                if (lambda != null) {
+                    return java.util.Collections.singletonList(
+                            targetFor(lambda, callArgs, ncBefore, shBefore));
+                }
                 // CHA: a virtual call dispatches at runtime to ANY concrete override
                 // among loaded subtypes of the receiver's static type. Enumerate them
                 // all so a possibly-diverging implementation keeps its divergent clause
                 // (sound) — instead of collapsing to the (often abstract, body-less)
                 // statically-declared method, which models the call as terminating.
+                // A functional-interface call also reaches any closure built for that
+                // SAM (lambdaImplementationsFor) — the sound fallback for an escaped
+                // lambda the intra-procedural points-to could not pin (audit 1b).
                 if (call.isVirtual() && !call.getImplementationClasses().isEmpty()) {
                     String staticType = call.getImplementationClasses().get(0);
-                    List<Method> impls = program.concreteImplementations(
-                            staticType, call.getMethodName(), call.getSignature());
+                    List<Method> impls = new java.util.ArrayList<Method>(
+                            program.concreteImplementations(
+                                    staticType, call.getMethodName(), call.getSignature()));
+                    for (Method lam : program.lambdaImplementationsFor(
+                            staticType, call.getMethodName(), call.getSignature())) {
+                        if (!impls.contains(lam)) impls.add(lam);
+                    }
                     if (!impls.isEmpty()) {
                         List<ClpPlRelationBuilder.CallTarget> targets =
                                 new java.util.ArrayList<ClpPlRelationBuilder.CallTarget>();
@@ -342,6 +361,13 @@ public final class ClpPlExporter {
                 }
                 return java.util.Collections.singletonList(
                         resolve(caller, call, callArgs, ncBefore, shBefore));
+            }
+
+            /** The closure body this call was pinned to by the lambda points-to, or null. */
+            private Method lambdaImplMethod(CallInstruction call) {
+                String[] impl = call.getLambdaImpl();
+                if (impl == null) return null;
+                return program.resolve(java.util.Collections.singletonList(impl[0]), impl[1], impl[2]);
             }
 
             private ClpPlRelationBuilder.CallTarget targetFor(Method callee,
