@@ -37,14 +37,17 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  *          → TERMINATES / UNKNOWN per method
  * </pre>
  *
- * <p>Usage: {@code bcterm <Example.class> [method] [--cti|--irankfinder|--ranking|--portfolio] [--koat]}
+ * <p>Usage: {@code bcterm <Example.class> [method] [--ranking|--portfolio|--cti|--irankfinder] [--koat]}
  * <ul>
- *   <li>{@code --portfolio} (default): the in-house Farkas/ADFG ranking
- *       synthesiser, then iRankFinder, then the affine CLP(PL) backend (cTI),
- *       reporting a method TERMINATES as soon as a backend proves it.</li>
- *   <li>{@code --cti}: cTI only (the paper-faithful CLP(PL) backend).</li>
+ *   <li>{@code --ranking} (default): the in-house Farkas/ADFG lexicographic ranking
+ *       synthesiser only (RaTI) — sound and self-contained (no external tool). It is
+ *       the sole default backend: across the TPDB/Julia09 corpus it proves at least as
+ *       much as the affine CLP(PL) backend on every case, so the latter is not needed.</li>
+ *   <li>{@code --portfolio}: the in-house ranking, then iRankFinder, then the affine
+ *       CLP(PL) backend, reporting a method TERMINATES as soon as a backend proves it
+ *       (opt-in; the CLP(PL) fallback is not exercised by the default path).</li>
+ *   <li>{@code --cti}: the affine CLP(PL) backend only (opt-in, paper-faithful).</li>
  *   <li>{@code --irankfinder}: iRankFinder only (external ranking backend, needs Docker).</li>
- *   <li>{@code --ranking}: in-house Farkas/ADFG lexicographic ranking only (no external tool).</li>
  *   <li>{@code --koat}: also write each method's KoAT-format ITS next to the .class.</li>
  * </ul>
  * The CLP(PL) source is always written to a {@code .pl} next to the {@code .class}.
@@ -57,7 +60,10 @@ public final class Main {
 
     public static void main(String[] args) throws IOException {
         String classArg = null, methodFilter = null;
-        Backend backend = Backend.PORTFOLIO;
+        // Default: RaTI (in-house ranking) ALONE. It dominates the affine CLP(PL)
+        // backend across the TPDB/Julia09 corpus, so it is the sole default; cTI and
+        // the portfolio remain available opt-in (--cti / --portfolio).
+        Backend backend = Backend.RANKING;
         boolean dumpKoat = false;
         boolean complexity = false;
         boolean crossCheck = false;
@@ -76,7 +82,7 @@ public final class Main {
         }
         if (classArg == null) {
             System.err.println("Usage: bcterm <Example.class> [method] "
-                    + "[--cti|--irankfinder|--ranking|--portfolio] [--koat] [--complexity]");
+                    + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity]");
             System.exit(64);
         }
         File classFile = new File(classArg);
