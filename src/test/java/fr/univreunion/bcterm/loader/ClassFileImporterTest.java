@@ -60,6 +60,28 @@ public class ClassFileImporterTest {
     }
 
     // -----------------------------------------------------------------------
+    // Nested-companion loading (single-class artefact fix)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Loading a single {@code .class} must also pull in its nested companions
+     * ({@code Outer$Inner.class}) beside it, so a call to a nested method is an
+     * in-program callee rather than an open-world one. Without this, a single-class
+     * run treats e.g. {@code ListWalkProbe$Node.recv()} as an unknown library callee
+     * and conservatively havocs the receiver's path length, diverging from the
+     * whole-jar view. {@code ListWalkProbe} declares the nested {@code Node} with a
+     * {@code recv()} method.
+     */
+    @Test
+    public void testNestedCompanion_isLoadedWithOuter() throws Exception {
+        File f = new File(BASE + "ListWalkProbe.class");
+        org.junit.Assume.assumeTrue("ListWalkProbe.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        assertTrue("loading ListWalkProbe.class must also load nested Node.recv()",
+                p.getMethods().containsKey("recv"));
+    }
+
+    // -----------------------------------------------------------------------
     // Sharing
     // -----------------------------------------------------------------------
 

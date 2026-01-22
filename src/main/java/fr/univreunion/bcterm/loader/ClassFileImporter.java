@@ -5,7 +5,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,6 +16,7 @@ import java.util.Set;
 import java.util.logging.Logger;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
@@ -28,6 +31,7 @@ import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MultiANewArrayInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -136,12 +140,151 @@ public final class ClassFileImporter {
         if (fileName.endsWith(".jar")) {
             return fromJar(classFile);          // whole-program load
         }
-        String programName = fileName.endsWith(".class")
-                ? fileName.substring(0, fileName.length() - 6)
-                : fileName;
-        try (InputStream is = new FileInputStream(classFile)) {
-            return fromStream(programName, is);
+        if (!fileName.endsWith(".class")) {
+            try (InputStream is = new FileInputStream(classFile)) {
+                return fromStream(fileName, is);
+            }
         }
+        String programName = fileName.substring(0, fileName.length() - 6);
+        ClassNode main = readClassNode(classFile);
+        Program program = new Program(programName);
+
+        // Application extraction (JULIA, Spoto-Mesnard-Payet; reachability à la
+        // Palsberg-Schwartzbach 1991). Analysing one class soundly needs every
+        // APPLICATION class it can reach — a separate-file list {@code Node}, a helper,
+        // a supertype, a nested {@code Outer$Inner} — not just the named file. A call
+        // into a NOT-loaded application class is otherwise treated as an open-world
+        // library callee, which conservatively havocs its reference actuals' path
+        // length (the receiver of {@code p.next()}/{@code p.receive(..)}) and turns a
+        // provable list traversal UNKNOWN — a chargement artefact absent from the
+        // whole-jar load. We load the transitive closure of referenced types that
+        // exist under the classpath ROOT inferred from the named file; a referenced
+        // type ABSENT from the root ({@code java.*}, external libraries) is the
+        // application/library boundary and stays open-world by design.
+        File root = classpathRoot(classFile, main.name);
+        Map<String, ClassNode> loaded = new LinkedHashMap<String, ClassNode>();
+        loaded.put(main.name, main);
+        Deque<String> work = new ArrayDeque<String>();
+        referencedClasses(main, work);
+        while (!work.isEmpty()) {
+            String internal = work.poll();
+            if (loaded.containsKey(internal) || isLibraryClass(internal) || root == null) continue;
+            File cf = new File(root, internal + ".class");
+            if (!cf.isFile()) continue;          // library boundary: not an application class
+            try {
+                ClassNode cn = readClassNode(cf);
+                loaded.put(internal, cn);
+                referencedClasses(cn, work);
+            } catch (Exception e) {
+                logger.warning("Skipping reachable class " + internal + " — " + e.getMessage());
+            }
+        }
+        for (ClassNode cn : loaded.values()) {   // main first (insertion order)
+            try {
+                addClass(program, cn);
+            } catch (Exception e) {
+                logger.warning("Skipping class " + cn.name + " — " + e.getMessage());
+            }
+        }
+        StaticInvariantHoisting.apply(program);
+        injectClinitTriggers(program);
+        return program;
+    }
+
+    /** Parses a {@code .class} file into an ASM {@link ClassNode} (debug/frames skipped). */
+    private static ClassNode readClassNode(File classFile) throws IOException {
+        try (InputStream is = new FileInputStream(classFile)) {
+            ClassNode cn = new ClassNode();
+            new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            return cn;
+        }
+    }
+
+    /**
+     * The classpath root for application extraction: the directory under which a
+     * class's {@code .class} file sits at {@code <internalName>.class}. Inferred by
+     * stripping that suffix from the named file's path; falls back to the file's own
+     * directory when the layout does not match (default package, renamed file).
+     */
+    private static File classpathRoot(File classFile, String internalName) {
+        String abs = classFile.getAbsolutePath();
+        String suffix = internalName.replace('/', File.separatorChar) + ".class";
+        if (abs.endsWith(suffix)) {
+            String r = abs.substring(0, abs.length() - suffix.length());
+            return new File(r.isEmpty() ? "." : r);
+        }
+        return classFile.getAbsoluteFile().getParentFile();
+    }
+
+    /** JDK / runtime classes never live under the application root — skip the probe. */
+    private static boolean isLibraryClass(String internal) {
+        return internal.startsWith("java/") || internal.startsWith("javax/")
+                || internal.startsWith("jdk/") || internal.startsWith("sun/")
+                || internal.startsWith("com/sun/");
+    }
+
+    /** Adds every class internal name {@code cn} references (supertypes, descriptors, instruction operands) to {@code work}. */
+    private static void referencedClasses(ClassNode cn, Deque<String> work) {
+        if (cn.superName != null) work.add(cn.superName);
+        if (cn.interfaces != null) work.addAll(cn.interfaces);
+        if (cn.fields != null) {
+            for (FieldNode f : cn.fields) addDescriptorClasses(f.desc, work);
+        }
+        if (cn.methods == null) return;
+        for (MethodNode m : cn.methods) {
+            addDescriptorClasses(m.desc, work);
+            if (m.instructions == null) continue;
+            for (AbstractInsnNode in = m.instructions.getFirst(); in != null; in = in.getNext()) {
+                if (in instanceof MethodInsnNode) {
+                    MethodInsnNode mi = (MethodInsnNode) in;
+                    addInternalName(mi.owner, work);
+                    addDescriptorClasses(mi.desc, work);
+                } else if (in instanceof FieldInsnNode) {
+                    FieldInsnNode fi = (FieldInsnNode) in;
+                    addInternalName(fi.owner, work);
+                    addDescriptorClasses(fi.desc, work);
+                } else if (in instanceof TypeInsnNode) {
+                    addInternalName(((TypeInsnNode) in).desc, work);
+                } else if (in instanceof MultiANewArrayInsnNode) {
+                    addDescriptorClasses(((MultiANewArrayInsnNode) in).desc, work);
+                } else if (in instanceof LdcInsnNode) {
+                    Object c = ((LdcInsnNode) in).cst;
+                    if (c instanceof Type) addDescriptorClasses(((Type) c).getDescriptor(), work);
+                } else if (in instanceof InvokeDynamicInsnNode) {
+                    InvokeDynamicInsnNode id = (InvokeDynamicInsnNode) in;
+                    addDescriptorClasses(id.desc, work);
+                    if (id.bsmArgs != null) {
+                        for (Object a : id.bsmArgs) {
+                            if (a instanceof Type) addDescriptorClasses(((Type) a).getDescriptor(), work);
+                            else if (a instanceof Handle) addInternalName(((Handle) a).getOwner(), work);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Adds an instruction-operand owner (an internal name, or an array descriptor for array ops). */
+    private static void addInternalName(String owner, Deque<String> work) {
+        if (owner == null || owner.isEmpty()) return;
+        if (owner.charAt(0) == '[') { addDescriptorClasses(owner, work); return; }
+        work.add(owner);
+    }
+
+    /** Adds the object-type internal names mentioned in a field/method/type descriptor. */
+    private static void addDescriptorClasses(String desc, Deque<String> work) {
+        if (desc == null || desc.isEmpty()) return;
+        if (desc.charAt(0) == '(') {            // method descriptor
+            for (Type t : Type.getArgumentTypes(desc)) addObjectType(t, work);
+            addObjectType(Type.getReturnType(desc), work);
+        } else {
+            addObjectType(Type.getType(desc), work);
+        }
+    }
+
+    private static void addObjectType(Type t, Deque<String> work) {
+        if (t.getSort() == Type.ARRAY) t = t.getElementType();
+        if (t.getSort() == Type.OBJECT) work.add(t.getInternalName());
     }
 
     public static Program fromBytes(String programName, byte[] classBytes) throws IOException {

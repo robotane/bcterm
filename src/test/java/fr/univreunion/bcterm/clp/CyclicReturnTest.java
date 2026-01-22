@@ -64,4 +64,16 @@ public class CyclicReturnTest {
         assertEquals("a loop-built list returned then stored in a field and walked must be provable",
                 TerminationResult.TERMINATES, prove("mainField"));
     }
+
+    @Test(timeout = 120000)
+    public void instanceCallOnTraversalReceiverDoesNotBlockWalk() throws Exception {
+        // walkLocalRecv calls the nested Node.recv() ON the cursor each iteration.
+        // recv() mutates nothing, so the cursor's path-length decrease must survive
+        // the call. This requires the nested Node companion to be loaded by the
+        // single-class import (else recv() is an open-world callee that havocs the
+        // receiver) — the chargement-artefact fix in ClassFileImporter.fromFile.
+        assertEquals("an in-program instance call on the traversal cursor whose callee "
+                        + "mutates nothing must not havoc the cursor's path length",
+                TerminationResult.TERMINATES, prove("walkLocalRecv"));
+    }
 }
