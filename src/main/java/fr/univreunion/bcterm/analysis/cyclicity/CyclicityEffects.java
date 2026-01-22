@@ -42,6 +42,7 @@ import fr.univreunion.bcterm.bytecode.StackShuffleInstruction;
 import fr.univreunion.bcterm.bytecode.PopInstruction;
 import fr.univreunion.bcterm.bytecode.PutFieldInstruction;
 import fr.univreunion.bcterm.bytecode.StoreInstruction;
+import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
 import fr.univreunion.bcterm.program.Method;
@@ -164,6 +165,21 @@ public final class CyclicityEffects {
         Set<Integer> cyclicAllocs = new LinkedHashSet<Integer>();
         Set<Integer> rawReturn = new LinkedHashSet<Integer>();
 
+        // Sharing gate for the self-cycle test (precision).
+        // A `new` in a loop is ONE allocation site, so a prepend `x.next = head` (distinct
+        // fresh nodes) intersects allocation identities exactly like a true self-cycle
+        // `n.next = n` — over-tagging the returned acyclic list SELF_CYCLIC. A real cycle
+        // needs `value` to reach `recv`, which implies they may-share; so the putfield only
+        // marks an allocation cyclic when recv and value are NOT proven disjoint. Sound:
+        // sharing is a may-analysis (untracked ⇒ treated as sharing); if it is unavailable
+        // the gate is open (flag as before). Mirrors the intraprocedural getfield handling.
+        BytecodeSharingAnalysis.Result sharing;
+        try {
+            sharing = BytecodeSharingAnalysis.analyze(m, n);
+        } catch (RuntimeException unavailable) {
+            sharing = null;
+        }
+
         Deque<BasicBlock> work = new ArrayDeque<BasicBlock>();
         work.add(entry);
         Set<BasicBlock> queued = new HashSet<BasicBlock>();
@@ -177,7 +193,7 @@ public final class CyclicityEffects {
             int[] bf = frameAt.get(b);
             int bLocals = bf == null ? in.size() : bf[0];
             List<Set<Integer>> out = transfer(b, copy(in), bLocals, summary, mutatedOut,
-                    allocIds, allAllocIds, cyclicAllocs);
+                    allocIds, allAllocIds, cyclicAllocs, sharing);
 
             Set<BasicBlock> succs = cfg.successorsOf(b);
             if (succs.isEmpty()) {
@@ -231,13 +247,15 @@ public final class CyclicityEffects {
     private static List<Set<Integer>> transfer(BasicBlock b, List<Set<Integer>> state,
             int nLocals, Summary summary, Set<Integer> mutatedOut,
             Map<BytecodeInstruction, Integer> allocIds, Set<Integer> allAllocIds,
-            Set<Integer> cyclicAllocs) {
+            Set<Integer> cyclicAllocs, BytecodeSharingAnalysis.Result sharing) {
         Deque<Set<Integer>> stack = new ArrayDeque<Set<Integer>>();
         int split = Math.min(nLocals, state.size());
         List<Set<Integer>> locals = new ArrayList<Set<Integer>>(state.subList(0, split));
         for (int i = split; i < state.size(); i++) stack.addLast(state.get(i));
 
-        for (BytecodeInstruction instr : b.getInstructions()) {
+        List<BytecodeInstruction> instrs = b.getInstructions();
+        for (int ii = 0; ii < instrs.size(); ii++) {
+            BytecodeInstruction instr = instrs.get(ii);
             if (instr instanceof LoadInstruction) {
                 int idx = ((LoadInstruction) instr).getIndex();
                 stack.addLast(idx < locals.size() ? new LinkedHashSet<Integer>(locals.get(idx))
@@ -278,9 +296,15 @@ public final class CyclicityEffects {
                 Set<Integer> value = pop(stack);
                 Set<Integer> recv = pop(stack);
                 // Self-cycle: a value stored into recv that reaches recv's OWN fresh object
-                // makes that object cyclic (e.g. n.next = n) — audit U3.
-                for (int a : recv)
-                    if (allAllocIds.contains(a) && value.contains(a)) cyclicAllocs.add(a);
+                // makes that object cyclic (e.g. n.next = n) — audit U3. But a `new` in a loop
+                // is one allocation site, so a prepend `x.next = head` (distinct fresh nodes)
+                // intersects identities just like a real self-cycle. A cycle needs `value` to
+                // reach `recv`, which implies they may-share; skip the tag when sharing PROVES
+                // them disjoint (sharing is a sound may-analysis; unavailable ⇒ keep tagging).
+                boolean mayShare = sharing == null || sharing.valueMayShareReceiver(b, ii);
+                if (mayShare)
+                    for (int a : recv)
+                        if (allAllocIds.contains(a) && value.contains(a)) cyclicAllocs.add(a);
                 addReachable(mutatedOut, recv);    // writing into receiver mutates its params
             } else if (instr instanceof AddInstruction || instr instanceof SubInstruction
                     || instr instanceof MulInstruction || instr instanceof DivInstruction

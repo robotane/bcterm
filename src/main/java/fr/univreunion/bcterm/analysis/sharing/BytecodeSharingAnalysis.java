@@ -101,7 +101,7 @@ public final class BytecodeSharingAnalysis {
                 if (in == null || frame == null) continue;
 
                 Transfer out = transfer(block.getInstructions(), frame[0], frame[1],
-                        in, null, null, null);
+                        in, null, null, null, null);
                 for (BasicBlock succ : cfg.successorsOf(block)) {
                     int[] succFrame = frameAt.get(succ);
                     if (succFrame == null) continue;
@@ -121,6 +121,8 @@ public final class BytecodeSharingAnalysis {
         Map<BasicBlock, List<Sh>> after = new LinkedHashMap<BasicBlock, List<Sh>>();
         Map<BasicBlock, List<Set<String>>> fieldWriteAffected =
                 new LinkedHashMap<BasicBlock, List<Set<String>>>();
+        Map<BasicBlock, List<Boolean>> valueSharesRecv =
+                new LinkedHashMap<BasicBlock, List<Boolean>>();
         for (BasicBlock block : blocks) {
             Sh in = entry.get(block);
             int[] frame = frameAt.get(block);
@@ -128,14 +130,16 @@ public final class BytecodeSharingAnalysis {
             List<Sh> states = new ArrayList<Sh>();
             List<Sh> afterStates = new ArrayList<Sh>();
             List<Set<String>> affected = new ArrayList<Set<String>>();
+            List<Boolean> vsr = new ArrayList<Boolean>();
             transfer(block.getInstructions(), frame[0], frame[1],
-                    in, states, afterStates, affected);
+                    in, states, afterStates, affected, vsr);
             before.put(block, Collections.unmodifiableList(states));
             after.put(block, Collections.unmodifiableList(afterStates));
             fieldWriteAffected.put(block, Collections.unmodifiableList(affected));
+            valueSharesRecv.put(block, Collections.unmodifiableList(vsr));
         }
 
-        return new Result(entry, before, after, fieldWriteAffected);
+        return new Result(entry, before, after, fieldWriteAffected, valueSharesRecv);
     }
 
     private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
@@ -216,7 +220,8 @@ public final class BytecodeSharingAnalysis {
 
     private static Transfer transfer(List<BytecodeInstruction> instrs, int nLocals, int mStack,
                                      Sh in, List<Sh> before, List<Sh> after,
-                                     List<Set<String>> fieldWriteAffected) {
+                                     List<Set<String>> fieldWriteAffected,
+                                     List<Boolean> valueSharesRecv) {
         Frame frame = new Frame(nLocals, mStack);
         Sh sh = in;
 
@@ -225,10 +230,37 @@ public final class BytecodeSharingAnalysis {
             if (fieldWriteAffected != null) {
                 fieldWriteAffected.add(putFieldAffected(instr, frame, sh));
             }
+            if (valueSharesRecv != null) {
+                valueSharesRecv.add(putFieldValueSharesReceiver(instr, frame, sh));
+            }
             sh = apply(instr, frame, sh);
             if (after != null) after.add(sh);
         }
         return new Transfer(frame, sh);
+    }
+
+    /**
+     * For a {@code putfield}, whether the stored value may-share the receiver under
+     * {@code sh} (the state BEFORE the write) — {@code true} (conservative) for any
+     * other instruction or when an operand is missing. A real self-cycle
+     * {@code recv.f = value} needs value to reach recv, which implies they may-share;
+     * the cyclicity-effects self-cycle tag is gated on this so a fresh-node prepend
+     * {@code x.next = head} (distinct nodes from one loop allocation site) is not
+     * mistaken for a cycle.
+     */
+    private static Boolean putFieldValueSharesReceiver(BytecodeInstruction instr, Frame frame, Sh sh) {
+        if (!(instr instanceof PutFieldInstruction)) return Boolean.TRUE;
+        String[] stack = frame.stack.toArray(new String[0]);
+        if (stack.length < 2) return Boolean.TRUE;
+        String value = stack[stack.length - 1];
+        String receiver = stack[stack.length - 2];
+        // shares() is reflexive (varsSharingWith always includes the query name), so a true
+        // self-cycle recv.f = recv (same operand) and any sharing pair stay TRUE. An untracked
+        // operand is a freshly-allocated, not-yet-linked node — genuinely disjoint — so it
+        // correctly yields FALSE. The consumer (CyclicityEffects) acts on this only when recv
+        // and value both reach a LOCAL `new` site, where operands are exactly such fresh nodes
+        // (getfield results are tracked via fieldReadSharing), so the answer is reliable.
+        return Boolean.valueOf(shares(sh, value, receiver));
     }
 
     private static Set<String> putFieldAffected(BytecodeInstruction instr, Frame frame, Sh sh) {
@@ -598,11 +630,13 @@ public final class BytecodeSharingAnalysis {
         private final Map<BasicBlock, List<Sh>> beforeInstruction;
         private final Map<BasicBlock, List<Sh>> afterInstruction;
         private final Map<BasicBlock, List<Set<String>>> fieldWriteAffected;
+        private final Map<BasicBlock, List<Boolean>> valueSharesRecv;
 
         private Result(Map<BasicBlock, Sh> entrySharing,
                        Map<BasicBlock, List<Sh>> beforeInstruction,
                        Map<BasicBlock, List<Sh>> afterInstruction,
-                       Map<BasicBlock, List<Set<String>>> fieldWriteAffected) {
+                       Map<BasicBlock, List<Set<String>>> fieldWriteAffected,
+                       Map<BasicBlock, List<Boolean>> valueSharesRecv) {
             this.entrySharing = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, Sh>(entrySharing));
             this.beforeInstruction = Collections.unmodifiableMap(
@@ -611,13 +645,29 @@ public final class BytecodeSharingAnalysis {
                     new LinkedHashMap<BasicBlock, List<Sh>>(afterInstruction));
             this.fieldWriteAffected = Collections.unmodifiableMap(
                     new LinkedHashMap<BasicBlock, List<Set<String>>>(fieldWriteAffected));
+            this.valueSharesRecv = Collections.unmodifiableMap(
+                    new LinkedHashMap<BasicBlock, List<Boolean>>(valueSharesRecv));
         }
 
         static Result empty() {
             return new Result(Collections.<BasicBlock, Sh>emptyMap(),
                     Collections.<BasicBlock, List<Sh>>emptyMap(),
                     Collections.<BasicBlock, List<Sh>>emptyMap(),
-                    Collections.<BasicBlock, List<Set<String>>>emptyMap());
+                    Collections.<BasicBlock, List<Set<String>>>emptyMap(),
+                    Collections.<BasicBlock, List<Boolean>>emptyMap());
+        }
+
+        /**
+         * For the {@code putfield} at {@code (block, instructionIndex)}, whether the stored
+         * value may-share the receiver (the self-cycle precondition). {@code true}
+         * (conservative) for any non-putfield instruction or when unavailable.
+         */
+        public boolean valueMayShareReceiver(BasicBlock block, int instructionIndex) {
+            List<Boolean> states = valueSharesRecv.get(block);
+            if (states == null || instructionIndex < 0 || instructionIndex >= states.size()) {
+                return true;
+            }
+            return states.get(instructionIndex).booleanValue();
         }
 
         public Sh entrySharing(BasicBlock block) {
