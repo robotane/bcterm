@@ -487,14 +487,19 @@ public final class Main {
             boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                     its.its, its.entryByMethod.get(name));
-            // Disagreement channel: only meaningful when the affine backend reports
-            // TERMINATES (the default, UNCONDITIONAL predicate — a conditional/acyclic-
-            // input proof is NOT contradicted by a full-ITS non-termination witness,
-            // and affineYes here uses that default predicate, so it is excluded by
-            // construction). A sound prover proving the SAME ITS non-terminating
-            // disagrees with it. RaTI's recurrent-set engine fires on these ITSs where
-            // iRF's is inert; both are consulted (either witness suffices).
-            boolean disagreement = affineYes
+            // Disagreement channel: meaningful when SOME backend reports the method
+            // TERMINATES on its default, UNCONDITIONAL predicate (a conditional/acyclic-
+            // input proof is NOT contradicted by a full-ITS non-termination witness —
+            // affineYes and soundYes both use the default entry here, so conditional
+            // proofs are excluded by construction). A sound prover proving the SAME ITS
+            // non-terminating disagrees with that YES. We trigger on soundYes too, not
+            // only affineYes: RaTI proves strictly more than cTI, so the RaTI-only YESs
+            // (the ones most exposed to a RaTI-specific unsoundness) would otherwise
+            // never receive the non-termination probe. RaTI's recurrent-set engine fires
+            // on these ITSs where iRF's is inert; both are consulted (either witness
+            // suffices), including RaTI proving non-terminating an ITS it just ranked —
+            // an internal contradiction worth flagging loudest.
+            boolean disagreement = (affineYes || soundYes)
                     && (proveRatiNonTerm(rati, its, name)
                         || proveIrfNonTerm(irf, its, name, irfAvailable));
 

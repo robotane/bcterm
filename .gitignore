@@ -44,6 +44,9 @@ build/
 # Generated CLP(PL) and extracted class dirs from running BCTerm on the corpus
 benchmarks/**/*.pl
 benchmarks/**/*_classes/
+benchmarks/**/*.koat.d/
+# Cross-check / soundness sweep output (reproducible via the sweep scripts)
+benchmarks/xcheck_out/
 # Figure-16 reconstructions: build outputs (reproducible via examples/fig16/build.sh)
 examples/fig16/classes/
 examples/fig16/jars/
