@@ -32,7 +32,13 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RatiProver {
 
-    private static final int TIMEOUT_SECONDS = 60;
+    // 120s, not 60s: the disequality-split ITS (a while(x!=t) loop emits both convex
+    // sign-halves) gives RaTI a few extra transitions per split, and the in-house
+    // invariant prune drops only the unreachable ones — a genuinely slow nested-loop
+    // method (Diff.dif: ~68s) stays under the cap while the pathological blow-up it
+    // used to trigger is gone (RaTI-side prune: 231s -> 68s). Matches the corpus
+    // sweep's outer bound.
+    private static final int TIMEOUT_SECONDS = 120;
 
     public String name() { return "RaTI"; }
 

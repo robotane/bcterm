@@ -178,6 +178,65 @@ public final class PLPolyhedron {
     }
 
     /**
+     * Splits this relation on the integer input-stack disequality {@code si_slot ≠ 0}
+     * into its two convex halves {@code [si_slot ≥ 1]} and {@code [si_slot ≤ −1]}.
+     * A disequality is non-convex (a union of two half-spaces), so a single
+     * path-length polyhedron cannot express it — the current denotation drops it
+     * entirely, which loses the exit bound of a {@code while (x != 0)} loop and
+     * makes the abstract ITS spuriously non-terminating. Emitting the two halves as
+     * separate ITS transitions instead keeps the union <em>exactly</em> {@code x ≠ 0}
+     * (sound) and lets the ranking backend rank the two sign-regions independently
+     * (the standard transition-invariant / path-sensitivity move). Empty halves are
+     * dropped; an empty result means the guard is unsatisfiable here (caller falls
+     * back to the unsplit relation, a sound over-approximation).
+     */
+    public List<PLPolyhedron> splitInputNonZero(int slot) {
+        Environment env = abs.getEnvironment();
+        // si_slot − 1 ≥ 0   (si_slot ≥ 1)
+        Lincons1 ge = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(si(slot), new MpqScalar(1)) },
+                new MpqScalar(-1)));
+        // −si_slot − 1 ≥ 0  (si_slot ≤ −1)
+        Lincons1 le = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(si(slot), new MpqScalar(-1)) },
+                new MpqScalar(-1)));
+        return nonEmptyHalves(ge, le);
+    }
+
+    /**
+     * Splits this relation on the integer input-stack disequality
+     * {@code si_hi ≠ si_lo} ({@code if_icmpne}) into its two convex halves
+     * {@code [si_hi ≥ si_lo + 1]} and {@code [si_hi ≤ si_lo − 1]}. Same rationale and
+     * soundness as {@link #splitInputNonZero}; only sound for integer operands
+     * (distinct ints differ by ≥ 1), so the caller must exclude reference compares
+     * ({@code if_acmpne}), where two distinct references say nothing about lengths.
+     */
+    public List<PLPolyhedron> splitInputCmpNe(int hi, int lo) {
+        Environment env = abs.getEnvironment();
+        // si_hi − si_lo − 1 ≥ 0   (si_hi ≥ si_lo + 1)
+        Lincons1 gt = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(si(hi), new MpqScalar(1)),
+                                new Linterm1(si(lo), new MpqScalar(-1)) },
+                new MpqScalar(-1)));
+        // −si_hi + si_lo − 1 ≥ 0  (si_hi ≤ si_lo − 1)
+        Lincons1 lt = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(si(hi), new MpqScalar(-1)),
+                                new Linterm1(si(lo), new MpqScalar(1)) },
+                new MpqScalar(-1)));
+        return nonEmptyHalves(gt, lt);
+    }
+
+    /** Meets this with each half-space, keeping only the non-empty results. */
+    private List<PLPolyhedron> nonEmptyHalves(Lincons1 a, Lincons1 b) {
+        List<PLPolyhedron> out = new ArrayList<PLPolyhedron>(2);
+        PLPolyhedron ha = addConstraints(new Lincons1[]{a});
+        PLPolyhedron hb = addConstraints(new Lincons1[]{b});
+        if (!ha.isBottom()) out.add(ha);
+        if (!hb.isBottom()) out.add(hb);
+        return out;
+    }
+
+    /**
      * Tests whether all points in this polyhedron satisfy the given constraint.
      * Useful for unit tests.
      */

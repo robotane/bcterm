@@ -338,12 +338,52 @@ public final class PolyClpRelationBuilder {
             if (succs.isEmpty()) continue;                          // terminal: trivially terminating
             PLPolyhedron c = compose(b, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing, constLocals);
-            List<ItsLinearConstraint> guard = ItsConstraints.extract(c, "LI", "SI", "LO", "SO");
-            for (BasicBlock s : succs) {
-                ItsLocation tgt = loc.get(s);
-                if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc));
+            // A block guarded by an integer disequality (x != 0 / x != y) carries a
+            // non-convex guard the per-transition denotation has to drop (a single
+            // polyhedron cannot express !=), which loses a while(x!=t) loop's exit
+            // bound. Emit the two convex halves as separate transitions instead — the
+            // union is exactly the disequality (sound), and the backend ranks the two
+            // sign-regions independently (e.g. |x| sign-split loops become provable).
+            for (PLPolyhedron rel : disequalitySplit(c, b, instrs, mIn, typing)) {
+                List<ItsLinearConstraint> guard = ItsConstraints.extract(rel, "LI", "SI", "LO", "SO");
+                for (BasicBlock s : succs) {
+                    ItsLocation tgt = loc.get(s);
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc));
+                }
             }
         }
+    }
+
+    /**
+     * If block {@code b}'s leading guard pseudo-instruction (prepended by the
+     * importer at index 0) is a non-convex <em>integer</em> disequality — the
+     * {@code != 0} edge of {@code ifne}/{@code ifeq} ({@link ConditionalOperand#INT_ZERO})
+     * or the {@code !=} edge of {@code if_icmpne} ({@link IfCmpInstruction.Op#NE}) —
+     * returns the two convex halves of {@code c} ({@code x ≥ 1 ∪ x ≤ −1}, resp.
+     * {@code x ≥ y+1 ∪ x ≤ y−1}); otherwise the singleton {@code [c]}.
+     *
+     * <p>Restricted to {@code int} operands via the type frame: a non-null reference
+     * compare ({@code if_acmpne}) is excluded because distinct objects say nothing
+     * about their path-lengths, so splitting it would be unsound. An empty split
+     * (guard unsatisfiable here) falls back to {@code [c]} (sound over-approximation).
+     */
+    private static List<PLPolyhedron> disequalitySplit(PLPolyhedron c, BasicBlock b,
+            List<BytecodeInstruction> instrs, int mIn, BytecodeTypeAnalysis.Result typing) {
+        if (instrs.isEmpty()) return Collections.singletonList(c);
+        BytecodeInstruction g = instrs.get(0);
+        TypeFrame tf = typing != null ? typing.before(b, 0) : null;
+        List<PLPolyhedron> halves = null;
+        if (g instanceof IfNeOfTypeInstruction
+                && ((IfNeOfTypeInstruction) g).getOperand() == ConditionalOperand.INT_ZERO
+                && mIn >= 1 && tf != null && tf.stack(mIn - 1) == Ty.INT) {
+            halves = c.splitInputNonZero(mIn - 1);
+        } else if (g instanceof IfCmpInstruction
+                && ((IfCmpInstruction) g).getOp() == IfCmpInstruction.Op.NE
+                && mIn >= 2 && tf != null
+                && tf.stack(mIn - 1) == Ty.INT && tf.stack(mIn - 2) == Ty.INT) {
+            halves = c.splitInputCmpNe(mIn - 2, mIn - 1);
+        }
+        return halves == null || halves.isEmpty() ? Collections.singletonList(c) : halves;
     }
 
     /**
@@ -579,7 +619,15 @@ public final class PolyClpRelationBuilder {
             PLPolyhedron c = compose(block, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing, ctx.constLocals);
             List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
-            emitRelationClauses(result, functor, head, c, cfg.successorsOf(block), ctx);
+            // Disequality split (uniform with the ITS path, addMethodToIts): a guard
+            // block leading with an integer != emits its two convex halves so the CLP
+            // export (cTI/BinTerm) gets the SAME precision context as the ITS export
+            // (RaTI). A single-predecessor guard block is inlined instead — split there
+            // in emitEdge. Non-guard blocks return [c] (unchanged).
+            Set<BasicBlock> succs = cfg.successorsOf(block);
+            for (PLPolyhedron rel : disequalitySplit(c, block, instrs, mIn, typing)) {
+                emitRelationClauses(result, functor, head, rel, succs, ctx);
+            }
             return;
         }
 
@@ -1248,20 +1296,28 @@ public final class PolyClpRelationBuilder {
             List<String> head, PLPolyhedron c, BasicBlock target, EmitCtx ctx,
             Set<BasicBlock> chain) {
         if (ctx.isInlinable(target) && chain.add(target)) {
-            PLPolyhedron full = compose(target, ctx.n, ctx.stackAt.get(target).intValue(),
+            int tMIn = ctx.stackAt.get(target).intValue();
+            PLPolyhedron full = compose(target, ctx.n, tMIn,
                     0, target.getInstructions().size(),
                     ctx.cyclicity, ctx.sharing, ctx.aliasing, ctx.typing, ctx.constLocals);
-            PLPolyhedron merged = c.seqCompose(full);
             Set<BasicBlock> tsuccs = ctx.cfg.successorsOf(target);
-            if (tsuccs.isEmpty()) {
-                int mOut = merged.getSo();
-                PolyToClp.Emitted em = PolyToClp.emit(merged, "LI", "SI", "LO", "SO");
-                List<String> cons = new ArrayList<String>(em.constraints);
-                if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
-                result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
-            } else {
-                for (BasicBlock ts : tsuccs) {
-                    emitEdge(result, functor, head, merged, ts, ctx, chain);
+            // Disequality split of the inlined guard block (single-predecessor int !=):
+            // split target's relation on its compared operand BEFORE composing it into
+            // this edge, so each convex sign-region propagates independently — uniform
+            // with the ITS path. Each half is an alternative inline continuation, so it
+            // gets its own copy of the inline chain. Non-guard targets yield [full].
+            for (PLPolyhedron fh : disequalitySplit(full, target, target.getInstructions(), tMIn, ctx.typing)) {
+                PLPolyhedron merged = c.seqCompose(fh);
+                if (tsuccs.isEmpty()) {
+                    int mOut = merged.getSo();
+                    PolyToClp.Emitted em = PolyToClp.emit(merged, "LI", "SI", "LO", "SO");
+                    List<String> cons = new ArrayList<String>(em.constraints);
+                    if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+                    result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
+                } else {
+                    for (BasicBlock ts : tsuccs) {
+                        emitEdge(result, functor, head, merged, ts, ctx, new HashSet<BasicBlock>(chain));
+                    }
                 }
             }
         } else {
