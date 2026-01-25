@@ -1,6 +1,7 @@
 package fr.univreunion.bcterm;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -50,6 +51,31 @@ public class CrossCheckAuditTest {
         // nobody proves it.
         assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, false));
         assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, true));
+    }
+
+    /**
+     * Locks the disagreement decision (Main#isDisagreement), in particular the
+     * RaTI-only branch: a YES that only RaTI/iRF reports (soundYes, affineYes=false)
+     * must still be challenged by a sound non-termination witness. Before the channel
+     * was broadened from {@code affineYes} to {@code affineYes || soundYes}, this case
+     * — exactly the YESs most exposed to a RaTI-specific unsoundness — went unprobed.
+     */
+    @Test
+    public void disagreementTriggersOnRatiOnlyYesNotJustAffine() {
+        // The broadened case: RaTI alone says YES and a sound prover disproves the ITS.
+        assertTrue("a RaTI-only YES disproved on the same ITS is a disagreement",
+                Main.isDisagreement(false, true, true, false));
+        assertTrue("either non-termination witness suffices (iRF -nt)",
+                Main.isDisagreement(false, true, false, true));
+        // The original affine-driven case still fires.
+        assertTrue("affine YES disproved by RaTI is a disagreement",
+                Main.isDisagreement(true, false, true, false));
+        // No YES to contradict ⇒ no disagreement, even with a non-termination witness.
+        assertFalse("a non-termination proof with no terminating verdict is not a disagreement",
+                Main.isDisagreement(false, false, true, true));
+        // A YES with no sound non-termination witness ⇒ no disagreement (agreement / unknown).
+        assertFalse("a YES that no sound prover disproves is not a disagreement",
+                Main.isDisagreement(true, true, false, false));
     }
 
     // --- Integration on the CE 4.1 witness -----------------------------------

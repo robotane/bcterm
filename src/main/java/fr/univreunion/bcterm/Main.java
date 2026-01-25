@@ -448,6 +448,23 @@ public final class Main {
     }
 
     /**
+     * Pure disagreement decision: some backend reports the method TERMINATES on its
+     * default, UNCONDITIONAL predicate ({@code affineYes} from cTI or {@code soundYes}
+     * from RaTI/iRF) <em>and</em> a sound prover disproves the very same ITS
+     * ({@code ratiNonTerm} from RaTI's recurrent-set engine or {@code irfNonTerm} from
+     * iRF's {@code -nt} engine). Triggering on {@code soundYes} too — not only
+     * {@code affineYes} — is what subjects the RaTI-only YESs (the ones most exposed to a
+     * RaTI-specific unsoundness, since RaTI proves strictly more than cTI) to the
+     * non-termination probe; it also flags RaTI proving non-terminating an ITS it itself
+     * ranked. A conditional acyclic-input proof is excluded by construction: both
+     * {@code affineYes} and {@code soundYes} use the default (full-ITS) predicate here.
+     */
+    static boolean isDisagreement(boolean affineYes, boolean soundYes,
+            boolean ratiNonTerm, boolean irfNonTerm) {
+        return (affineYes || soundYes) && (ratiNonTerm || irfNonTerm);
+    }
+
+    /**
      * Backend cross-validation. For each method it compares the sources of a TERMINATES
      * verdict and classifies where its support rests:
      * <ul>
@@ -487,21 +504,14 @@ public final class Main {
             boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                     its.its, its.entryByMethod.get(name));
-            // Disagreement channel: meaningful when SOME backend reports the method
-            // TERMINATES on its default, UNCONDITIONAL predicate (a conditional/acyclic-
-            // input proof is NOT contradicted by a full-ITS non-termination witness —
-            // affineYes and soundYes both use the default entry here, so conditional
-            // proofs are excluded by construction). A sound prover proving the SAME ITS
-            // non-terminating disagrees with that YES. We trigger on soundYes too, not
-            // only affineYes: RaTI proves strictly more than cTI, so the RaTI-only YESs
-            // (the ones most exposed to a RaTI-specific unsoundness) would otherwise
-            // never receive the non-termination probe. RaTI's recurrent-set engine fires
-            // on these ITSs where iRF's is inert; both are consulted (either witness
-            // suffices), including RaTI proving non-terminating an ITS it just ranked —
-            // an internal contradiction worth flagging loudest.
+            // Disagreement channel (see isDisagreement): a sound prover disproving the
+            // very ITS some backend reports terminating. Triggered on soundYes too, so
+            // the RaTI-only YESs receive the non-termination probe. The probes are run
+            // lazily only when there is a YES to contradict.
             boolean disagreement = (affineYes || soundYes)
-                    && (proveRatiNonTerm(rati, its, name)
-                        || proveIrfNonTerm(irf, its, name, irfAvailable));
+                    && isDisagreement(affineYes, soundYes,
+                        proveRatiNonTerm(rati, its, name),
+                        proveIrfNonTerm(irf, its, name, irfAvailable));
 
             Trust trust = classifyTrust(soundYes, affineYes, guardFlag);
             if (trust == Trust.AFFINE_ONLY) affineOnly++;
