@@ -43,14 +43,14 @@ public final class RatiProver {
     public String name() { return "RaTI"; }
 
     /** The RaTI jar ({@code solvers/rati/target/rati.jar}, overridable via {@code -Dbcterm.ratiJar}). */
-    private static File jar() {
+    static File jar() {
         String override = System.getProperty("bcterm.ratiJar");
         return override != null ? new File(override).getAbsoluteFile()
                                 : locate("solvers/rati/target/rati.jar");
     }
 
     /** The Apron/GMP native-library directory ({@code solvers/rati/lib}, overridable via {@code -Dbcterm.ratiLib}). */
-    private static File libDir() {
+    static File libDir() {
         String override = System.getProperty("bcterm.ratiLib");
         return override != null ? new File(override).getAbsoluteFile()
                                 : locate("solvers/rati/lib");
@@ -64,7 +64,7 @@ public final class RatiProver {
      * anywhere else. Falls back to the CWD-relative path (the documented
      * NOT_AVAILABLE contract) when nothing matches.
      */
-    private static File locate(String relative) {
+    static File locate(String relative) {
         File cwd = new File(relative).getAbsoluteFile();
         if (cwd.exists()) return cwd;
         for (File d = codeBaseDir(); d != null; d = d.getParentFile()) {
