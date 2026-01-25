@@ -1,0 +1,5 @@
+# The CeTA executable is fetched on demand by fetch.sh (large, version-pinned binary).
+ceta
+# The full source archive and its extraction (downloaded only to lift the schema/examples).
+CeTA.tgz
+CeTA-3.8/
