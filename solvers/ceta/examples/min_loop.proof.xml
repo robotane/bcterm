@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<certificationProblem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../CeTA-3.8/xml/cpf3.xsd">
+<certificationProblem xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../cpf3.xsd">
   <cpfVersion>3.0</cpfVersion>
   <lookupTables>
     <ruleTable/>
