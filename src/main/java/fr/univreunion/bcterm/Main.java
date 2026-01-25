@@ -17,6 +17,7 @@ import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
+import fr.univreunion.bcterm.solver.CetaProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
@@ -67,6 +68,7 @@ public final class Main {
         boolean dumpKoat = false;
         boolean complexity = false;
         boolean crossCheck = false;
+        boolean certify = false;
 
         for (String a : args) {
             if (a.equals("--cti")) backend = Backend.CTI;
@@ -76,13 +78,15 @@ public final class Main {
             else if (a.equals("--koat")) dumpKoat = true;
             else if (a.equals("--complexity")) complexity = true;
             else if (a.equals("--cross-check")) crossCheck = true;
+            else if (a.equals("--certify")) certify = true;
             else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
             else if (classArg == null) classArg = a;
             else if (methodFilter == null) methodFilter = a;
         }
         if (classArg == null) {
             System.err.println("Usage: bcterm <Example.class> [method] "
-                    + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity]");
+                    + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity] "
+                    + "[--cross-check] [--certify]");
             System.exit(64);
         }
         File classFile = new File(classArg);
@@ -121,7 +125,7 @@ public final class Main {
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
-        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck) {
+        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify) {
             its = ItsExporter.export(program);
         }
         if (dumpKoat && its != null) {
@@ -164,6 +168,17 @@ public final class Main {
         // review. A separate read-only mode; it does not change any verdict.
         if (crossCheck) {
             runCrossCheck(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
+            return;
+        }
+
+        // --- Formal certification (--certify) ----------------------------------
+        // For every method RaTI proves terminating, export a CPF certificate and have
+        // CeTA (Isabelle/HOL-verified) machine-check it. A read-only assurance pass:
+        // CERTIFIED is a formal proof the path-length ITS terminates; REJECTED would flag
+        // an exporter / ranking-soundness bug; NOT-EXPORTABLE is a proof shape not yet
+        // encoded. It does not change any verdict.
+        if (certify) {
+            runCertify(program, its, methodFilter);
             return;
         }
 
@@ -537,6 +552,71 @@ public final class Main {
             System.out.println("[cross-check] NOTE: " + affineOnly + " TERMINATES rest on the affine backend "
                     + "alone (guard-cleared, sound-unconfirmed).");
         }
+    }
+
+    /**
+     * Formal certification pass (--certify): for every method RaTI proves terminating,
+     * export a CPF certificate and have CeTA machine-check it. Read-only assurance — it
+     * prints a per-method verdict and a tally, changing nothing. {@code CERTIFIED} is a
+     * formally verified proof the path-length ITS terminates; {@code REJECTED} flags an
+     * exporter / ranking-soundness bug; {@code NOT_EXPORTABLE} is a proof technique the
+     * CPF exporter does not yet encode (loop summary / multiphase / disjunctive).
+     */
+    private static void runCertify(Program program, ItsExporter.Result its, String methodFilter) {
+        System.out.println("=== Formal termination certification (RaTI -> CeTA) ===");
+        if (its == null) { System.out.println("[certify] no ITS available; aborting."); return; }
+        if (!CetaProver.isAvailable()) {
+            System.out.println("[certify] CeTA unavailable — fetch it with solvers/ceta/fetch.sh and build "
+                    + "the RaTI submodule (git submodule update --init && mvn -f solvers/rati package). Aborting.");
+            return;
+        }
+        RatiProver rati = new RatiProver();
+        CetaProver ceta = new CetaProver();
+        int cert = 0, rej = 0, noexp = 0, other = 0, yes = 0, audited = 0;
+        for (Method m : program.getMethods().values()) {
+            if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
+            if (m.isUnsupported()) continue;
+            String entry = its.entryByMethod.get(m.presentationName());
+            if (entry == null) continue;
+            audited++;
+            try {
+                File koat = File.createTempFile("bcterm-certify-", ".koat");
+                Files.write(koat.toPath(),
+                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+                // Only methods RaTI proves terminating have something to certify.
+                if (rati.prove(koat) != TerminationResult.TERMINATES) {
+                    koat.delete();
+                    System.out.printf("[certify] %-40s -> (not proved terminating; nothing to certify)%n",
+                            m.displayName());
+                    continue;
+                }
+                yes++;
+                CetaProver.CetaResult r = ceta.certify(koat);
+                koat.delete();
+                switch (r) {
+                    case CERTIFIED:      cert++;  break;
+                    case REJECTED:       rej++;   break;
+                    case NOT_EXPORTABLE: noexp++; break;
+                    default:             other++; break;
+                }
+                System.out.printf("[certify] %-40s -> %s%n", m.displayName(), r);
+            } catch (IOException e) {
+                other++;
+                System.out.printf("[certify] %-40s -> ERROR (%s)%n", m.displayName(), e.getMessage());
+            }
+        }
+        System.out.println("-------------------------------------------------------------------------");
+        System.out.printf("[certify] audited %d method(s); %d proved terminating: "
+                + "CERTIFIED=%d REJECTED=%d not-exportable=%d other=%d%n",
+                audited, yes, cert, rej, noexp, other);
+        if (rej > 0)
+            System.out.println("[certify] REJECTED: CeTA refused a certificate RaTI produced — an exporter "
+                    + "or ranking-soundness bug to review.");
+        else if (yes > 0 && cert == yes)
+            System.out.println("[certify] OK: every termination verdict is formally machine-checked by CeTA.");
+        else if (noexp > 0)
+            System.out.println("[certify] NOTE: " + noexp + " terminating method(s) use a proof shape the CPF "
+                    + "exporter does not yet encode (sound, just uncertified).");
     }
 
     /** Entry candidates for the report when no method is specified: {@code main}-style methods. */
