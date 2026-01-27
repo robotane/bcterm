@@ -30,6 +30,7 @@ import fr.univreunion.bcterm.its.ItsLinearConstraint;
 import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsLocation;
 import fr.univreunion.bcterm.its.ItsTransition;
+import fr.univreunion.bcterm.its.ItsVars;
 import fr.univreunion.bcterm.bytecode.AddInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
@@ -141,7 +142,7 @@ public final class PolyClpRelationBuilder {
         boolean methodNonVoid = !"void".equals(method.getOutputType());
 
         // Method-entry clause: m_<name>(L..., [RET]) :- b_<name>_entry(L..., [RET]).
-        List<String> mArgs = names("LI", n);
+        List<String> mArgs = names(ItsVars.IN_LOC, n);
         List<String> mHead = withRet(mArgs, methodNonVoid);
         String entryAtom = ClpPlRelationBuilder.blockFunctor(mName, entry, context)
                 + "(" + join(mHead) + ")";
@@ -281,7 +282,7 @@ public final class PolyClpRelationBuilder {
                         PLPolyhedron cPre = compose(b, n, mIn, 0, ci,
                                 cyclicity, sharing, aliasing, typing, constLocals);
                         List<ItsLinearConstraint> argGuard =
-                                ItsConstraints.extract(cPre, "LI", "SI", "LO", "SO");
+                                ItsConstraints.extract(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                         List<ItsLinearExpression> argBind = divergentCallUpdates(
                                 cPre, call, frameLocals, frameStack, havoc);
                         for (String calleeEntry : calleeEntries) {
@@ -321,7 +322,7 @@ public final class PolyClpRelationBuilder {
                                     cycEffects, entryVn, returnSummaries, callResolver, context)
                             : null;
                     if (whole != null) {
-                        contGuard = ItsConstraints.extract(whole, "LI", "SI", "LO", "SO");
+                        contGuard = ItsConstraints.extract(whole, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                         contUpd = havoc;
                     } else {
                         contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
@@ -345,7 +346,7 @@ public final class PolyClpRelationBuilder {
             // union is exactly the disequality (sound), and the backend ranks the two
             // sign-regions independently (e.g. |x| sign-split loops become provable).
             for (PLPolyhedron rel : disequalitySplit(c, b, instrs, mIn, typing)) {
-                List<ItsLinearConstraint> guard = ItsConstraints.extract(rel, "LI", "SI", "LO", "SO");
+                List<ItsLinearConstraint> guard = ItsConstraints.extract(rel, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                 for (BasicBlock s : succs) {
                     ItsLocation tgt = loc.get(s);
                     if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc));
@@ -451,14 +452,14 @@ public final class PolyClpRelationBuilder {
             if (argBase < 0) return upd;
             Sh sh = sharing != null ? sharing.before(b, ci) : null;
             Set<Integer> modParams = modifiedParams(program, call, p);
-            PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
+            PolyToClp.Emitted emPre = PolyToClp.emit(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
             for (int j = 0; j < n && j < frameLocals; j++) {
                 if (!localUnchanged(j, modParams, sh, argBase, p)) continue;   // may change → havoc
-                ItsLinearExpression e = reprExpr(emPre.repr("LO" + j));
+                ItsLinearExpression e = reprExpr(emPre.repr(ItsVars.OUT_LOC + j));
                 if (e != null) upd.set(j, e);                                  // preserved value
             }
             // Padding locals beyond this method's n are unused — preserve (LI_j) harmlessly.
-            for (int j = n; j < frameLocals; j++) upd.set(j, ItsLinearExpression.variable("LI" + j));
+            for (int j = n; j < frameLocals; j++) upd.set(j, ItsLinearExpression.variable(ItsVars.IN_LOC + j));
             // Operand-stack slots BELOW the consumed actuals (k < argBase) survive the
             // call: the call pops only the top `argc` slots and pushes its result above
             // them. A surviving slot keeps its pre-call path length unless it shares with
@@ -469,7 +470,7 @@ public final class PolyClpRelationBuilder {
             // call) and the consumed args stay havoced.
             for (int k = 0; k < argBase && k < frameStack; k++) {
                 if (!stackUnchanged(k, modParams, sh, argBase, p)) continue;   // may change → havoc
-                ItsLinearExpression e = reprExpr(emPre.repr("SO" + k));
+                ItsLinearExpression e = reprExpr(emPre.repr(ItsVars.OUT_STK + k));
                 if (e != null) upd.set(frameLocals + k, e);                    // preserved value
             }
         } catch (RuntimeException keepHavoc) {
@@ -481,7 +482,7 @@ public final class PolyClpRelationBuilder {
     /** ITS expression for a PolyToClp representative: an input var or an integer, else {@code null}. */
     private static ItsLinearExpression reprExpr(String repr) {
         if (repr == null) return null;
-        if (repr.startsWith("LI") || repr.startsWith("SI")) return ItsLinearExpression.variable(repr);
+        if (ItsVars.isInput(repr)) return ItsLinearExpression.variable(repr);
         try { return ItsLinearExpression.constant(Long.parseLong(repr)); }
         catch (NumberFormatException notInt) { return null; }
     }
@@ -519,7 +520,7 @@ public final class PolyClpRelationBuilder {
         List<ItsLinearExpression> upd = new ArrayList<ItsLinearExpression>();
         for (int slot = 0; slot < frameLocals; slot++) {
             Integer k = slotToActual.get(slot);
-            upd.add(k != null ? ItsLinearExpression.variable("SO" + (argBase + k))
+            upd.add(k != null ? ItsLinearExpression.variable(ItsVars.OUT_STK + (argBase + k))
                               : ItsLinearExpression.constant(0));
         }
         for (int k = 0; k < frameStack; k++) upd.add(ItsLinearExpression.constant(0));
@@ -644,13 +645,13 @@ public final class PolyClpRelationBuilder {
         int argBase = mPre - argc;
 
         List<String> head = withRet(headArgs(n, mIn), methodNonVoid);
-        PolyToClp.Emitted emPre = PolyToClp.emit(cPre, "LI", "SI", "LO", "SO");
+        PolyToClp.Emitted emPre = PolyToClp.emit(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
         boolean calleeNonVoid = !"void".equals(call.getReturnType());
 
         // Actual-argument variables (top `argc` of the pre-call output stack),
         // compacted to their representatives.
         List<String> calleeArgs = new ArrayList<String>();
-        for (int k = 0; k < argc; k++) calleeArgs.add(emPre.repr("SO" + (argBase + k)));
+        for (int k = 0; k < argc; k++) calleeArgs.add(emPre.repr(ItsVars.OUT_STK + (argBase + k)));
         int calleeN = calleeMaxLocals(program, call);
         // Uninitialised callee locals (beyond the `argc` actuals) are bound to 0,
         // NOT free variables: cTI's specialised CLP(PL) semantics forbids free
@@ -837,8 +838,8 @@ public final class PolyClpRelationBuilder {
     /** Successor-atom arguments built from compacted output representatives. */
     private static List<String> succArgs(PolyToClp.Emitted em, int n, int m) {
         List<String> a = new ArrayList<String>();
-        for (int j = 0; j < n; j++) a.add(em.repr("LO" + j));
-        for (int k = 0; k < m; k++) a.add(em.repr("SO" + k));
+        for (int j = 0; j < n; j++) a.add(em.repr(ItsVars.OUT_LOC + j));
+        for (int k = 0; k < m; k++) a.add(em.repr(ItsVars.OUT_STK + k));
         return a;
     }
 
@@ -1274,9 +1275,9 @@ public final class PolyClpRelationBuilder {
             List<String> head, PLPolyhedron c, Set<BasicBlock> succs, EmitCtx ctx) {
         if (succs.isEmpty()) {
             int mOut = c.getSo();
-            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+            PolyToClp.Emitted em = PolyToClp.emit(c, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
             List<String> cons = new ArrayList<String>(em.constraints);
-            if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+            if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr(ItsVars.OUT_STK + (mOut - 1)));
             result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
         } else {
             for (BasicBlock s : succs) {
@@ -1310,9 +1311,9 @@ public final class PolyClpRelationBuilder {
                 PLPolyhedron merged = c.seqCompose(fh);
                 if (tsuccs.isEmpty()) {
                     int mOut = merged.getSo();
-                    PolyToClp.Emitted em = PolyToClp.emit(merged, "LI", "SI", "LO", "SO");
+                    PolyToClp.Emitted em = PolyToClp.emit(merged, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                     List<String> cons = new ArrayList<String>(em.constraints);
-                    if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr("SO" + (mOut - 1)));
+                    if (ctx.methodNonVoid && mOut >= 1) cons.add(RET + " = " + em.repr(ItsVars.OUT_STK + (mOut - 1)));
                     result.add(new ClpPlClause(functor, head, cons, new ArrayList<String>()));
                 } else {
                     for (BasicBlock ts : tsuccs) {
@@ -1322,7 +1323,7 @@ public final class PolyClpRelationBuilder {
             }
         } else {
             int mOut = c.getSo();
-            PolyToClp.Emitted em = PolyToClp.emit(c, "LI", "SI", "LO", "SO");
+            PolyToClp.Emitted em = PolyToClp.emit(c, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
             String body = ClpPlRelationBuilder.blockFunctor(ctx.mName, target, ctx.context)
                     + "(" + join(withRet(succArgs(em, ctx.n, mOut), ctx.methodNonVoid)) + ")";
             result.add(new ClpPlClause(functor, head,
@@ -1846,14 +1847,14 @@ public final class PolyClpRelationBuilder {
     }
 
     private static List<String> headArgs(int n, int m) {
-        List<String> a = names("LI", n);
-        a.addAll(names("SI", m));
+        List<String> a = names(ItsVars.IN_LOC, n);
+        a.addAll(names(ItsVars.IN_STK, m));
         return a;
     }
 
     private static List<String> outArgs(int n, int m) {
-        List<String> a = names("LO", n);
-        a.addAll(names("SO", m));
+        List<String> a = names(ItsVars.OUT_LOC, n);
+        a.addAll(names(ItsVars.OUT_STK, m));
         return a;
     }
 

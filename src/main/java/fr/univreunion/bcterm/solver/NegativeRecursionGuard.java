@@ -22,6 +22,7 @@ import fr.univreunion.bcterm.its.IntegerTransitionSystem;
 import fr.univreunion.bcterm.its.ItsLinearConstraint;
 import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsTransition;
+import fr.univreunion.bcterm.its.ItsVars;
 
 /**
  * Read-only domain guard for the affine CLP(PL) backend (cTI), living entirely in
@@ -140,7 +141,7 @@ public final class NegativeRecursionGuard {
 
     /** An input state argument {@code LIk}/{@code SIk} (vs an output/next {@code LOk}/{@code SOk}). */
     private static boolean isInputVar(String v) {
-        return v.startsWith("LI") || v.startsWith("SI");
+        return ItsVars.isInput(v);
     }
 
     /** Builds the Apron constraint {@code lhs OP 0} from an ITS guard atom. */
