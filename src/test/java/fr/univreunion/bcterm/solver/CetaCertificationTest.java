@@ -28,11 +28,13 @@ public class CetaCertificationTest {
 
     private static final String CLASS =
             "target/classes/fr/univreunion/bcterm/examples/CertDemo.class";
+    private static final String MULTIPHASE =
+            "target/classes/fr/univreunion/bcterm/examples/MultiphaseLoop.class";
 
-    private CetaProver.CetaResult certify(String method) throws Exception {
-        Program p = ClassFileImporter.fromFile(new File(CLASS));
+    private CetaProver.CetaResult certify(String classFile, String method) throws Exception {
+        Program p = ClassFileImporter.fromFile(new File(classFile));
         ItsExporter.Result its = ItsExporter.export(p);
-        File koat = File.createTempFile("bcterm-certdemo-", ".koat");
+        File koat = File.createTempFile("bcterm-ceta-", ".koat");
         Files.write(koat.toPath(),
                 KoatPrinter.print(its.its, its.entryByMethod.get(method)).getBytes(StandardCharsets.UTF_8));
         try {
@@ -48,6 +50,20 @@ public class CetaCertificationTest {
         assumeTrue("CeTA binary + RaTI jar required (solvers/ceta/fetch.sh)", CetaProver.isAvailable());
         assumeTrue("CertDemo.class must exist (run mvn compile first)", new File(CLASS).exists());
         assertEquals("CeTA must machine-check RaTI's termination proof of a bounded counter",
-                CetaProver.CetaResult.CERTIFIED, certify("countdown"));
+                CetaProver.CetaResult.CERTIFIED, certify(CLASS, "countdown"));
+    }
+
+    /**
+     * A two-phase loop ({@code while(x>0){x=x+y; y=y-1;}}) has no single lexicographic
+     * linear ranking — only a multiphase (MΦRF) one. The exporter splits the loop by
+     * its MΦRF phase boundary and emits an ordered per-phase {@code transitionRemoval}
+     * chain that CeTA machine-checks, certifying a verdict no LRF could.
+     */
+    @Test(timeout = 180000)
+    public void twoPhaseMultiphaseIsCertifiedByCeta() throws Exception {
+        assumeTrue("CeTA binary + RaTI jar required (solvers/ceta/fetch.sh)", CetaProver.isAvailable());
+        assumeTrue("MultiphaseLoop.class must exist (run mvn compile first)", new File(MULTIPHASE).exists());
+        assertEquals("CeTA must machine-check RaTI's multiphase (MΦRF) proof via the phase-split export",
+                CetaProver.CetaResult.CERTIFIED, certify(MULTIPHASE, "twoPhase"));
     }
 }
