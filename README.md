@@ -16,11 +16,13 @@ termination backends consume these:
 | **iRankFinder** | KoAT `.koat` | A second ranking engine (lexicographic / multiphase / bounded up-counters / multi-location cycles), tried after RaTI. |
 | **cTI**         | CLP(PL) `.pl`| Paper-faithful backend (Mesnard-Payet); affine ranking. |
 | **KoAT2**       | KoAT `.koat` | Worst-case **complexity bounds** (`O(n)`, `O(n^2)`, …) — a capability the others do not provide. |
+| **CeTA**        | CPF `.xml`   | **Certifier** (Isabelle/HOL-verified, IsaFoR — not a prover): re-checks each RaTI `TERMINATES` certificate, turning the verdict from *trusted* into *machine-checked*. |
 
-The default `--portfolio` mode runs RaTI, then iRankFinder, then cTI, reporting a
-method as TERMINATES as soon as a backend proves it. `--complexity` additionally
-runs KoAT2 on the same ITS for a runtime bound; `--cross-check` cross-validates
-each TERMINATES verdict across the backends.
+By default BCTerm runs **RaTI** (`--ranking`).
+`--portfolio` widens to RaTI → iRankFinder → cTI, reporting a method as TERMINATES
+as soon as a backend proves it. `--complexity` additionally runs KoAT2 on the same
+ITS for a runtime bound; `--cross-check` cross-validates each TERMINATES verdict
+across the backends; `--certify` re-checks each RaTI verdict with CeTA.
 
 ## Reference papers
 
@@ -45,6 +47,7 @@ PDFs are in `docs/references/`.
 | RaTI submodule (`solvers/rati`) | sound ranking + non-termination backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`. |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
 | KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
+| CeTA binary     | `--certify`           | `solvers/ceta/fetch.sh` downloads the static IsaFoR/Isabelle binary; optional. |
 
 ```bash
 # clone with submodules (or initialise them afterwards)
@@ -81,15 +84,17 @@ solvers/koat/fetch.sh                            # downloads the static binary
 ## Running an analysis
 
 ```
-bcterm <Example.class> [method] [--portfolio | --ranking | --irankfinder | --cti] [--koat] [--complexity] [--cross-check]
+bcterm <Example.class> [method] [--ranking | --portfolio | --irankfinder | --cti] [--koat] [--complexity] [--cross-check] [--certify]
 ```
 
 - omit `method` to analyse every method;
-- `--portfolio` (default) = RaTI, then iRankFinder, then cTI;
-- `--ranking` = RaTI only; `--irankfinder` = iRankFinder only; `--cti` = cTI only;
+- `--ranking` (default) = RaTI only;
+- `--portfolio` = RaTI, then iRankFinder, then cTI;
+- `--irankfinder` = iRankFinder only; `--cti` = cTI only;
 - `--koat` = also dump each method's KoAT-format ITS next to the `.class`;
 - `--complexity` = also run KoAT2 for a worst-case runtime bound per method;
-- `--cross-check` = cross-validate each verdict across the backends (read-only).
+- `--cross-check` = cross-validate each verdict across the backends (read-only);
+- `--certify` = formally re-check each RaTI verdict with CeTA (read-only).
 
 Apron is a JNI library, so **every** run needs the native lib path:
 
@@ -147,6 +152,30 @@ bcterm target/classes/fr/univreunion/bcterm/examples/IntLoop.class --complexity
 `Arg_i` are the method's path-length inputs. Note the call-havoc ITS model is
 sound for termination but loses precision for complexity (a method whose loop
 runs after a call can read `Infinity`).
+
+### Formally certifying a verdict (CeTA)
+
+`--certify` closes the trust gap on RaTI's `TERMINATES` answers. For each method
+RaTI proves terminating, BCTerm exports the ranking certificate to **CPF** (the
+termCOMP certification format) and runs **CeTA** — a certifier whose kernel is
+proved correct in Isabelle/HOL — to re-check it. A `CERTIFIED` means the ITS is
+*machine-checked* terminating; a `REJECTED` would flag a real soundness bug in the
+exporter or ranking.
+
+```bash
+solvers/ceta/fetch.sh                            # one-time: download the CeTA binary
+bcterm target/classes/fr/univreunion/bcterm/examples/CertDemo.class --certify
+#   === Formal termination certification (RaTI -> CeTA) ===
+#   [certify] countdown(int):void               -> CERTIFIED
+#   -------------------------------------------------------------------------
+#   [certify] audited 1 method(s); 1 proved terminating: CERTIFIED=1 REJECTED=0 not-exportable=0 other=0
+#   [certify] OK: every termination verdict is formally machine-checked by CeTA.
+```
+
+**Scope.** CeTA certifies the ranking step — that the *given* integer transition
+system terminates. The bytecode → path-length ITS abstraction (TOPLAS 2010) stays
+trusted; `--certify` does not claim to certify it. A `not-exportable` method uses a
+proof shape the CPF exporter does not yet emit (it is not a failure of the proof).
 
 ### Inspecting the generated artifacts
 
@@ -233,6 +262,7 @@ src/main/java/fr/univreunion/bcterm/
                              KoatPrinter (ITS → KoAT, fed to the external provers)
   solver/                  BinTermProver (cTI), IRankFinderProver (Docker),
                            RatiProver (RaTI ranking), KoatProver (complexity),
+                           CetaProver (CPF export + CeTA certification),
                            TerminationReporter
   examples/                paper-aligned example sources
 
@@ -242,6 +272,7 @@ solvers/cti/               cTI submodule (FredMesnard/cTI)
 solvers/irankfinder/       iRankFinder submodule (costa-group/iRankFinder)
 solvers/irankfinder.Dockerfile   slim CLI-only iRankFinder image
 solvers/koat/              KoAT2 static binary (fetch.sh) — complexity bounds
+solvers/ceta/              CeTA certifier (fetch.sh) + CPF/LTS schemas — --certify
 lib/                       Apron JNI native libraries
 docs/references/           PDFs of the reference papers
 ```
@@ -254,6 +285,8 @@ docs/references/           PDFs of the reference papers
 - Spoto, Mesnard, Payet. *A Termination Analyser for Java Bytecode Based on Path-Length.* TOPLAS 2010.
 - Doménech, Genaim. *iRankFinder.* http://irankfinder.loopkiller.com
 - Brockschmidt, Emmes, Falke, Fuhs, Giesl. *Analyzing Runtime and Size Complexity of Integer Programs (KoAT).* TOPLAS 2016.
+- Brockschmidt, Cook, Fuhs. *Better Termination Proving through Cooperation.* CAV 2013. *(the LTS cooperation-program method CeTA checks)*
+- Thiemann, Sternagel, et al. *IsaFoR/CeTA — a verified certifier for termination and complexity.* http://cl-informatik.uibk.ac.at/isafor/
 - Bagnara, Hill, Ricci, Zaffanella. *Precise Widening Operators for Convex Polyhedra.* SCP 2005.
 
 ## Contributors
