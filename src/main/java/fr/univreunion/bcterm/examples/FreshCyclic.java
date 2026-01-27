@@ -44,4 +44,17 @@ public class FreshCyclic {
             n = n.next;
         }
     }
+
+    // --- soundness guard for the whole-program acyclic-heap discharge ---
+    // This SAME param-walk is provably terminating in ListWalkProbe (a program that
+    // never builds a cycle), where the acyclic-heap flag discharges the input shape
+    // to acyclic and the getfield decrease is strict. Here the program DOES build a
+    // self-cycle (makeSelfCyclic), so the flag stays set: the parameter's shape is
+    // unknown (a caller could pass the cyclic node), the decrease is non-strict and
+    // the verdict must remain UNKNOWN. The discriminator is the program, not the loop.
+    static void walkParam(Node p) {
+        while (p != null) {
+            p = p.next;
+        }
+    }
 }

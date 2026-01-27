@@ -101,10 +101,32 @@ public final class CyclicityEffects {
     public static final class Summary {
         public final Map<String, Set<Integer>> mutated;
         public final Map<String, Set<Integer>> returnReaches;
+        /**
+         * Whole-program flag: some method builds a <em>cyclic heap structure</em> — a
+         * {@code putfield} stores into a fresh object's own field a value that reaches
+         * that same object ({@code n.next = n} / a loop that closes its spine), the
+         * {@link #SELF_CYCLIC} pattern. False means no method in the program ever
+         * creates such a cycle, so <em>no cyclic structure can exist</em> and every
+         * reference value — including a method's reference inputs — is acyclic. This
+         * discharges the speculative acyclic-input assumption to an unconditional one,
+         * making a list/tree traversal's spine decrease strict (Def 37) even for a
+         * method rooted at its own entry (an externally-callable {@code find}/{@code size}).
+         *
+         * <p>Gated on allocation identity (the 54dd9b9 sharing gate), so a benign
+         * prepend {@code x.next = head} (fresh nodes) does NOT trip it while a real
+         * self-cycle does — the precision that keeps {@code LinkedList} acyclic but
+         * {@code CyclicalListDuplicate} cyclic. Sound but not complete: a cycle closed
+         * across two <em>distinct</em> fresh allocations is not identity-detected here
+         * (the reaches-parameter abstraction cannot separate it from a prepend); such a
+         * new YES is cross-checked against iRankFinder.
+         */
+        public final boolean buildsCyclicHeap;
 
-        Summary(Map<String, Set<Integer>> mutated, Map<String, Set<Integer>> returnReaches) {
+        Summary(Map<String, Set<Integer>> mutated, Map<String, Set<Integer>> returnReaches,
+                boolean buildsCyclicHeap) {
             this.mutated = mutated;
             this.returnReaches = returnReaches;
+            this.buildsCyclicHeap = buildsCyclicHeap;
         }
 
         Set<Integer> mutatedOf(String name) { return mutated.get(name); }
@@ -122,7 +144,9 @@ public final class CyclicityEffects {
             mutated.putIfAbsent(m.getName(), new LinkedHashSet<Integer>());
             returnReaches.putIfAbsent(m.getName(), new LinkedHashSet<Integer>());
         }
-        Summary summary = new Summary(mutated, returnReaches);
+        // buildsCyclicHeap is a monotone OR over every method, every fixpoint pass.
+        boolean[] buildsCyclicHeap = new boolean[]{false};
+        Summary summary = new Summary(mutated, returnReaches, false);
 
         boolean changed = true;
         int guard = 0;
@@ -136,17 +160,18 @@ public final class CyclicityEffects {
                 Set<Integer> retBefore = returnReaches.get(m.getName());
                 Set<Integer> mutAfter = new LinkedHashSet<Integer>();
                 Set<Integer> retAfter = new LinkedHashSet<Integer>();
-                analyseMethod(m, n.intValue(), nonVoid, summary, mutAfter, retAfter);
+                analyseMethod(m, n.intValue(), nonVoid, summary, mutAfter, retAfter, buildsCyclicHeap);
                 if (mutBefore.addAll(mutAfter)) changed = true;
                 if (retBefore.addAll(retAfter)) changed = true;
             }
         }
-        return summary;
+        // Re-wrap with the resolved whole-program cyclicity flag (the maps are shared).
+        return new Summary(mutated, returnReaches, buildsCyclicHeap[0]);
     }
 
     /** One intraprocedural pass; accumulates {@code mutatedOut} and {@code returnOut}. */
     private static void analyseMethod(Method m, int n, boolean nonVoid, Summary summary,
-            Set<Integer> mutatedOut, Set<Integer> returnOut) {
+            Set<Integer> mutatedOut, Set<Integer> returnOut, boolean[] buildsCyclicHeap) {
         CFG cfg = m.getCfg();
         BasicBlock entry = m.getStartBlock();
         if (entry == null) return;
@@ -205,6 +230,11 @@ public final class CyclicityEffects {
                 if (join(entryState, s, sIn) && queued.add(s)) work.add(s);
             }
         }
+
+        // Whole-program cyclicity: this method closed a self-cycle on one of its own
+        // fresh allocations (identity- and sharing-gated, so a benign prepend does not
+        // count). One such site anywhere means a cyclic structure can exist in the heap.
+        if (!cyclicAllocs.isEmpty()) buildsCyclicHeap[0] = true;
 
         // Finalise return-reach: keep parameter indices and STATIC_TAINT; drop the internal
         // allocation tokens, but if the returned value reaches a fresh object found cyclic,

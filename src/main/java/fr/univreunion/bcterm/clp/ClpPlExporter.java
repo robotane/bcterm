@@ -270,7 +270,7 @@ public final class ClpPlExporter {
      * receiver {@code this} for an instance method, then one slot per parameter
      * (this model does not double-slot longs/doubles — see {@link #computeInitLocals}).
      */
-    private static List<Integer> referenceInputLocals(Method method) {
+    static List<Integer> referenceInputLocals(Method method) {
         List<Integer> refs = new ArrayList<Integer>();
         int idx = 0;
         if (!method.isStatic()) { refs.add(Integer.valueOf(0)); idx = 1; }   // this
