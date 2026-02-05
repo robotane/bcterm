@@ -16,6 +16,7 @@ import fr.univreunion.bcterm.bytecode.ArrayLengthInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayLoadInstruction;
 import fr.univreunion.bcterm.bytecode.ArrayStoreInstruction;
 import fr.univreunion.bcterm.bytecode.GetStaticInstruction;
+import fr.univreunion.bcterm.bytecode.JdkCallEffects;
 import fr.univreunion.bcterm.bytecode.NewArrayInstruction;
 import fr.univreunion.bcterm.bytecode.PutStaticInstruction;
 import fr.univreunion.bcterm.bytecode.SubInstruction;
@@ -383,6 +384,7 @@ public final class CyclicityEffects {
                 List<Set<Integer>> args = new ArrayList<Set<Integer>>();
                 for (int i = 0; i < call.getActualCount(); i++) args.add(0, pop(stack));
                 Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
+                if (calleeMut == null) calleeMut = JdkCallEffects.modifiedParams(call);  // external JDK observer
                 if (calleeMut != null) {
                     for (int j : calleeMut) if (j >= 0 && j < args.size()) addReachable(mutatedOut, args.get(j));
                 } else {

@@ -1,12 +1,10 @@
 package fr.univreunion.bcterm.clp;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.Set;
 
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.bytecode.CallInstruction;
+import fr.univreunion.bcterm.bytecode.JdkCallEffects;
 
 /**
  * Hand-authored path-length summaries for selected JDK library methods that
@@ -47,7 +45,7 @@ public final class JdkSummaries {
         if ("next".equals(call.getMethodName())
                 && call.getParameterCount() == 0
                 && !"void".equals(call.getReturnType())
-                && isIteratorType(call)) {
+                && JdkCallEffects.isIteratorType(call)) {
             return PLPolyhedron.strictlyDecreasingReceiver();
         }
         return null;
@@ -76,48 +74,6 @@ public final class JdkSummaries {
      * previous()} loop pump the measure and falsely prove termination.
      */
     public static Set<Integer> modifiedParams(CallInstruction call) {
-        if (call == null || call.isStatic()) return null;
-        String m = call.getMethodName();
-        if ("next".equals(m) && isIteratorType(call)) {
-            return Collections.singleton(Integer.valueOf(0));
-        }
-        if (isPureObserver(call)) return Collections.emptySet();
-        return null;
-    }
-
-    /** Non-mutating reader methods on JDK collection / boxing / string types. */
-    private static final Set<String> PURE_OBSERVERS = new HashSet<String>(Arrays.asList(
-            "size", "isEmpty", "get", "getFirst", "getLast", "peek", "peekFirst",
-            "peekLast", "element", "contains", "containsKey", "containsValue",
-            "indexOf", "lastIndexOf", "iterator", "listIterator", "hasNext",
-            "hasPrevious", "keySet", "values", "entrySet", "toArray", "length",
-            "charAt", "intValue", "longValue", "doubleValue", "floatValue",
-            "shortValue", "byteValue", "booleanValue", "charValue"));
-
-    /** A recognised pure-observer call: a whitelisted name on a {@code java.*} owner. */
-    private static boolean isPureObserver(CallInstruction call) {
-        if (!PURE_OBSERVERS.contains(call.getMethodName())) return false;
-        for (String owner : call.getImplementationClasses()) {
-            String o = owner.replace('/', '.');
-            if (o.startsWith("java.util.") || o.startsWith("java.lang.")) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Whether the call's declared receiver type is one of the finite-collection
-     * iterator interfaces. {@code invokeinterface} preserves the static interface
-     * type ({@code java.util.Iterator}/{@code ListIterator}), so matching it
-     * exactly avoids attributing the finite-iterator model to an unrelated
-     * user-defined {@code next()} or an adversarial infinite iterator.
-     */
-    private static boolean isIteratorType(CallInstruction call) {
-        for (String owner : call.getImplementationClasses()) {
-            String o = owner.replace('/', '.');
-            if (o.equals("java.util.Iterator") || o.equals("java.util.ListIterator")) {
-                return true;
-            }
-        }
-        return false;
+        return JdkCallEffects.modifiedParams(call);
     }
 }
