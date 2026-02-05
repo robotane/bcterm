@@ -206,8 +206,19 @@ public final class ReturnSummaries {
             if (entry == null) return null;
             BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(
                     method, argc, maySharePairs(argc, context));
+            // Whole-program acyclic-heap discharge (mirrors ItsExporter): with no cycle
+            // built anywhere, the callee's reference inputs are acyclic, so a getfield
+            // accessor's summary carries the strict spine decrease (result ≤ arg − 1).
+            // Without this a traversal whose advance routes through a synthetic accessor
+            // (javac's access$NNN nested-field bridge — LinkedList.find/equals) composes a
+            // non-strict call and stays unrankable.
+            Set<Integer> ncInputs = context.nonCyclicInputs();
+            if (!cycEffects.buildsCyclicHeap) {
+                ncInputs = new LinkedHashSet<Integer>(ncInputs);
+                ncInputs.addAll(ClpPlExporter.referenceInputLocals(method));
+            }
             BytecodeCyclicityAnalysis.Result cyclicity = BytecodeCyclicityAnalysis.analyze(
-                    method, argc, context.nonCyclicInputs(), sharing, cycEffects);
+                    method, argc, ncInputs, sharing, cycEffects);
             BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, argc);
             Map<BasicBlock, Integer> stackAt = PolyClpRelationBuilder.stackDepths(cfg, entry, typing);
             Set<BasicBlock> loopHeads = PolyClpRelationBuilder.blocksOnCycle(cfg);
