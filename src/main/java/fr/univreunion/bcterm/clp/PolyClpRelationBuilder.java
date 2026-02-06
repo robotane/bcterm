@@ -339,13 +339,35 @@ public final class PolyClpRelationBuilder {
             if (succs.isEmpty()) continue;                          // terminal: trivially terminating
             PLPolyhedron c = compose(b, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing, constLocals);
+            // Constant-divisor integer division (x = x / c, c ≥ 2): the truncation
+            // envelope is loose by (c-1) at the boundary, so it admits x' = x at x = 1
+            // and cannot rank a halving loop. The FLOOR envelope ranks it but is sound
+            // only for a non-negative dividend. Split the block on the dividend's sign:
+            // region A (dividend ≥ 0) carries the tight floor relation, region B
+            // (dividend ≤ -1) the sound truncation relation. The union is exactly idiv
+            // (sound + complete); a `while (x>0) x/=c` loop has only region A feasible
+            // and ranks by x. dDiv = the input-local slot the dividend reads, or -1.
+            int dDiv = divSignSplitLocal(b, instrs, constLocals);
+            List<PLPolyhedron> rels;
+            if (dDiv >= 0) {
+                PLPolyhedron floorRel = compose(b, n, mIn, 0, instrs.size(),
+                        cyclicity, sharing, aliasing, typing, constLocals, true);
+                rels = new ArrayList<PLPolyhedron>(2);
+                PLPolyhedron a = floorRel.meetInputLocalNonNeg(dDiv);   // dividend ≥ 0: floor
+                PLPolyhedron bNeg = c.meetInputLocalNeg(dDiv);          // dividend ≤ -1: truncation
+                if (!a.isBottom()) rels.add(a);
+                if (!bNeg.isBottom()) rels.add(bNeg);
+                if (rels.isEmpty()) rels = Collections.singletonList(c);
+            } else {
+                rels = disequalitySplit(c, b, instrs, mIn, typing);
+            }
             // A block guarded by an integer disequality (x != 0 / x != y) carries a
             // non-convex guard the per-transition denotation has to drop (a single
             // polyhedron cannot express !=), which loses a while(x!=t) loop's exit
             // bound. Emit the two convex halves as separate transitions instead — the
             // union is exactly the disequality (sound), and the backend ranks the two
             // sign-regions independently (e.g. |x| sign-split loops become provable).
-            for (PLPolyhedron rel : disequalitySplit(c, b, instrs, mIn, typing)) {
+            for (PLPolyhedron rel : rels) {
                 List<ItsLinearConstraint> guard = ItsConstraints.extract(rel, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                 for (BasicBlock s : succs) {
                     ItsLocation tgt = loc.get(s);
@@ -385,6 +407,39 @@ public final class PolyClpRelationBuilder {
             halves = c.splitInputCmpNe(mIn - 2, mIn - 1);
         }
         return halves == null || halves.isEmpty() ? Collections.singletonList(c) : halves;
+    }
+
+    /**
+     * If block {@code b} has exactly one constant-divisor integer division whose
+     * dividend is an unmodified input local, returns that local's slot; else {@code -1}.
+     * Recognises the canonical {@code x = x / c} shape: {@code iload d; <push c>; idiv}
+     * with the divisor a constant {@code c ≥ 2} (possibly via a block-local {@code y = c}
+     * store, see {@link #topConstOperand}) and slot {@code d} never written ({@code store}
+     * / {@code iinc}) before the division, so the input local {@code li_d} equals the
+     * dividend value at the {@code idiv}. The caller then guards the floor region by
+     * {@code li_d ≥ 0} — sound precisely because that is when {@code idiv} is floor.
+     */
+    private static int divSignSplitLocal(BasicBlock b, List<BytecodeInstruction> instrs,
+            Map<Integer, Integer> constLocals) {
+        int di = -1;
+        for (int i = 0; i < instrs.size(); i++) {
+            if (instrs.get(i) instanceof DivInstruction) {
+                if (di >= 0) return -1;                 // more than one division — bail
+                di = i;
+            }
+        }
+        if (di < 2) return -1;
+        Integer c = topConstOperand(b, di, constLocals);
+        if (c == null || c.intValue() < 2) return -1;   // non-constant / unit divisor
+        BytecodeInstruction dividend = instrs.get(di - 2);
+        if (!(dividend instanceof LoadInstruction)) return -1;
+        int d = ((LoadInstruction) dividend).getIndex();
+        for (int i = 0; i < di; i++) {                  // slot d unmodified ⇒ li_d = dividend
+            BytecodeInstruction in = instrs.get(i);
+            if (in instanceof StoreInstruction && ((StoreInstruction) in).getIndex() == d) return -1;
+            if (in instanceof IncInstruction && ((IncInstruction) in).getIndex() == d) return -1;
+        }
+        return d;
     }
 
     /**
@@ -854,6 +909,22 @@ public final class PolyClpRelationBuilder {
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals) {
+        return compose(block, n, mIn, from, to, cyclicity, sharing, aliasing, typing,
+                constLocals, false);
+    }
+
+    /**
+     * As {@link #compose}, with {@code divFloorPos} threaded to every instruction's
+     * {@link #denot} so a constant-divisor {@code idiv} uses the tight FLOOR envelope.
+     * Only the dividend ≥ 0 region of the constant-divisor sign-split passes {@code true}.
+     */
+    private static PLPolyhedron compose(BasicBlock block, int n, int mIn,
+            int from, int to,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals, boolean divFloorPos) {
 
         TypeFrame tf = typing != null ? typing.before(block, from) : null;
         // Definite-aliasing equalities (Def 36) are NOT injected. The must-alias
@@ -870,7 +941,7 @@ public final class PolyClpRelationBuilder {
         int m = mIn;
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, true,
-                    cyclicity, sharing, typing, constLocals);
+                    cyclicity, sharing, typing, constLocals, divFloorPos);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -1247,8 +1318,41 @@ public final class PolyClpRelationBuilder {
             ConstInstruction c = (ConstInstruction) prev;
             return (c.isNull() || c.isFree()) ? null : Integer.valueOf(c.getIntValue());
         }
-        if (prev instanceof LoadInstruction && constLocals != null) {
-            return constLocals.get(((LoadInstruction) prev).getIndex());
+        if (prev instanceof LoadInstruction) {
+            int k = ((LoadInstruction) prev).getIndex();
+            if (constLocals != null && constLocals.containsKey(k)) return constLocals.get(k);
+            // Block-local reaching constant: a method-global constant misses the loop
+            // body's own `y = 2` (it is not a single-def entry-block constant), yet the
+            // divisor IS a compile-time constant at this site if the last write to slot
+            // k earlier in THIS straight-line block is `iconst c; istore k` with no
+            // intervening redefinition. Recovering it turns `x / y` (y=2 in-loop) into a
+            // constant-divisor div the envelope can rank.
+            return blockLocalConstStore(block, idx - 1, k);
+        }
+        return null;
+    }
+
+    /**
+     * The compile-time value of slot {@code k} at instruction {@code at} when the
+     * nearest preceding definition of {@code k} in the same block is a constant store
+     * ({@code iconst c; istore k}), else {@code null}. Scans straight-line backward;
+     * stops at the first definition of {@code k} (a non-constant store or an iinc
+     * means the value is not a known constant here).
+     */
+    private static Integer blockLocalConstStore(BasicBlock block, int at, int k) {
+        List<BytecodeInstruction> in = block.getInstructions();
+        for (int i = at - 1; i >= 0; i--) {
+            BytecodeInstruction ins = in.get(i);
+            if (ins instanceof IncInstruction && ((IncInstruction) ins).getIndex() == k) {
+                return null;                       // k mutated by iinc — not constant
+            }
+            if (ins instanceof StoreInstruction && ((StoreInstruction) ins).getIndex() == k) {
+                if (i > 0 && in.get(i - 1) instanceof ConstInstruction) {
+                    ConstInstruction c = (ConstInstruction) in.get(i - 1);
+                    return (c.isNull() || c.isFree()) ? null : Integer.valueOf(c.getIntValue());
+                }
+                return null;                       // last def of k is not a constant
+            }
         }
         return null;
     }
@@ -1410,6 +1514,22 @@ public final class PolyClpRelationBuilder {
             BytecodeSharingAnalysis.Result sharing,
             BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals) {
+        return denot(block, instr, idx, n, m, valueKnown, cyclicity, sharing, typing,
+                constLocals, false);
+    }
+
+    /**
+     * As {@link #denot}, with {@code divFloorPos} selecting the FLOOR division
+     * envelope for a constant-divisor {@code idiv} (sound only under a dividend ≥ 0
+     * guard — see the constant-divisor sign-split at the block-emission site). The
+     * default (no-flag) overload uses the sign-agnostic truncation envelope.
+     */
+    static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
+            int idx, int n, int m, boolean valueKnown,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals, boolean divFloorPos) {
 
         if (instr instanceof LoadInstruction) {
             int k = ((LoadInstruction) instr).getIndex();
@@ -1484,9 +1604,11 @@ public final class PolyClpRelationBuilder {
         }
         if (instr instanceof DivInstruction) {
             // idiv truncates toward zero: the floor bound is unsound for negative
-            // dividends, so we pass floorDivision=false and emit the sign-agnostic
-            // truncation envelope si-(c-1) <= c*so <= si+(c-1) (sound, both signs).
-            return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals), false);
+            // dividends, so by default we pass floorDivision=false and emit the
+            // sign-agnostic truncation envelope si-(c-1) <= c*so <= si+(c-1) (sound,
+            // both signs). The constant-divisor sign-split asks for the tighter FLOOR
+            // envelope (divFloorPos), valid because that region is guarded dividend ≥ 0.
+            return PathLengthDenotation.denotDiv(n, m, topConstOperand(block, idx, constLocals), divFloorPos);
         }
         if (instr instanceof ShlInstruction) {
             // i << k = i * 2^k: multiplication by a power of two (constant shift).

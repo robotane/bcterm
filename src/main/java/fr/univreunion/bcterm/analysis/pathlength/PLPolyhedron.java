@@ -226,6 +226,31 @@ public final class PLPolyhedron {
         return nonEmptyHalves(gt, lt);
     }
 
+    /**
+     * This ∧ {@code (li_slot ≥ 0)} — restricts the relation to a non-negative input
+     * local. Used by the constant-divisor {@code idiv} sign-split: the floor
+     * envelope is sound only when the dividend ≥ 0, so the floor region carries this
+     * guard on the input local the dividend reads.
+     */
+    public PLPolyhedron meetInputLocalNonNeg(int slot) {
+        Environment env = abs.getEnvironment();
+        Lincons1 ge = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(li(slot), new MpqScalar(1)) }, new MpqScalar(0)));
+        return addConstraints(new Lincons1[]{ge});
+    }
+
+    /**
+     * This ∧ {@code (li_slot ≤ −1)} — restricts the relation to a strictly-negative
+     * input local. The complement region of {@link #meetInputLocalNonNeg}; carries the
+     * sound (both-signs) truncation envelope for the negative-dividend case.
+     */
+    public PLPolyhedron meetInputLocalNeg(int slot) {
+        Environment env = abs.getEnvironment();
+        Lincons1 le = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
+                new Linterm1[]{ new Linterm1(li(slot), new MpqScalar(-1)) }, new MpqScalar(-1)));
+        return addConstraints(new Lincons1[]{le});
+    }
+
     /** Meets this with each half-space, keeping only the non-empty results. */
     private List<PLPolyhedron> nonEmptyHalves(Lincons1 a, Lincons1 b) {
         List<PLPolyhedron> out = new ArrayList<PLPolyhedron>(2);

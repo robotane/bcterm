@@ -159,6 +159,33 @@ public class IntLoopExportTest {
     }
 
     /**
+     * The same geometric down-counter {@code for (i = 100; i > 0; i = i / 2)}
+     * TERMINATES via <b>RaTI</b> on the ITS. The ITS exporter sign-splits the
+     * constant-divisor {@code idiv} block on the dividend's sign: the {@code i >= 0}
+     * region carries the tight floor envelope {@code i - 1 <= 2*i' <= i} (which the
+     * {@code i > 0} guard activates and which strictly decreases {@code i}), the
+     * {@code i <= -1} region the sound truncation envelope. The union is exactly
+     * {@code idiv} (sound + complete), and only the floor region is feasible under
+     * the loop guard, so the halving is now rankable. Counterpart of
+     * {@link #divCounterStaysUnknownSoundly} (the affine CLP/cTI path, still UNKNOWN)
+     * and the soundness barrier {@link #divNegativeDividendStaysUnknownViaRati}.
+     */
+    @Test(timeout = 120000)
+    public void divCounterTerminatesViaRati() throws Exception {
+        assumeTrue("RaTI jar required", RatiProver.isAvailable());
+        File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
+        assumeTrue("IntLoop.class must exist", f.exists());
+        Program p = ClassFileImporter.fromFile(f);
+        ItsExporter.Result its = ItsExporter.export(p);
+        String entry = its.entryByMethod.get("main_count_div");
+        File koat = File.createTempFile("bcterm-intloop-divpos-", ".koat");
+        Files.write(koat.toPath(), KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+        assertEquals("geometric idiv loop i = i/2 under i > 0 terminates once the dividend-sign split applies",
+                TerminationResult.TERMINATES,
+                new RatiProver().prove(koat));
+    }
+
+    /**
      * Soundness guard for {@code idiv}'s rounding (audit CE 4.1): a loop that
      * DIVERGES through a negative dividend must NOT be proved terminating.
      * {@code while (i == -1) i = i / 2 - 1} runs forever ({@code (-1)/2 == 0},

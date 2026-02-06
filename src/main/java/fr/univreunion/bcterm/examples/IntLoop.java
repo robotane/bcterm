@@ -64,15 +64,17 @@ public class IntLoop {
      * Geometric down-counter using integer division: {@code i = i / 2}. javac emits
      * {@code idiv} with the literal {@code 2} as divisor (the top operand).
      * {@code idiv} truncates toward zero, so the floor bound {@code 2*i' <= i} is
-     * unsound for a negative dividend; {@code denotDiv} therefore emits the
-     * sign-agnostic truncation envelope {@code i - 1 <= 2*i' <= i + 1}. That
-     * envelope permits the spurious self-step {@code 1 ↦ 1}, so even though this
-     * loop concretely terminates it stays UNKNOWN — soundness is preferred over
-     * precision absent a proof that the dividend is non-negative. Contrast
-     * {@link #main_count_shift} ({@code ishr}, floor for all signs), which keeps the
-     * precise bound and is ranked. Exercises {@link
-     * fr.univreunion.bcterm.bytecode.DivInstruction} and the truncation case of
-     * {@code denotDiv}.
+     * unsound for a negative dividend. The ITS exporter therefore SIGN-SPLITS the
+     * division block on the dividend's sign: the {@code i >= 0} region carries the
+     * tight floor envelope {@code i - 1 <= 2*i' <= i} (which ranks the halving), the
+     * {@code i <= -1} region the sound truncation envelope {@code i - 1 <= 2*i' <= i + 1};
+     * the union is exactly {@code idiv} (sound + complete). The {@code i > 0} loop
+     * guard makes only the floor region feasible, so this loop now TERMINATES via
+     * RaTI. (The affine CLP/cTI path keeps the single truncation envelope and stays
+     * UNKNOWN — see {@code IntLoopExportTest}.) Contrast {@link #main_count_shift}
+     * ({@code ishr}, floor for all signs). Exercises {@link
+     * fr.univreunion.bcterm.bytecode.DivInstruction}, {@code denotDiv}, and the
+     * constant-divisor sign-split ({@code divSignSplitLocal}).
      */
     public static void main_count_div(String[] args) {
         int sum = 0;
