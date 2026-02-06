@@ -259,6 +259,45 @@ public final class PathLengthDenotation {
     }
 
     /**
+     * {@code getfield f} of an integer field promoted to the ghost local
+     * {@code ghostSlot} (the field-counter abstraction): pop the receiver reference
+     * and push the field's tracked integer value {@code li_{ghostSlot}}. Input
+     * {@code (n, m)} → Output {@code (n, m)} (one ref popped, one int pushed).
+     * Sound only when the field-promotion gate proved every access to this field
+     * goes through {@code this} (no aliased writer) — see {@code FieldGhostPromotion}.
+     */
+    public static PLPolyhedron denotGetfieldToGhost(int n, int m, int ghostSlot) {
+        // so_{m-1} = li_{ghostSlot}; unchanged({}, {m-1})
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m);
+            Set<Integer> S = Collections.singleton(m - 1);
+            PLPolyhedron unch = Unchanged.of(n, m, m, Collections.<Integer>emptySet(), S, null);
+            Lincons1 read = Unchanged.makeEq(env, PLPolyhedron.so(m - 1), PLPolyhedron.li(ghostSlot));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{read});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * {@code putfield f} of an integer field promoted to the ghost local
+     * {@code ghostSlot}: pop the stored value and the receiver reference, writing the
+     * value into the ghost. Input {@code (n, m)} → Output {@code (n, m-2)}. Modified
+     * local: {@code lo_{ghostSlot} = si_{m-1}}. Counterpart of
+     * {@link #denotGetfieldToGhost}; same soundness precondition.
+     */
+    public static PLPolyhedron denotPutfieldFromGhost(int n, int m, int ghostSlot) {
+        // lo_{ghostSlot} = si_{m-1}; unchanged({ghostSlot}, {})
+        try {
+            Environment env = PLPolyhedron.buildEnv(n, m, n, m - 2);
+            Set<Integer> L = Collections.singleton(ghostSlot);
+            PLPolyhedron unch = Unchanged.of(n, m, m - 2, L, Collections.<Integer>emptySet(), null);
+            Lincons1 write = Unchanged.makeEq(env, PLPolyhedron.lo(ghostSlot), PLPolyhedron.si(m - 1));
+            PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, new Lincons1[]{write});
+            return unch.meet(instr);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
      * {@code add}: pop two integers, push their sum.
      * Input (n, m) → Output (n, m-1). {@code so_{m-2} = si_{m-2} + si_{m-1}}.
      */

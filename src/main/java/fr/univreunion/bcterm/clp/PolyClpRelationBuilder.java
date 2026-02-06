@@ -176,6 +176,9 @@ public final class PolyClpRelationBuilder {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         int n = maxLocals(method, initLocals);
+        // Reserve room for the field-counter ghost locals (same count addMethodToIts
+        // appends) so the uniform global frame has a column for each.
+        n += FieldGhostPromotion.analyze(method, n).ghostCount;
         if (blocks.isEmpty()) return new int[]{n, 0};
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, n);
@@ -227,6 +230,13 @@ public final class PolyClpRelationBuilder {
         if (blocks.isEmpty()) return;
 
         int n = maxLocals(method, initLocals);
+        // Integer instance fields used as loop counters, promoted to ghost locals
+        // appended above the real locals (field counter, Family B). The ghost slots
+        // [maxLocals, maxLocals+ghostCount) are part of this method's frame; the
+        // global frameLocals already reserves room (frameSize adds the same count).
+        FieldGhostPromotion.Result ghosts = FieldGhostPromotion.analyze(method, n);
+        Map<BytecodeInstruction, Integer> fieldGhosts = ghosts.ghostAccess;
+        n += ghosts.ghostCount;
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry, typing);
         Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
@@ -338,7 +348,7 @@ public final class PolyClpRelationBuilder {
 
             if (succs.isEmpty()) continue;                          // terminal: trivially terminating
             PLPolyhedron c = compose(b, n, mIn, 0, instrs.size(),
-                    cyclicity, sharing, aliasing, typing, constLocals);
+                    cyclicity, sharing, aliasing, typing, constLocals, false, fieldGhosts);
             // Constant-divisor integer division (x = x / c, c ≥ 2): the truncation
             // envelope is loose by (c-1) at the boundary, so it admits x' = x at x = 1
             // and cannot rank a halving loop. The FLOOR envelope ranks it but is sound
@@ -351,7 +361,7 @@ public final class PolyClpRelationBuilder {
             List<PLPolyhedron> rels;
             if (dDiv >= 0) {
                 PLPolyhedron floorRel = compose(b, n, mIn, 0, instrs.size(),
-                        cyclicity, sharing, aliasing, typing, constLocals, true);
+                        cyclicity, sharing, aliasing, typing, constLocals, true, fieldGhosts);
                 rels = new ArrayList<PLPolyhedron>(2);
                 PLPolyhedron a = floorRel.meetInputLocalNonNeg(dDiv);   // dividend ≥ 0: floor
                 PLPolyhedron bNeg = c.meetInputLocalNeg(dDiv);          // dividend ≤ -1: truncation
@@ -910,13 +920,15 @@ public final class PolyClpRelationBuilder {
             BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals) {
         return compose(block, n, mIn, from, to, cyclicity, sharing, aliasing, typing,
-                constLocals, false);
+                constLocals, false, java.util.Collections.<BytecodeInstruction, Integer>emptyMap());
     }
 
     /**
      * As {@link #compose}, with {@code divFloorPos} threaded to every instruction's
-     * {@link #denot} so a constant-divisor {@code idiv} uses the tight FLOOR envelope.
-     * Only the dividend ≥ 0 region of the constant-divisor sign-split passes {@code true}.
+     * {@link #denot} so a constant-divisor {@code idiv} uses the tight FLOOR envelope
+     * (only the dividend ≥ 0 region of the sign-split passes {@code true}), and
+     * {@code fieldGhosts} mapping promoted get/putfield instructions to their ghost
+     * local ({@link FieldGhostPromotion}).
      */
     private static PLPolyhedron compose(BasicBlock block, int n, int mIn,
             int from, int to,
@@ -924,7 +936,8 @@ public final class PolyClpRelationBuilder {
             BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing,
             BytecodeTypeAnalysis.Result typing,
-            Map<Integer, Integer> constLocals, boolean divFloorPos) {
+            Map<Integer, Integer> constLocals, boolean divFloorPos,
+            Map<BytecodeInstruction, Integer> fieldGhosts) {
 
         TypeFrame tf = typing != null ? typing.before(block, from) : null;
         // Definite-aliasing equalities (Def 36) are NOT injected. The must-alias
@@ -941,7 +954,7 @@ public final class PolyClpRelationBuilder {
         int m = mIn;
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, true,
-                    cyclicity, sharing, typing, constLocals, divFloorPos);
+                    cyclicity, sharing, typing, constLocals, divFloorPos, fieldGhosts);
             c = c.seqCompose(d);
             m = d.getSo();
         }
@@ -1515,21 +1528,25 @@ public final class PolyClpRelationBuilder {
             BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals) {
         return denot(block, instr, idx, n, m, valueKnown, cyclicity, sharing, typing,
-                constLocals, false);
+                constLocals, false, java.util.Collections.<BytecodeInstruction, Integer>emptyMap());
     }
 
     /**
      * As {@link #denot}, with {@code divFloorPos} selecting the FLOOR division
      * envelope for a constant-divisor {@code idiv} (sound only under a dividend ≥ 0
-     * guard — see the constant-divisor sign-split at the block-emission site). The
-     * default (no-flag) overload uses the sign-agnostic truncation envelope.
+     * guard — see the constant-divisor sign-split at the block-emission site), and
+     * {@code fieldGhosts} mapping the get/putfield instructions promoted to ghost
+     * locals (the field-counter abstraction, {@link FieldGhostPromotion}) to their
+     * ghost slot. The default (no-flag) overload uses the truncation envelope and
+     * promotes no field.
      */
     static PLPolyhedron denot(BasicBlock block, BytecodeInstruction instr,
             int idx, int n, int m, boolean valueKnown,
             BytecodeCyclicityAnalysis.Result cyclicity,
             BytecodeSharingAnalysis.Result sharing,
             BytecodeTypeAnalysis.Result typing,
-            Map<Integer, Integer> constLocals, boolean divFloorPos) {
+            Map<Integer, Integer> constLocals, boolean divFloorPos,
+            Map<BytecodeInstruction, Integer> fieldGhosts) {
 
         if (instr instanceof LoadInstruction) {
             int k = ((LoadInstruction) instr).getIndex();
@@ -1630,6 +1647,12 @@ public final class PolyClpRelationBuilder {
             return PathLengthDenotation.denotInc(n, m, inc.getIndex(), inc.getIncrement(), null);
         }
         if (instr instanceof GetFieldInstruction) {
+            // Integer field promoted to a ghost local (field counter): pop the
+            // receiver, push the ghost's tracked value instead of a free integer.
+            Integer ghost = fieldGhosts.get(instr);
+            if (ghost != null) {
+                return PathLengthDenotation.denotGetfieldToGhost(n, m, ghost.intValue());
+            }
             GetFieldInstruction gf = (GetFieldInstruction) instr;
             NC nc = cyclicity != null ? cyclicity.before(block, idx) : null;
             // Identify the receiver by the cyclicity analysis's OWN stack naming
@@ -1642,6 +1665,11 @@ public final class PolyClpRelationBuilder {
                     null, null, null);
         }
         if (instr instanceof PutFieldInstruction) {
+            // Promoted integer field: store the popped value into the ghost local.
+            Integer ghost = fieldGhosts.get(instr);
+            if (ghost != null) {
+                return PathLengthDenotation.denotPutfieldFromGhost(n, m, ghost.intValue());
+            }
             return putfield(block, idx, n, m, valueKnown, cyclicity, sharing, typing);
         }
         if (instr instanceof IfEqOfTypeInstruction) {
