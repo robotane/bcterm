@@ -117,12 +117,47 @@ public final class Program {
         // a self-recursion (the spurious enum <init>/<clinit> cycle that left every
         // enum-touching method UNKNOWN).
         if ("<init>".equals(name)) return null;
-        return resolveBare(name + sig);
+        return resolveInherited(implClasses, name + sig);
+    }
+
+    /**
+     * Inherited-method resolution: the exact owner declares no own body, so the
+     * call targets a definition inherited from a supertype. Return the unique
+     * loaded method with this {@code name+signature} whose declaring class is a
+     * genuine ancestor of one of the {@code implClasses} (the receiver's static
+     * type), per {@link #isSubtype}; {@code null} when absent or ambiguous.
+     *
+     * <p>The subtype restriction is the soundness fix for the bare cross-class
+     * fallback that preceded it: matching by {@code name+signature} ALONE grabbed
+     * a coincidentally same-signature method of an UNRELATED class when the real
+     * owner is external/unloaded (e.g. {@code invokevirtual StringBuilder.toString()}
+     * resolved to {@code Entry.toString}, fabricating a self-recursive ITS cycle
+     * that left a straight-line method UNKNOWN). A library callee has no loaded
+     * ancestor here, so it correctly falls through to the open-world external token.
+     */
+    private Method resolveInherited(List<String> implClasses, String bareKey) {
+        if (implClasses == null || implClasses.isEmpty()) return null;
+        Method unique = null;
+        for (Method m : methods.values()) {
+            if (!(m.getName() + m.getSignature()).equals(bareKey)) continue;
+            boolean inherited = false;
+            for (String owner : implClasses) {
+                if (isSubtype(owner, m.getDeclaringClass())) { inherited = true; break; }
+            }
+            if (!inherited) continue;
+            if (unique != null && unique != m) return null;   // ambiguous across the hierarchy
+            unique = m;
+        }
+        return unique;
     }
 
     /**
      * Unique match on a bare key, which may be {@code name(sig)} or just
-     * {@code name}; {@code null} when absent or ambiguous across classes.
+     * {@code name}; {@code null} when absent or ambiguous across classes. Used
+     * only by the backward-compatible {@link #getMethod}/{@link #findMethod}
+     * key lookups (a caller that knows just a bare method key, not the class) —
+     * NOT by call resolution, which uses the subtype-restricted
+     * {@link #resolveInherited} to avoid cross-class signature collisions.
      */
     private Method resolveBare(String bareKey) {
         Method hit = methods.get(bareKey);
