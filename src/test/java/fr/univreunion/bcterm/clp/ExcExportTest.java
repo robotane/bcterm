@@ -58,7 +58,7 @@ public class ExcExportTest {
      */
     @Test(timeout = 60000)
     public void nonNullReceiverPrunesCatchEdgeAndTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File pl = exportToPl(load());
         assertEquals("pruned catch edge → down-counter terminates",
                 TerminationResult.TERMINATES,
@@ -73,7 +73,7 @@ public class ExcExportTest {
      */
     @Test(timeout = 60000)
     public void possiblyNullReceiverIsNotPruned() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File pl = exportToPl(load());
         assertNotEquals("possibly-null receiver must keep main_exc_param UNKNOWN (sound)",
                 TerminationResult.TERMINATES,
@@ -90,7 +90,7 @@ public class ExcExportTest {
      */
     @Test(timeout = 60000)
     public void alwaysThrowingEdgeIsNotPruned() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File pl = exportToPl(load());
         assertNotEquals("athrow's catch edge must not be pruned (main_rethrow UNKNOWN)",
                 TerminationResult.TERMINATES,
@@ -107,7 +107,7 @@ public class ExcExportTest {
      */
     @Test(timeout = 60000)
     public void divisionCatchEdgeIsNotPruned() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File pl = exportToPl(load());
         assertNotEquals("idiv's catch edge must be built (main_arith_catch UNKNOWN)",
                 TerminationResult.TERMINATES,
@@ -126,7 +126,7 @@ public class ExcExportTest {
      */
     @Test(timeout = 60000)
     public void mismatchedCatchTypeIsPrunedAndTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File pl = exportToPl(load());
         assertEquals("catch(ArithmeticException) cannot catch the putfield NPE — "
                 + "spurious edge pruned, main_typed_catch_mismatch TERMINATES",

@@ -104,7 +104,7 @@ public class CrossCheckAuditTest {
      */
     @Test
     public void divergentCeIsAffineDeclined() {
-        assumeTrue("affine backend required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("affine backend required", BinTermProver.ctiTestsEnabled());
         boolean affineYes = new BinTermProver().prove(plFile, "m_main_div_neg_diverges")
                 == TerminationResult.TERMINATES;
         assertTrue("the affine backend reports this divergent loop terminating — outside its "
@@ -153,7 +153,7 @@ public class CrossCheckAuditTest {
 
         // If the affine backend is present, it reports the same default-predicate ITS
         // terminating, so affineYes && ratiNo is a genuine cross-check disagreement.
-        if (BinTermProver.findCtiSrc() != null) {
+        if (BinTermProver.ctiTestsEnabled()) {
             boolean affineYes = new BinTermProver().prove(plFileFor(slot), "m_spin")
                     == TerminationResult.TERMINATES;
             assertTrue("the affine backend reports the divergent self-recursion spin "

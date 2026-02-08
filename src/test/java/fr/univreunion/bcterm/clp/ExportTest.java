@@ -209,14 +209,14 @@ public class ExportTest {
 
     @Test
     public void test_mainTerm_terminates() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         TerminationResult r = new BinTermProver().prove(plFile, "m_main_term");
         assertEquals(TerminationResult.TERMINATES, r);
     }
 
     @Test
     public void test_mainCycle_unknown() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         TerminationResult r = new BinTermProver().prove(plFile, "m_main_cycle");
         assertNotEquals("main_cycle doit être UNKNOWN, pas TERMINATES",
                         TerminationResult.TERMINATES, r);

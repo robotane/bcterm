@@ -37,7 +37,7 @@ public class RecReturnTraversalTest {
 
     @Test
     public void traversingARecursiveReturnTerminates() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         BinTermProver prover = new BinTermProver();
         // walkDropped walks the result of the recursive drop(); the injected
         // summary RET <= len(this) makes the while loop rankable.
@@ -47,7 +47,7 @@ public class RecReturnTraversalTest {
 
     @Test
     public void cyclicWalkIsNotProvedTerminating() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         BinTermProver prover = new BinTermProver();
         // Soundness guard: a cyclic chain makes both drop() and the walk diverge;
         // the (still sound) summary must NOT let cTI prove termination here.

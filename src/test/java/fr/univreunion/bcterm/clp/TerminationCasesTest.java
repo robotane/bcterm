@@ -44,7 +44,7 @@ public class TerminationCasesTest {
 
     @Test
     public void acyclicEntryPointsTerminate() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String[] methods = {
                 "main_term_single",
                 "main_term_chain",
@@ -65,7 +65,7 @@ public class TerminationCasesTest {
 
     @Test
     public void acyclicPrecisionGapsRemainUnknown() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String[] methods = {
                 "main_term_chase_aux_from_next",
                 "main_term_chase_aux_shared_tail",
@@ -83,7 +83,7 @@ public class TerminationCasesTest {
     }
     @Test
     public void cyclicEntryPointsRemainUnknown() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String[] methods = {
                 "main_unknown_self_cycle",
                 "main_unknown_two_cycle",
@@ -109,7 +109,7 @@ public class TerminationCasesTest {
 
     @Test
     public void robustnessAcyclicTerminate() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String[] methods = {
                 "main_term_copy_single",
                 "main_term_skip_long"
@@ -182,7 +182,7 @@ public class TerminationCasesTest {
 
     @Test
     public void robustnessCyclicRemainUnknown() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         // Soundness backbone: every genuinely non-terminating (cyclic) entry
         // point must stay UNKNOWN — never wrongly TERMINATES.
         String[] methods = {

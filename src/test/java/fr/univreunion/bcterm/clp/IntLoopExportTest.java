@@ -45,7 +45,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void downCounterTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
@@ -65,7 +65,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void upCounterTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
@@ -94,7 +94,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void subCounterTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
@@ -133,7 +133,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void divCounterStaysUnknownSoundly() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
@@ -247,7 +247,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void shiftCounterTerminates() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);
@@ -286,7 +286,7 @@ public class IntLoopExportTest {
      */
     @Test(timeout = 60000)
     public void increasingIntegerLoopStaysUnknown() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         File f = new File("target/classes/fr/univreunion/bcterm/examples/IntLoop.class");
         assumeTrue("IntLoop.class must exist", f.exists());
         Program p = ClassFileImporter.fromFile(f);

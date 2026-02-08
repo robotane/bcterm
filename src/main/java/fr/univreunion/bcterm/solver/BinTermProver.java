@@ -55,6 +55,19 @@ public class BinTermProver implements TerminationProver {
         return null;
     }
 
+    /**
+     * Opt-in gate for the cTI-backed test cases. cTI is no longer the production
+     * prover (the default backend is RaTI) — it survives as the paper-faithful
+     * affine prover and the independent {@code --cross-check} oracle. Its tests
+     * (driven by {@link #findCtiSrc}, e.g. the ~500&nbsp;s {@code TerminationCasesTest})
+     * dominate the suite, so they are SKIPPED by default and run only when opted in
+     * with {@code -Pcti} (which sets {@code -Dcti.tests=true}). Still requires the
+     * cTI source to be present.
+     */
+    public static boolean ctiTestsEnabled() {
+        return Boolean.getBoolean("cti.tests") && findCtiSrc() != null;
+    }
+
     private TerminationResult runCti(String swipl, File ctiSrc, File plFile, String mainPredicate) {
         String absPath = escape(plFile.getAbsolutePath());
         // Run from cTI src/ so use_module(main) resolves to src/main.pl.

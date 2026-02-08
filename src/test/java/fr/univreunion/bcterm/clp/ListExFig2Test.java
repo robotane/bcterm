@@ -41,7 +41,7 @@ public class ListExFig2Test {
     public static void exportAndProve() throws Exception {
         File f = new File("target/classes/fr/univreunion/bcterm/examples/ListEx.class");
         assumeTrue("ListEx.class must exist (run mvn compile first)", f.exists());
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         Program p = ClassFileImporter.fromFile(f);
         String clp = ClpPlExporter.export(p);
         File pl = File.createTempFile("bcterm-listex-", ".pl");

@@ -63,7 +63,7 @@ public class TerminationReporterTest {
 
     @Test
     public void example1_disjointAcyclic_allTerminate() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String report = TerminationReporter.report(program, plFile, new BinTermProver(), "main_term");
         // Whole program terminates: expand is in the terminating section, and
         // there is no "might not terminate" section.
@@ -75,7 +75,7 @@ public class TerminationReporterTest {
 
     @Test
     public void example2_sharingArgument_expandIntroducesMainInherits() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         // sh1.expand(sh1.next): the argument SHARES with the receiver, so the
         // destructive update inside expand keeps extending the iterated list.
         // Non-termination here comes from sharing, not cyclicity — it is caught
@@ -90,7 +90,7 @@ public class TerminationReporterTest {
 
     @Test
     public void example3_cyclicArgument_expandIntroducesMainInherits() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         String report = TerminationReporter.report(program, plFile, new BinTermProver(), "main_cycle");
         assertTrue("divergence section present", report.contains("might not terminate"));
         // expand owns the loop -> introduces; main only calls it -> inherits.

@@ -57,7 +57,7 @@ public class ExtendPlCallsTest {
 
     @Test
     public void compositionPreservesTermination() throws Exception {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         Program p = load();
 
         // The faithful Def 53 clause (5) composition (unconditional now) must keep

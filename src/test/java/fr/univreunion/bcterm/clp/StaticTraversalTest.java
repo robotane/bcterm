@@ -51,7 +51,7 @@ public class StaticTraversalTest {
 
     @Test
     public void staticTraversalTerminates() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         BinTermProver prover = new BinTermProver();
         // walk(n) = `while (n != null) n = n.next` terminates only for an ACYCLIC n.
         // Analysed standalone, n is an unconstrained parameter that may be cyclic, so

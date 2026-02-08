@@ -36,7 +36,7 @@ public class ReturnValueCasesTest {
 
     @Test
     public void traversingANonRecursiveReturnTerminates() {
-        assumeTrue("cTI required", BinTermProver.findCtiSrc() != null);
+        assumeTrue("cTI required", BinTermProver.ctiTestsEnabled());
         BinTermProver prover = new BinTermProver();
         // useGetTail calls getTail() (a value-returning method) and walks its
         // result; the threaded RET bound (len(result) <= len(this) - 1) makes it

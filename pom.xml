@@ -12,6 +12,11 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- cTI is no longer the production prover (default backend is RaTI); it survives
+         as the paper-faithful affine prover and the cross-check oracle. Its tests
+         (the ~500s TerminationCasesTest dominates the suite) are SKIPPED by default
+         and opted in with the cti profile. -->
+    <cti.tests>false</cti.tests>
   </properties>
 
   <build>
@@ -60,6 +65,9 @@
           <environmentVariables>
             <LD_LIBRARY_PATH>${project.basedir}/lib</LD_LIBRARY_PATH>
           </environmentVariables>
+          <systemPropertyVariables>
+            <cti.tests>${cti.tests}</cti.tests>
+          </systemPropertyVariables>
         </configuration>
       </plugin>
     </plugins>
@@ -103,4 +111,17 @@
       <version>0.9.13</version>
     </dependency>
   </dependencies>
+
+  <profiles>
+    <!-- Opt in to the cTI-backed tests: mvn test -Pcti. They drive the paper-faithful
+         affine prover (BinTermProver / SWI-Prolog) and dominate the suite runtime
+         (~500s in TerminationCasesTest), so they are off in the default build. Still
+         requires the cTI source (solvers/cti/src or $CTI_DIR). -->
+    <profile>
+      <id>cti</id>
+      <properties>
+        <cti.tests>true</cti.tests>
+      </properties>
+    </profile>
+  </profiles>
 </project>
