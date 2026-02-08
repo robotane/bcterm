@@ -35,6 +35,12 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  *   <li>{@code Exc4.main} — {@code i--} then {@code i += 2} (net {@code +1}) until the
  *       throwing region, where the handler's {@code i++} exactly cancels the {@code i--}
  *       and the loop sticks at {@code i == 12}.</li>
+ *   <li>{@code Continue.main} — {@code while (i < 20) { if (i <= 10) continue; i++; }}.
+ *       At {@code i == 0} the guard {@code i <= 10} holds, so {@code continue} jumps
+ *       back to the test <em>before reaching the {@code i++}</em>; {@code i} never
+ *       advances and the loop spins forever. The Julia09 source comment says it
+ *       outright: "The call to main() does not terminate." (Not scaffolding, but the
+ *       same kind of residual UNKNOWN — a genuine non-terminator pinned here too.)</li>
  * </ul>
  *
  * Because BCTerm is a <em>terminator</em> (it answers TERMINATES or UNKNOWN, never
@@ -102,5 +108,11 @@ public class ScaffoldingNonTerminationTest {
     @Test(timeout = 120000)
     public void exc4StaysUnknown() throws Exception {
         barrier("benchmarks/tpdb_julia09/Exc4.jar");
+    }
+
+    /** {@code continue} before the {@code i++} keeps i pinned at 0; spins forever. */
+    @Test(timeout = 120000)
+    public void continueStaysUnknown() throws Exception {
+        barrier("benchmarks/tpdb_julia09/Continue.jar");
     }
 }
