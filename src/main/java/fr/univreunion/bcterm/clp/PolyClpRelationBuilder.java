@@ -877,9 +877,15 @@ public final class PolyClpRelationBuilder {
         Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
         Map<Integer, Integer> localAliases = vnAtCall.localAliases(xStack, argc - 1);
         Sh shAtCallSite = sharing != null ? sharing.before(block, callIdx) : null;
+        // A local that definitely holds an array survives the call regardless of
+        // sharing: an array's path-length is its (immutable) length, which no callee
+        // can change. Excluding it from the share set keeps an `i < args.length`
+        // bound loop-invariant across a body call (LinkedList.main).
+        Set<Integer> arrayBacked = arrayBackedLocals(method);
         Set<Integer> localShares = new LinkedHashSet<Integer>();
         for (int j = 0; j < n; j++) {
-            if (!localUnchanged(j, modParams, shAtCallSite, argBase, p)) localShares.add(j);
+            if (!arrayBacked.contains(j)
+                    && !localUnchanged(j, modParams, shAtCallSite, argBase, p)) localShares.add(j);
         }
         Set<Integer> stackShares = new LinkedHashSet<Integer>();
         for (int k = 0; k < xStack; k++) {
@@ -1845,6 +1851,42 @@ public final class PolyClpRelationBuilder {
         List<String> ptypes = signatureParamTypes(call.getSignature());
         if (paramIdx < 0 || paramIdx >= ptypes.size()) return true;   // unknown → conservative
         return !isPrimitiveTypeName(ptypes.get(paramIdx));
+    }
+
+    /**
+     * Local slots that DEFINITELY hold an array reference for the whole method and
+     * are never reassigned. An array's path-length is its length (TOPLAS 2010,
+     * footnote 2) — which is immutable: no call can change an existing array's
+     * length, whatever the callee mutates through a shared element. So such a local
+     * <em>survives</em> every call (Def 44 US/UL), even where the conservative
+     * sharing-based survivor test ({@link #localUnchanged}) would havoc it because
+     * it may-shares with a mutated reference argument. That is exactly what loses
+     * {@code LinkedList.main}: its {@code args} shares its {@code String} elements
+     * with the {@code Entry} objects pushed into the list by {@code addToStart}, so
+     * the receiver-mutation havocs {@code args} and the {@code i < args.length}
+     * bound stops being loop-invariant — yet {@code args.length} never moves.
+     *
+     * <p>Conservative subset: array-typed parameters (source-form descriptor ending
+     * in {@code "[]"}) that are never the target of a {@code store}/{@code iinc}. A
+     * never-reassigned array parameter holds that array (or {@code null}) throughout;
+     * either way its path-length is call-invariant, so preserving it is sound.
+     */
+    private static Set<Integer> arrayBackedLocals(Method method) {
+        List<String> ptypes = signatureParamTypes(method.getSignature());
+        Set<Integer> arr = new LinkedHashSet<Integer>();
+        int slot = method.isStatic() ? 0 : 1;     // slot 0 is `this` for instance methods
+        for (String t : ptypes) {
+            if (t.endsWith("[]")) arr.add(slot);
+            slot += 1;                             // the pipeline models every value as one slot
+        }
+        if (arr.isEmpty()) return arr;
+        for (BasicBlock b : method.getCfg().getBlocks()) {
+            for (BytecodeInstruction in : b.getInstructions()) {
+                if (in instanceof StoreInstruction) arr.remove(((StoreInstruction) in).getIndex());
+                else if (in instanceof IncInstruction) arr.remove(((IncInstruction) in).getIndex());
+            }
+        }
+        return arr;
     }
 
     private static List<String> signatureParamTypes(String signature) {
