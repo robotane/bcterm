@@ -40,10 +40,21 @@ public final class ItsExporter {
     public static final class Result {
         public final IntegerTransitionSystem its;
         public final Map<String, String> entryByMethod;
+        /**
+         * For a method whose closed-world guaranteed input context (the meet over its
+         * in-program call sites) is non-trivial AND distinct from its DEFAULT entry: the
+         * start functor of that guaranteed-context sub-system. Proving it is an
+         * UNCONDITIONAL whole-program termination proof (every actual entry satisfies the
+         * meet), so a verdict/certificate from it is reported plainly, not "acyclic
+         * inputs". Absent for methods with no such refinement.
+         */
+        public final Map<String, String> guaranteedEntryByMethod;
 
-        Result(IntegerTransitionSystem its, Map<String, String> entryByMethod) {
+        Result(IntegerTransitionSystem its, Map<String, String> entryByMethod,
+                Map<String, String> guaranteedEntryByMethod) {
             this.its = its;
             this.entryByMethod = entryByMethod;
+            this.guaranteedEntryByMethod = guaranteedEntryByMethod;
         }
     }
 
@@ -62,6 +73,17 @@ public final class ItsExporter {
         // per-method cyclicity analysis still re-taints values from putfields, statics
         // and unknown callees, so only the input assumption is relaxed.
         boolean acyclicHeap = !cycEffects.buildsCyclicHeap;
+        // Closed-world per-method guaranteed input context (meet over its call sites).
+        // Exported as an extra start functor so the verdict/certify path can prove the
+        // method UNCONDITIONALLY where only a possibly-cyclic input blocked the default
+        // context (e.g. Sharing.iter: its sole caller passes an acyclic receiver even
+        // though a cyclic structure exists elsewhere in the program).
+        Map<Method, ClpPlContext> guaranteed =
+                ClpPlExporter.guaranteedInputContexts(program, initLocals, cycEffects);
+        for (Map.Entry<Method, ClpPlContext> e : guaranteed.entrySet()) {
+            Set<ClpPlContext> set = contexts.get(e.getKey());
+            if (set != null) set.add(e.getValue());   // ensure its sub-system is built
+        }
         ClpPlRelationBuilder.CallTargetResolver resolver =
                 ClpPlExporter.callResolver(program, initLocals);
         // Def 50/51 callee return summaries — the SAME table the CLP(PL) export uses,
@@ -82,6 +104,7 @@ public final class ItsExporter {
 
         IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
         Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
+        Map<String, String> guaranteedEntryByMethod = new LinkedHashMap<String, String>();
         for (Method method : program.getMethods().values()) {
             if (method.isUnsupported()) continue;   // not modelled — no ITS body / entry
             Integer locArg = initLocals.get(method);
@@ -123,12 +146,17 @@ public final class ItsExporter {
             if (entry != null) {
                 entryByMethod.put(method.presentationName(), ClpPlRelationBuilder.blockFunctor(
                         method.functorBase(), entry, ClpPlContext.DEFAULT));
+                ClpPlContext g = guaranteed.get(method);
+                if (g != null) {
+                    guaranteedEntryByMethod.put(method.presentationName(),
+                            ClpPlRelationBuilder.blockFunctor(method.functorBase(), entry, g));
+                }
             }
         }
         // The shared non-terminating sink a call to an unanalysable (unsupported)
         // in-program callee diverges into (audit S1 / A1). Harmless if unreferenced.
         PolyClpRelationBuilder.addDivergentSink(its, frameLocals, frameStack);
-        return new Result(its, entryByMethod);
+        return new Result(its, entryByMethod, guaranteedEntryByMethod);
     }
 
     private static BasicBlock entryBlock(Method method) {

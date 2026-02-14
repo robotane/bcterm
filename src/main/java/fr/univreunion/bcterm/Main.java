@@ -97,31 +97,41 @@ public final class Main {
 
         Program program = ClassFileImporter.fromFile(classFile);
 
-        // --- CLP(PL) export (always; the cTI artifact + paper-faithful output) ---
-        // The faithful Def 53 clause (5)/(6) encoding is unconditional. On top of it,
-        // the divergent-clause DROP (sound cTI analogue of BinTerm's per-SCC ranking)
-        // is on by default: a first cTI pass over the FULL sound CLP certifies which
-        // callees terminate for EVERY input (their clause (6) is then redundant and
-        // omitted, letting cTI rank a loop-with-call traversal). Skipped for the ITS
-        // backend or when cTI is absent, and disable-able with -Dbcterm.divergentDrop=false.
+        // --- CLP(PL) export — only when a consumer needs it -------------------
+        // The faithful Def 53 clause (5)/(6) program is read SOLELY by the affine
+        // CLP(PL) backend (cTI): the CTI and PORTFOLIO backends prove from it, and
+        // --cross-check audits against it. RaTI and iRankFinder prove from the ITS
+        // alone, so on those paths the .pl is pure overhead (a wasted abstraction
+        // pass and an unread file) and is skipped — generate only what the requested
+        // backend needs.
+        //
+        // When it IS written, the divergent-clause DROP (sound cTI analogue of
+        // BinTerm's per-SCC ranking) is on by default: a first cTI pass over the FULL
+        // sound CLP certifies which callees terminate for EVERY input (their clause
+        // (6) is then redundant and omitted, letting cTI rank a loop-with-call
+        // traversal). Skipped for the ITS backends or when cTI is absent, and
+        // disable-able with -Dbcterm.divergentDrop=false.
         File plFile = siblingFile(classFile, ".pl");
-        boolean dropOn = PolyClpRelationBuilder.divergentDrop
+        boolean needsPl = backend == Backend.CTI || backend == Backend.PORTFOLIO || crossCheck;
+        boolean dropOn = needsPl && PolyClpRelationBuilder.divergentDrop
                 && backend != Backend.IRANKFINDER && backend != Backend.RANKING
                 && BinTermProver.findCtiSrc() != null;
-        if (dropOn) {
-            // Pass 1 writes the full sound CLP to plFile and returns the certified
-            // callees. Only if some callee qualifies do we re-export with drops —
-            // otherwise plFile already holds the correct (drop-free) program.
-            java.util.Set<String> certified = certifyUniversalCallees(program, plFile);
-            if (!certified.isEmpty()) {
-                try (PrintWriter pw = new PrintWriter(plFile)) {
-                    pw.print(ClpPlExporter.export(program, ExportOptions.dropping(certified)));
+        if (needsPl) {
+            if (dropOn) {
+                // Pass 1 writes the full sound CLP to plFile and returns the certified
+                // callees. Only if some callee qualifies do we re-export with drops —
+                // otherwise plFile already holds the correct (drop-free) program.
+                java.util.Set<String> certified = certifyUniversalCallees(program, plFile);
+                if (!certified.isEmpty()) {
+                    try (PrintWriter pw = new PrintWriter(plFile)) {
+                        pw.print(ClpPlExporter.export(program, ExportOptions.dropping(certified)));
+                    }
                 }
+            } else {
+                try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
             }
-        } else {
-            try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
+            System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
         }
-        System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
@@ -136,8 +146,13 @@ public final class Main {
                 // collision) carries '/' from the internal class name, which would be
                 // read as a path separator and abort the whole dump.
                 File f = new File(koatDir, Program.sanitize(e.getKey()) + ".koat");
+                // Prefer the closed-world guaranteed-context sub-system when the method
+                // has one: it is the whole-program-sound ITS whose termination implies
+                // the program's (the default context is the worst-case over-approximation
+                // a possibly-cyclic input leaves unprovable). Matches the certify path.
+                String entry = its.guaranteedEntryByMethod.getOrDefault(e.getKey(), e.getValue());
                 Files.write(f.toPath(),
-                        KoatPrinter.print(its.its, e.getValue()).getBytes(StandardCharsets.UTF_8));
+                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             }
             System.out.println("[BCTerm] KoAT ITS written to: " + koatDir.getAbsolutePath() + "/");
         }
@@ -217,6 +232,10 @@ public final class Main {
                 case RANKING:
                     result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
                     if (result != TerminationResult.TERMINATES) {
+                        TerminationResult g = proveGuaranteedRanking(rati, its, m.presentationName());
+                        if (g == TerminationResult.TERMINATES) result = g;   // unconditional (closed-world)
+                    }
+                    if (result != TerminationResult.TERMINATES) {
                         TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
                         if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
                     }
@@ -232,6 +251,13 @@ public final class Main {
                     // in-house provers' verdict stands. Verdicts are attributed "via cTI"
                     // when the affine backend supplies them.
                     result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
+                    // Closed-world guaranteed-context proof: unconditional, RaTI-sound,
+                    // on the method's call-site-meet start functor (the whole-program
+                    // result for a method only a possibly-cyclic input kept UNKNOWN).
+                    if (result != TerminationResult.TERMINATES) {
+                        TerminationResult g = proveGuaranteedRanking(rati, its, m.presentationName());
+                        if (g == TerminationResult.TERMINATES) { result = g; via = "RaTI"; }
+                    }
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r = proveIrf(irf, its, m.presentationName(), true);
                         if (r == TerminationResult.TERMINATES) { result = r; via = "iRankFinder"; }
@@ -359,6 +385,20 @@ public final class Main {
         return TerminationResult.UNKNOWN;
     }
 
+    /**
+     * Proves the method's CLOSED-WORLD guaranteed-context sub-system: the start functor
+     * whose input context is the meet over the method's in-program call sites
+     * ({@link ItsExporter.Result#guaranteedEntryByMethod}). Every actual entry satisfies
+     * that meet, so a TERMINATES here is an UNCONDITIONAL whole-program proof (unlike the
+     * speculative {@link #proveAcyclicRanking}). UNKNOWN when the method has no such
+     * refinement (its guaranteed context is just DEFAULT).
+     */
+    private static TerminationResult proveGuaranteedRanking(RatiProver rati,
+            ItsExporter.Result its, String method) {
+        if (its == null) return TerminationResult.UNKNOWN;
+        return proveRatiFrom(rati, its, its.guaranteedEntryByMethod.get(method));
+    }
+
     /** Writes the KoAT sub-system reachable from {@code entry} to a temp file and runs RaTI on it. */
     private static TerminationResult proveRatiFrom(RatiProver rati,
             ItsExporter.Result its, String entry) {
@@ -400,10 +440,15 @@ public final class Main {
     private static boolean proveIrfNonTerm(IRankFinderProver irf,
             ItsExporter.Result its, String method, boolean available) {
         if (!available || its == null) return false;
-        String entry = its.entryByMethod.get(method);
-        if (entry == null) return false;
+        return proveIrfNonTermFrom(irf, its, its.entryByMethod.get(method), true);
+    }
+
+    /** As {@link #proveIrfNonTerm}, on an explicit start functor (e.g. a guaranteed context). */
+    private static boolean proveIrfNonTermFrom(IRankFinderProver irf,
+            ItsExporter.Result its, String entry, boolean available) {
+        if (!available || its == null || entry == null) return false;
         try {
-            File koat = File.createTempFile("bcterm-xck-" + method + "-", ".koat");
+            File koat = File.createTempFile("bcterm-xck-", ".koat");
             Files.write(koat.toPath(),
                     KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             boolean no = irf.provesNonTermination(koat);
@@ -422,11 +467,16 @@ public final class Main {
      */
     private static boolean proveRatiNonTerm(RatiProver rati,
             ItsExporter.Result its, String method) {
-        if (its == null || !RatiProver.isAvailable()) return false;
-        String entry = its.entryByMethod.get(method);
-        if (entry == null) return false;
+        if (its == null) return false;
+        return proveRatiNonTermFrom(rati, its, its.entryByMethod.get(method));
+    }
+
+    /** As {@link #proveRatiNonTerm}, on an explicit start functor (e.g. a guaranteed context). */
+    private static boolean proveRatiNonTermFrom(RatiProver rati,
+            ItsExporter.Result its, String entry) {
+        if (its == null || entry == null || !RatiProver.isAvailable()) return false;
         try {
-            File koat = File.createTempFile("bcterm-xck-rati-" + method + "-", ".koat");
+            File koat = File.createTempFile("bcterm-xck-rati-", ".koat");
             Files.write(koat.toPath(),
                     KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             boolean no = rati.provesNonTermination(koat);
@@ -514,8 +564,16 @@ public final class Main {
             audited++;
             String name = m.presentationName();
 
+            // The closed-world guaranteed-context functor is an UNCONDITIONAL RaTI proof
+            // (Sharing.iter): fold it into soundYes so the sentinel SEES the new YES, and
+            // probe ITS ITS for non-termination too — a sound prover refuting the very
+            // sub-system RaTI ranked would expose an unsound guaranteed abstraction.
+            String gEntry = its.guaranteedEntryByMethod.get(name);
+            boolean guaranteedYes = gEntry != null
+                    && proveRatiFrom(rati, its, gEntry) == TerminationResult.TERMINATES;
             boolean soundYes = proveRanking(rati, its, name) == TerminationResult.TERMINATES
-                    || (irfAvailable && proveIrf(irf, its, name, true) == TerminationResult.TERMINATES);
+                    || (irfAvailable && proveIrf(irf, its, name, true) == TerminationResult.TERMINATES)
+                    || guaranteedYes;
             boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
                     its.its, its.entryByMethod.get(name));
@@ -524,9 +582,12 @@ public final class Main {
             // the RaTI-only YESs receive the non-termination probe. The probes are run
             // lazily only when there is a YES to contradict.
             boolean disagreement = (affineYes || soundYes)
-                    && isDisagreement(affineYes, soundYes,
-                        proveRatiNonTerm(rati, its, name),
-                        proveIrfNonTerm(irf, its, name, irfAvailable));
+                    && (isDisagreement(affineYes, soundYes,
+                            proveRatiNonTerm(rati, its, name),
+                            proveIrfNonTerm(irf, its, name, irfAvailable))
+                        || (guaranteedYes && isDisagreement(false, true,
+                            proveRatiNonTermFrom(rati, its, gEntry),
+                            proveIrfNonTermFrom(irf, its, gEntry, irfAvailable))));
 
             Trust trust = classifyTrust(soundYes, affineYes, guardFlag);
             if (trust == Trust.AFFINE_ONLY) affineOnly++;
@@ -578,6 +639,10 @@ public final class Main {
             if (m.isUnsupported()) continue;
             String entry = its.entryByMethod.get(m.presentationName());
             if (entry == null) continue;
+            // When the default (worst-case) context is not provable, fall back to the
+            // closed-world guaranteed-context functor — an unconditional whole-program
+            // proof (Sharing.iter). Certifying it certifies the program's use of the method.
+            String guaranteed = its.guaranteedEntryByMethod.get(m.presentationName());
             audited++;
             try {
                 File koat = File.createTempFile("bcterm-certify-", ".koat");
@@ -585,10 +650,16 @@ public final class Main {
                         KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
                 // Only methods RaTI proves terminating have something to certify.
                 if (rati.prove(koat) != TerminationResult.TERMINATES) {
-                    koat.delete();
-                    System.out.printf("[certify] %-40s -> (not proved terminating; nothing to certify)%n",
-                            m.displayName());
-                    continue;
+                    if (guaranteed != null) {
+                        Files.write(koat.toPath(),
+                                KoatPrinter.print(its.its, guaranteed).getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (guaranteed == null || rati.prove(koat) != TerminationResult.TERMINATES) {
+                        koat.delete();
+                        System.out.printf("[certify] %-40s -> (not proved terminating; nothing to certify)%n",
+                                m.displayName());
+                        continue;
+                    }
                 }
                 yes++;
                 CetaProver.CetaResult r = ceta.certify(koat);

@@ -454,6 +454,95 @@ public final class ClpPlExporter {
     }
 
     /**
+     * Closed-world <em>guaranteed</em> input context per method: the MEET (∩ of
+     * non-cyclic inputs, ∩ of disjoint input pairs) over every in-program call site
+     * of the callee, each site's context computed in the CALLER's DEFAULT
+     * (unconditional, worst-case-inputs) context. In a whole-program analysis a
+     * method is entered <em>only</em> from these sites, so the meet is a precondition
+     * that holds on every actual entry — proving termination under it is an
+     * UNCONDITIONAL proof of the method's termination in the program (the TOPLAS 2010
+     * whole-program result), unlike the speculative {@link #maximalAcyclicContext}
+     * (reported "acyclic inputs", conditional).
+     *
+     * <p>Sound conservative handling. (1) A callee with no recorded site is absent
+     * from the map → no discharge. (2) Any site that proves nothing yields DEFAULT,
+     * and {@code meet(_, DEFAULT) = DEFAULT} → that callee is dropped below. (3) An
+     * <em>unanalysable</em> caller (unsupported body, or one whose simulation throws)
+     * could pass a cyclic/aliased actual we cannot see, so every method it may call is
+     * tainted to DEFAULT — never discharged. The caller's own context is taken as
+     * DEFAULT (not a specialisation), so a fact only true under a caller's speculative
+     * acyclic assumption never grounds a guarantee (no circular discharge). Only
+     * non-DEFAULT meets are returned; the same closed-world assumption already
+     * underlies the global {@code buildsCyclicHeap=false} discharge, refined per input.
+     */
+    static Map<Method, ClpPlContext> guaranteedInputContexts(
+            Program program, Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects) {
+        Map<Method, ClpPlContext> meet = new LinkedHashMap<Method, ClpPlContext>();
+        Set<Method> tainted = new LinkedHashSet<Method>();
+        for (Method caller : program.getMethods().values()) {
+            Integer locals = initLocals.get(caller);
+            if (caller.isUnsupported() || locals == null) {
+                Set<Method> callees = resolvedCallees(program, caller);   // can't see its actuals
+                if (callees == null) return Collections.emptyMap();       // blind: discharge nothing
+                tainted.addAll(callees);
+                continue;
+            }
+            Set<MethodContext> sites;
+            try {
+                sites = discoverCallContexts(program, initLocals, caller, locals.intValue(),
+                        ClpPlContext.DEFAULT, cycEffects);
+            } catch (RuntimeException unanalysable) {
+                Set<Method> callees = resolvedCallees(program, caller);
+                if (callees == null) return Collections.emptyMap();
+                tainted.addAll(callees);
+                continue;
+            }
+            for (MethodContext mc : sites) {
+                ClpPlContext prev = meet.get(mc.method);
+                meet.put(mc.method, prev == null ? mc.context : meetContext(prev, mc.context));
+            }
+        }
+        Map<Method, ClpPlContext> out = new LinkedHashMap<Method, ClpPlContext>();
+        for (Map.Entry<Method, ClpPlContext> e : meet.entrySet()) {
+            if (tainted.contains(e.getKey())) continue;
+            if (!e.getValue().equals(ClpPlContext.DEFAULT)) out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    /** Greatest lower bound of two call contexts: facts both establish. */
+    private static ClpPlContext meetContext(ClpPlContext a, ClpPlContext b) {
+        Set<Integer> nc = new LinkedHashSet<Integer>(a.nonCyclicInputs());
+        nc.retainAll(b.nonCyclicInputs());
+        Set<Long> dj = new LinkedHashSet<Long>(a.disjointInputs());
+        dj.retainAll(b.disjointInputs());
+        return ClpPlContext.of(nc, dj);
+    }
+
+    /**
+     * In-program methods directly called by {@code caller}, or {@code null} if its body
+     * cannot be enumerated — the caller blinds the guarantee (we cannot prove any method
+     * is NOT reached through it with an unknown actual, so no discharge is safe).
+     */
+    private static Set<Method> resolvedCallees(Program program, Method caller) {
+        Set<Method> callees = new LinkedHashSet<Method>();
+        try {
+            for (BasicBlock b : caller.getCfg().getBlocks()) {
+                for (BytecodeInstruction in : b.getInstructions()) {
+                    if (!(in instanceof CallInstruction)) continue;
+                    CallInstruction call = (CallInstruction) in;
+                    Method callee = program.resolve(call.getImplementationClasses(),
+                            call.getMethodName(), call.getSignature());
+                    if (callee != null) callees.add(callee);
+                }
+            }
+        } catch (RuntimeException unenumerable) {
+            return null;
+        }
+        return callees;
+    }
+
+    /**
      * Whether the sharing state proves the two actual arguments disjoint. Both
      * must be tracked references that do not share; an untracked name (e.g. a
      * mid-block value the positional naming does not capture) is conservatively
