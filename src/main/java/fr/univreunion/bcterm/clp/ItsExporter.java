@@ -112,7 +112,7 @@ public final class ItsExporter {
             if (m.isUnsupported()) continue;
             Integer loc = initLocals.get(m);
             if (loc == null) continue;
-            int[] fs = PolyClpRelationBuilder.frameSize(m, loc.intValue());
+            int[] fs = PolyClpRelationBuilder.frameSize(program, m, loc.intValue());
             frameLocals = Math.max(frameLocals, fs[0]);
             frameStack = Math.max(frameStack, fs[1]);
         }

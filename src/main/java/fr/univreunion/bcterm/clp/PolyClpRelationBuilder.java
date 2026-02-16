@@ -172,13 +172,15 @@ public final class PolyClpRelationBuilder {
     }
 
     /** The state-frame size {@code [locals, maxStack]} of {@code method}. */
-    public static int[] frameSize(Method method, int initLocals) {
+    public static int[] frameSize(Program program, Method method, int initLocals) {
         CFG cfg = method.getCfg();
         List<BasicBlock> blocks = cfg.getBlocks();
         int n = maxLocals(method, initLocals);
         // Reserve room for the field-counter ghost locals (same count addMethodToIts
-        // appends) so the uniform global frame has a column for each.
+        // appends) so the uniform global frame has a column for each — both the direct
+        // this.f promotion and the through-accessor-call promotion.
         n += FieldGhostPromotion.analyze(method, n).ghostCount;
+        n += AccessorFieldGhostPromotion.analyze(method, program, n).ghostCount;
         if (blocks.isEmpty()) return new int[]{n, 0};
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, n);
@@ -237,8 +239,18 @@ public final class PolyClpRelationBuilder {
         // [maxLocals, maxLocals+ghostCount) are part of this method's frame; the
         // global frameLocals already reserves room (frameSize adds the same count).
         FieldGhostPromotion.Result ghosts = FieldGhostPromotion.analyze(method, n);
-        Map<BytecodeInstruction, Integer> fieldGhosts = ghosts.ghostAccess;
+        Map<BytecodeInstruction, Integer> fieldGhosts =
+                new java.util.IdentityHashMap<BytecodeInstruction, Integer>(ghosts.ghostAccess);
         n += ghosts.ghostCount;
+        // Integer field counter accessed through trivial getter/setter CALLS, promoted
+        // to a ghost local (costa09-example_4, Family B field-through-summary). The
+        // promoted accessor calls join fieldGhosts; their blocks then carry no
+        // "effective" call (hasEffectiveCall) and are exported through the call-free
+        // composition, where denot turns the getter/setter into the ghost read/write.
+        AccessorFieldGhostPromotion.Result accGhosts =
+                AccessorFieldGhostPromotion.analyze(method, program, n);
+        fieldGhosts.putAll(accGhosts.callGhost);
+        n += accGhosts.ghostCount;
         BasicBlock entry = method.getStartBlock() != null ? method.getStartBlock() : blocks.get(0);
         Map<BasicBlock, Integer> stackAt = stackDepths(cfg, entry, typing);
         Map<Integer, Integer> constLocals = constantIntLocals(cfg, entry);
@@ -268,7 +280,7 @@ public final class PolyClpRelationBuilder {
             List<BytecodeInstruction> instrs = b.getInstructions();
             Set<BasicBlock> succs = cfg.successorsOf(b);
 
-            if (containsCall(b)) {
+            if (hasEffectiveCall(b, fieldGhosts)) {
                 int firstCall = -1;
                 for (int ci = 0; ci < instrs.size(); ci++) {
                     if (instrs.get(ci) instanceof CallInstruction) { firstCall = ci; break; }
@@ -612,6 +624,22 @@ public final class PolyClpRelationBuilder {
     private static boolean containsCall(BasicBlock b) {
         for (BytecodeInstruction in : b.getInstructions()) {
             if (in instanceof CallInstruction) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether {@code b} contains a call that is NOT a promoted trivial accessor (a key
+     * in {@code fieldGhosts}). A block whose every call is an accessor-ghost call has
+     * no effective call: it routes through the call-free composition, where {@code
+     * denot} turns each getter/setter into the field-counter ghost read/write
+     * ({@link AccessorFieldGhostPromotion}). With no accessor promotion the map holds
+     * no call keys, so this is exactly {@link #containsCall}.
+     */
+    private static boolean hasEffectiveCall(BasicBlock b,
+            Map<BytecodeInstruction, Integer> fieldGhosts) {
+        for (BytecodeInstruction in : b.getInstructions()) {
+            if (in instanceof CallInstruction && !fieldGhosts.containsKey(in)) return true;
         }
         return false;
     }
@@ -1739,6 +1767,32 @@ public final class PolyClpRelationBuilder {
         }
         if (instr instanceof PutStaticInstruction) {
             return PathLengthDenotation.denotPutStatic(n, m, null, null, null);
+        }
+        if (instr instanceof CallInstruction) {
+            // A recognised trivial accessor call promoted to the field-counter ghost
+            // (AccessorFieldGhostPromotion) — present in fieldGhosts. A mapped slot
+            // (≥ 0): a getter reads the ghost (pop receiver, push value — same arity
+            // as getfield-to-ghost), a setter writes it (pop receiver and value — same
+            // arity as putfield-from-ghost). A non-mapped accessor (slot −1, e.g. the
+            // accumulator a.getF()) keeps the right stack arity with a free result.
+            // Reached only for accessor-call blocks routed through the call-free
+            // composition (addMethodToIts's effective-call test). Any OTHER call is not
+            // in the map and falls through to the legacy identity (unchanged behaviour).
+            Integer ghost = fieldGhosts.get(instr);
+            if (ghost != null) {
+                CallInstruction call = (CallInstruction) instr;
+                boolean nonVoid = !"void".equals(call.getReturnType());
+                if (ghost.intValue() >= 0) {
+                    return nonVoid
+                            ? PathLengthDenotation.denotGetfieldToGhost(n, m, ghost.intValue())
+                            : PathLengthDenotation.denotPutfieldFromGhost(n, m, ghost.intValue());
+                }
+                int popped = call.getActualCount();
+                PLPolyhedron popRel = PathLengthDenotation.denotPop(n, m, popped, null);
+                return nonVoid
+                        ? popRel.seqCompose(PathLengthDenotation.denotFreshValue(n, m - popped, null))
+                        : popRel;
+            }
         }
         // Unknown instruction: identity (sound).
         return identity(n, m, null, null);
