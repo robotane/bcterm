@@ -59,6 +59,21 @@ public final class ItsExporter {
     }
 
     public static Result export(Program program) {
+        return export(program, Collections.<String>emptySet(), null);
+    }
+
+    /**
+     * Whole-program ITS with the RaTI-backed clause-(6) drop applied. A divergent
+     * call edge into a callee whose {@code functorBase()} is in {@code droppableCallees}
+     * is omitted: that callee's DEFAULT (worst-case) sub-system was already certified
+     * terminating, so it can never diverge and the edge models an infeasible path —
+     * removing it keeps the ITS a sound over-approximation while letting a straight-line
+     * caller rank (e.g. Diff.main, whose only edge was the divergent call into Diff.dif).
+     * When {@code candidateSink} is non-null every in-program callee {@code functorBase()}
+     * is recorded into it (the set whose DEFAULT sub-systems the driver should certify);
+     * pass an empty drop set with a sink for a pure collecting pass.
+     */
+    public static Result export(Program program, Set<String> droppableCallees, Set<String> candidateSink) {
         Map<Method, Integer> initLocals = ClpPlExporter.computeInitLocals(program);
         CyclicityEffects.Summary cycEffects =
                 CyclicityEffects.compute(program, ClpPlExporter.initLocalsByName(initLocals));
@@ -131,7 +146,7 @@ public final class ItsExporter {
 
                     PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
                             cyclicity, sharing, aliasing, typing, ctx, resolver, program,
-                            cycEffects, returnSummaries);
+                            cycEffects, returnSummaries, droppableCallees, candidateSink);
                 }
             } catch (RuntimeException ex) {
                 // Second-line fail-safe (see ClpPlExporter): a body the opcode check

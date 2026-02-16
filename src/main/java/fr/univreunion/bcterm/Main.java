@@ -137,6 +137,15 @@ public final class Main {
         ItsExporter.Result its = null;
         if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify) {
             its = ItsExporter.export(program);
+            // RaTI-backed clause-(6) drop (the sound analogue of the cTI-backed .pl drop
+            // above, for callees cTI cannot certify — e.g. Diff.dif, domain=outside): a
+            // callee whose DEFAULT sub-system RaTI proves terminating never diverges, so
+            // its divergent edge is infeasible and is removed, letting a straight-line
+            // caller (Diff.main) rank. Certification is on the drop-free ITS; drops are
+            // applied only afterward, so a non-terminating callee can never be dropped.
+            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                its = refineWithDivergentDrop(program, its);
+            }
         }
         if (dumpKoat && its != null) {
             File koatDir = siblingFile(classFile, ".koat.d");
@@ -744,6 +753,40 @@ public final class Main {
             return java.util.Collections.emptySet();
         }
         return certified;
+    }
+
+    /**
+     * Re-exports the whole-program ITS with the RaTI-backed clause-(6) drop applied: the
+     * sound analogue of {@link #certifyUniversalCallees} (which backs the cTI .pl drop)
+     * for callees cTI cannot certify. A pure collecting pass enumerates the in-program
+     * callees (divergent-edge targets); each one's DEFAULT (worst-case, all-inputs)
+     * sub-system is certified terminating with RaTI <em>on the drop-free ITS</em>; the
+     * certified callees' divergent edges are then dropped in a re-export. Because a
+     * certified callee can never diverge, its divergent edge is infeasible and removing
+     * it keeps the ITS a sound over-approximation — so a caller whose only infinite path
+     * was that edge (Diff.main) becomes rankable. Returns the original ITS unchanged when
+     * nothing qualifies (no candidates, or none certified), so it is a no-op elsewhere.
+     */
+    private static ItsExporter.Result refineWithDivergentDrop(Program program, ItsExporter.Result its) {
+        if (its == null) return its;
+        RatiProver rati = new RatiProver();
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
+        ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);
+        if (candidates.isEmpty()) return its;
+        java.util.Map<String, String> nameByBase = new java.util.HashMap<String, String>();
+        for (Method m : program.getMethods().values()) {
+            nameByBase.put(m.functorBase(), m.presentationName());
+        }
+        java.util.Set<String> droppable = new java.util.LinkedHashSet<String>();
+        for (String base : candidates) {
+            String name = nameByBase.get(base);
+            if (name == null) continue;   // external/unresolved callee — never dropped
+            if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
+                droppable.add(base);
+            }
+        }
+        if (droppable.isEmpty()) return its;
+        return ItsExporter.export(program, droppable, null);
     }
 
     private static boolean proveAcyclicContext(BinTermProver cti, File plFile, Method m) {

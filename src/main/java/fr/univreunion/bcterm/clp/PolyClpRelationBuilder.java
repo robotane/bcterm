@@ -222,7 +222,9 @@ public final class PolyClpRelationBuilder {
             CallTargetResolver callResolver,
             Program program,
             CyclicityEffects.Summary cycEffects,
-            Map<String, PLPolyhedron> returnSummaries) {
+            Map<String, PLPolyhedron> returnSummaries,
+            java.util.Set<String> droppableCallees,
+            java.util.Set<String> candidateSink) {
 
         String mName = method.functorBase();
         CFG cfg = method.getCfg();
@@ -281,7 +283,8 @@ public final class PolyClpRelationBuilder {
                     // diverging) subsystem is entered — a single edge to the abstract
                     // declared method would model the call as a terminating sink.
                     List<String> calleeEntries = resolveCalleeEntries(method, b, ci, call, n, mIn,
-                            cyclicity, sharing, aliasing, typing, constLocals, callResolver);
+                            cyclicity, sharing, aliasing, typing, constLocals, callResolver,
+                            droppableCallees, candidateSink);
                     if (!calleeEntries.isEmpty()) {
                         // Bind the callee's entry arguments to the actual call arguments
                         // — exactly the CLP's b_callee(SO_argBase…). Without this the
@@ -462,7 +465,8 @@ public final class PolyClpRelationBuilder {
             CallInstruction call, int n, int mIn,
             BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
-            Map<Integer, Integer> constLocals, CallTargetResolver callResolver) {
+            Map<Integer, Integer> constLocals, CallTargetResolver callResolver,
+            java.util.Set<String> droppableCallees, java.util.Set<String> candidateSink) {
         if (callResolver == null) return java.util.Collections.emptyList();
         PLPolyhedron cPre = compose(b, n, mIn, 0, ci, cyclicity, sharing, aliasing, typing, constLocals);
         int mPre = cPre.getSo();
@@ -475,7 +479,20 @@ public final class PolyClpRelationBuilder {
             List<String> entries = new ArrayList<String>();
             for (CallTarget t : callResolver.resolveAll(method, call, resolverArgs,
                     cyclicity.before(b, ci), sharing.before(b, ci))) {
-                if (t != null && t.firstBlockFunctor != null) entries.add(t.firstBlockFunctor);
+                if (t == null || t.firstBlockFunctor == null) continue;
+                // RaTI-backed clause-(6) drop, the sound analogue of the cTI-backed .pl
+                // drop for callees cTI cannot certify (Diff.dif, domain=outside). A
+                // callee whose DEFAULT (worst-case, all-inputs) sub-system RaTI proves
+                // terminating can never diverge, so its divergent edge models an
+                // infeasible execution: removing it keeps the ITS a sound over-
+                // approximation and lets a straight-line caller (Diff.main) rank. The
+                // candidate sink records every in-program callee so the driver knows
+                // which DEFAULT sub-systems to certify (see Main#refineWithDivergentDrop).
+                if (t.functorBase != null) {
+                    if (candidateSink != null) candidateSink.add(t.functorBase);
+                    if (droppableCallees.contains(t.functorBase)) continue;   // edge dropped
+                }
+                entries.add(t.firstBlockFunctor);
             }
             return entries;
         } catch (RuntimeException notResolvable) {
