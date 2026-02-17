@@ -939,9 +939,13 @@ public final class PolyClpRelationBuilder {
 
         PLPolyhedron composed = composeCallArgc(cPre, n, argc, calleeNonVoid, summary,
                 modParams, stackShares, localShares, stackAliases, localAliases);
-        return composed.seqCompose(composeTail(block, n, composed.getSo(),
+        PLPolyhedron tail = composeTail(block, n, composed.getSo(),
                 callIdx + 1, instrs.size(), blockInLoop,
-                cyclicity, sharing, aliasing, typing, constLocals));
+                cyclicity, sharing, aliasing, typing, constLocals);
+        PLPolyhedron result = composed.seqCompose(tail);
+        composed.dispose();   // owned, dead after seqCompose copies it
+        tail.dispose();
+        return result;
     }
 
     /** Returns a copy of {@code args} with {@code extra} appended. */
@@ -1006,7 +1010,13 @@ public final class PolyClpRelationBuilder {
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, true,
                     cyclicity, sharing, typing, constLocals, divFloorPos, fieldGhosts);
+            // seqCompose copies both operands, so the previous accumulator and this
+            // per-instruction relation are dead afterwards: free their native backing
+            // now rather than leaving a chain of them for the GC's Cleaner.
+            PLPolyhedron prev = c;
             c = c.seqCompose(d);
+            prev.dispose();
+            d.dispose();
             m = d.getSo();
         }
         return c;
@@ -1554,7 +1564,10 @@ public final class PolyClpRelationBuilder {
         for (int i = from; i < to; i++) {
             PLPolyhedron d = denot(block, instrAt(block, i), i, n, m, !blockInLoop,
                     cyclicity, sharing, typing, constLocals);
+            PLPolyhedron prev = c;
             c = c.seqCompose(d);
+            prev.dispose();   // owned, dead after seqCompose copies it
+            d.dispose();
             m = d.getSo();
         }
         return c;

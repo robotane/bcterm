@@ -34,6 +34,23 @@ public final class PathLengthDenotation {
 
     private PathLengthDenotation() {}
 
+    /**
+     * Meet of two <em>owned throwaway</em> relations: returns the fresh result
+     * ({@link PLPolyhedron#meet} copies, so it shares native backing with neither
+     * operand) and frees both operands' native backing now. Every per-instruction
+     * denotation builds an {@code Unchanged.of(...)} relation and an
+     * instruction-constraint relation, meets them, and discards both — at
+     * whole-jar scale this transfer runs millions of times in the summary
+     * fixpoint, so leaving the two operands for Apron's GC-driven Cleaner floods
+     * native RSS. Disposing them here (Apron has no GC of its own) bounds it.
+     */
+    private static PLPolyhedron meetFree(PLPolyhedron a, PLPolyhedron b) {
+        PLPolyhedron r = a.meet(b);
+        a.dispose();
+        b.dispose();
+        return r;
+    }
+
     // =========================================================================
     // Instruction denotations — Def 37
     // =========================================================================
@@ -59,7 +76,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(-c));
             Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{eq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -95,7 +112,7 @@ public final class PathLengthDenotation {
             PLPolyhedron unch = Unchanged.of(n, m, m + 1, Collections.<Integer>emptySet(), S, aliases);
             Lincons1 copyTop = Unchanged.makeEq(env, PLPolyhedron.so(m), PLPolyhedron.si(m - 1));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{copyTop});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -119,7 +136,7 @@ public final class PathLengthDenotation {
                 eqs.add(Unchanged.makeEq(env, PLPolyhedron.so(i), PLPolyhedron.si(src[i])));
             }
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, eqs.toArray(new Lincons1[0]));
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -141,7 +158,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{eq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -191,7 +208,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 geq = new Lincons1(Lincons1.SUPEQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, 1, new Lincons1[]{geq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -215,7 +232,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(-1));
             Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{eq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -237,7 +254,7 @@ public final class PathLengthDenotation {
             PLPolyhedron unch = Unchanged.of(n, m, m + 1, Collections.<Integer>emptySet(), S, aliases);
             Lincons1 copyLocal = Unchanged.makeEq(env, PLPolyhedron.so(m), PLPolyhedron.li(i));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{copyLocal});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -254,7 +271,7 @@ public final class PathLengthDenotation {
             PLPolyhedron unch = Unchanged.of(n, m, m - 1, L, Collections.<Integer>emptySet(), aliases);
             Lincons1 storeVal = Unchanged.makeEq(env, PLPolyhedron.lo(i), PLPolyhedron.si(m - 1));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{storeVal});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -274,7 +291,7 @@ public final class PathLengthDenotation {
             PLPolyhedron unch = Unchanged.of(n, m, m, Collections.<Integer>emptySet(), S, null);
             Lincons1 read = Unchanged.makeEq(env, PLPolyhedron.so(m - 1), PLPolyhedron.li(ghostSlot));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{read});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -293,7 +310,7 @@ public final class PathLengthDenotation {
             PLPolyhedron unch = Unchanged.of(n, m, m - 2, L, Collections.<Integer>emptySet(), null);
             Lincons1 write = Unchanged.makeEq(env, PLPolyhedron.lo(ghostSlot), PLPolyhedron.si(m - 1));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, new Lincons1[]{write});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -319,7 +336,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 addEq = new Lincons1(Lincons1.EQ, sumExpr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{addEq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -349,7 +366,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 subEq = new Lincons1(Lincons1.EQ, diffExpr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{subEq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -380,7 +397,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1,
                     new Lincons1[]{new Lincons1(Lincons1.EQ, mulExpr)});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -454,7 +471,7 @@ public final class PathLengthDenotation {
                 cons = new Lincons1[]{new Lincons1(Lincons1.SUPEQ, lo), new Lincons1(Lincons1.SUPEQ, hi)};
             }
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, cons);
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -494,7 +511,7 @@ public final class PathLengthDenotation {
                 cs.add(Unchanged.makeLinear(env, PLPolyhedron.si(m-1), 1, PLPolyhedron.so(m-1), -1, -1));
             }
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, cs.toArray(new Lincons1[0]));
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -565,7 +582,7 @@ public final class PathLengthDenotation {
             }
             if (cs.isEmpty()) return base;
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, cs.toArray(new Lincons1[0]));
-            return base.meet(instr);
+            return meetFree(base, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -591,7 +608,7 @@ public final class PathLengthDenotation {
             Lincons1 eq = Unchanged.makeEq(env, PLPolyhedron.so(m - 1), PLPolyhedron.si(m - 1));
             Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(m - 1));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{eq, nn});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -614,7 +631,7 @@ public final class PathLengthDenotation {
             Lincons1 eq = Unchanged.makeEq(env, PLPolyhedron.so(top), PLPolyhedron.si(top));
             Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(top));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, new Lincons1[]{eq, nn});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -636,7 +653,7 @@ public final class PathLengthDenotation {
             Environment env = PLPolyhedron.buildEnv(n, m, n, out);
             Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(top));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, out, new Lincons1[]{nn});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -668,7 +685,7 @@ public final class PathLengthDenotation {
             Environment env = PLPolyhedron.buildEnv(n, m, n, m + 1);
             Lincons1 nn = Unchanged.makeNonneg(env, PLPolyhedron.so(m));
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m + 1, new Lincons1[]{nn});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -699,7 +716,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 eq = new Lincons1(Lincons1.EQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{eq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -725,7 +742,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(-1));
             Lincons1 ge = new Lincons1(Lincons1.SUPEQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{ge});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -749,7 +766,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(0));
             Lincons1 le = new Lincons1(Lincons1.SUPEQ, expr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 1, new Lincons1[]{le});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -788,7 +805,7 @@ public final class PathLengthDenotation {
                 default: return unch;
             }
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m - 2, new Lincons1[]{c});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -821,7 +838,7 @@ public final class PathLengthDenotation {
                     new apron.MpqScalar(-c));
             Lincons1 incEq = new Lincons1(Lincons1.EQ, incExpr);
             PLPolyhedron instr = PLPolyhedron.of(n, m, n, m, new Lincons1[]{incEq});
-            return unch.meet(instr);
+            return meetFree(unch, instr);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 

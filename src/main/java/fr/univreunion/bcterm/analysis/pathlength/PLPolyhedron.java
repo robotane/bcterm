@@ -43,6 +43,55 @@ public final class PLPolyhedron {
     /** Package-private Polka manager shared by all instances. */
     static final Manager MGR = new Polka(false);
 
+    /** Diagnostic: largest joint-environment dimension seen in seqCompose (-Dbcterm.dimProbe). */
+    private static final boolean DIM_PROBE = Boolean.getBoolean("bcterm.dimProbe");
+    private static volatile int MAX_DIM_SEEN = 0;
+
+    /** Within-method native-memory pacing: System.gc() every N composes (0 = off). */
+    private static final int GC_EVERY_COMPOSES = Integer.getInteger("bcterm.gcEveryComposes", 0).intValue();
+    private static long COMPOSES = 0;
+
+    /**
+     * Worst-case dimensionality cap (Spoto-Mesnard-Payet TOPLAS 2010, §8, impl. note 4):
+     * <blockquote>"When the complexity of the operations over the polyhedra explodes (for
+     * instance because of a high number of local variables) a worst-case assumption is made,
+     * that is, the path-length of the highest variables is not approximated."</blockquote>
+     *
+     * <p>{@code LOCALS_TRACKED} is the number of low-index local slots whose path length is
+     * tracked precisely; locals of index ≥ this are "not approximated" — left ⊤ (forgotten).
+     * Convex-polyhedra cost (Polka's double description) is worst-case exponential in the
+     * number of <em>interacting</em> constrained dimensions, and a method's relation is met,
+     * joined and (above all) sequentially composed thousands of times during the summary
+     * fixpoint — at whole-jar scale a wide local frame makes these allocate giant native
+     * polyhedra by the million, exhausting RAM. Bounding the constrained locals to the low-K
+     * block keeps every polyhedron sparse, so cost stays linear in the (small) frame instead
+     * of exponential. This is exactly the cap JULIA applies on top of PPL's deterministic free.
+     *
+     * <p>Sound: {@code forget} over-approximates the relation (it can only add points), and an
+     * over-approximated transition relation is still well founded if its bounding relation is —
+     * so a proof remains valid; the only cost is precision (a loop whose ranking argument lives
+     * in a high local slot becomes UNKNOWN rather than unsoundly proven). Ranking counters
+     * almost always sit in low slots (loop variables, leading parameters), so the corpus is
+     * unaffected. Tunable via {@code -Dbcterm.maxLocalsTracked}; 0 or negative disables the cap.
+     */
+    static final int LOCALS_TRACKED = Integer.getInteger("bcterm.maxLocalsTracked", 8).intValue();
+
+    /**
+     * Forgets (tops-out) every input/output local of index ≥ {@link #LOCALS_TRACKED} present
+     * in {@code a}, bounding the constrained-dimension count and hence polyhedral cost. Operates
+     * in place on an <em>owned</em> scratch abstract (Apron's {@code forget} frees the superseded
+     * native representation synchronously in C). {@code liCount}/{@code loCount} are the input and
+     * output local counts of {@code a}'s frame (stack slots are inherently few and left tracked).
+     */
+    private static void capLocalsInPlace(Abstract1 a, int liCount, int loCount) throws ApronException {
+        final int k = LOCALS_TRACKED;
+        if (k <= 0) return;
+        List<String> drop = null;
+        for (int j = k; j < liCount; j++) { if (drop == null) drop = new ArrayList<String>(); drop.add("li" + j); }
+        for (int j = k; j < loCount; j++) { if (drop == null) drop = new ArrayList<String>(); drop.add("lo" + j); }
+        if (drop != null) a.forget(MGR, drop.toArray(new String[0]), false);
+    }
+
     final int li;  // input locals count
     final int si;  // input stack count
     final int lo;  // output locals count
@@ -75,11 +124,13 @@ public final class PLPolyhedron {
 
     /** Constructs a polyhedron from an explicit constraint set; universe ∧ cs. */
     public static PLPolyhedron of(int li, int si, int lo, int so, Lincons1[] cs) {
-        try {
+        try (ApronScope sc = ApronScope.open()) {
             Environment env = buildEnv(li, si, lo, so);
-            Abstract1 abs = new Abstract1(MGR, env);
-            abs = abs.meetCopy(MGR, cs);
-            return new PLPolyhedron(li, si, lo, so, abs);
+            Abstract1 abs = ApronScope.track(new Abstract1(MGR, env));
+            abs = ApronScope.track(abs.meetCopy(MGR, cs));
+            PLPolyhedron out = new PLPolyhedron(li, si, lo, so, abs);
+            sc.closeKeeping(out);
+            return out;
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -118,9 +169,13 @@ public final class PLPolyhedron {
                     new Linterm1(li(0), new MpqScalar(1)),
                     new Linterm1(lo(0), new MpqScalar(-1))},
                     new MpqScalar(-1));
-            Abstract1 abs = new Abstract1(MGR, env)
-                    .meetCopy(MGR, new Lincons1[]{ new Lincons1(Lincons1.SUPEQ, e) });
-            return new PLPolyhedron(1, 0, 1, 1, abs);
+            try (ApronScope sc = ApronScope.open()) {
+                Abstract1 base = ApronScope.track(new Abstract1(MGR, env));
+                Abstract1 abs = ApronScope.track(base.meetCopy(MGR, new Lincons1[]{ new Lincons1(Lincons1.SUPEQ, e) }));
+                PLPolyhedron out = new PLPolyhedron(1, 0, 1, 1, abs);
+                sc.closeKeeping(out);
+                return out;
+            }
         } catch (ApronException ex) { throw new RuntimeException(ex); }
     }
 
@@ -256,8 +311,10 @@ public final class PLPolyhedron {
         List<PLPolyhedron> out = new ArrayList<PLPolyhedron>(2);
         PLPolyhedron ha = addConstraints(new Lincons1[]{a});
         PLPolyhedron hb = addConstraints(new Lincons1[]{b});
-        if (!ha.isBottom()) out.add(ha);
-        if (!hb.isBottom()) out.add(hb);
+        // Keep only the non-empty halves; free an empty half's native backing now (it
+        // never escapes) instead of leaving it for the GC's Cleaner.
+        if (!ha.isBottom()) out.add(ha); else ha.dispose();
+        if (!hb.isBottom()) out.add(hb); else hb.dispose();
         return out;
     }
 
@@ -299,10 +356,21 @@ public final class PLPolyhedron {
         for (int k = 0; k < other.si; k++) { otherInFrom[other.li+k] = "si" + k; otherInTo[other.li+k] = "ts" + k; }
 
         try {
+            // Composition is the hottest path of the whole-program summary fixpoint and
+            // every intermediate polyhedron here is a throwaway. The copy-based Apron ops
+            // (renameCopy/changeEnvironmentCopy/meetCopy) each allocate a fresh native
+            // Abstract0 whose backing is freed only once the JVM GC lets Apron's Cleaner
+            // run — at whole-jar scale they accumulate far faster than they are reclaimed,
+            // bloating off-heap RSS by gigabytes. So we allocate exactly two owned scratch
+            // polyhedra (a1, a2) and drive the rest with Apron's IN-PLACE operations, which
+            // free the superseded native representation synchronously in C. Invariant: the
+            // shared fields {@code abs}/{@code other.abs} are immutable and MUST NOT be
+            // mutated — a1/a2 are always fresh copies (renameCopy, or an explicit copy
+            // constructor when no rename is needed) before any in-place op touches them.
             Abstract1 a1 = thisOutFrom.length > 0
-                    ? abs.renameCopy(MGR, thisOutFrom, thisOutTo) : abs;
+                    ? abs.renameCopy(MGR, thisOutFrom, thisOutTo) : new Abstract1(MGR, abs);
             Abstract1 a2 = otherInFrom.length > 0
-                    ? other.abs.renameCopy(MGR, otherInFrom, otherInTo) : other.abs;
+                    ? other.abs.renameCopy(MGR, otherInFrom, otherInTo) : new Abstract1(MGR, other.abs);
 
             // Build joint environment: {li*, si*, tl*, ts*, lo*, so*}
             List<String> jointVars = new ArrayList<String>();
@@ -315,15 +383,36 @@ public final class PLPolyhedron {
             Environment jointEnv = new Environment(new String[0],
                     jointVars.toArray(new String[0]));
 
-            Abstract1 a1j = a1.changeEnvironmentCopy(MGR, jointEnv, false);
-            Abstract1 a2j = a2.changeEnvironmentCopy(MGR, jointEnv, false);
-            Abstract1 met = a1j.meetCopy(MGR, a2j);
+            if (DIM_PROBE && jointVars.size() > MAX_DIM_SEEN) {
+                MAX_DIM_SEEN = jointVars.size();
+                System.err.println("[dimProbe] new max joint dim = " + MAX_DIM_SEEN
+                        + " (li=" + li + " si=" + si + " lo=" + lo + " so=" + so
+                        + " other.lo=" + other.lo + " other.so=" + other.so + ")");
+            }
 
-            // Project away temporaries by switching to result environment
+            a1.changeEnvironment(MGR, jointEnv, false);   // in-place: lift a1 to joint env
+            a2.changeEnvironment(MGR, jointEnv, false);   // in-place: lift a2 to joint env
+            a1.meet(MGR, a2);                             // in-place: a1 := a1 ⊓ a2 (a2 spent)
+            a2.dispose();   // free a2's native polyhedron now (spent) instead of awaiting GC's Cleaner
+
+            // Optional native-memory pacing inside a single method's summary fixpoint: one
+            // heavy method composes thousands of states, each leaving a now-unreachable
+            // predecessor whose off-heap backing is freed only when the GC enqueues it for
+            // Apron's Cleaner (the on-heap wrappers are tiny, so GC rarely fires on its own).
+            // A periodic System.gc() forces that enqueue so the Cleaner keeps pace. Off by
+            // default (0); set -Dbcterm.gcEveryComposes=N for whole-jar export.
+            if (GC_EVERY_COMPOSES > 0 && (++COMPOSES % GC_EVERY_COMPOSES) == 0) System.gc();
+
+            // Project away temporaries by switching to result environment (in-place).
             Environment resultEnv = buildEnv(li, si, other.lo, other.so);
-            Abstract1 result = met.changeEnvironmentCopy(MGR, resultEnv, true);
+            a1.changeEnvironment(MGR, resultEnv, true);
 
-            return new PLPolyhedron(li, si, other.lo, other.so, result);
+            // TOPLAS §8 worst-case cap: drop the highest local slots so the relation stays
+            // sparse (see LOCALS_TRACKED). seqCompose is the single chokepoint through which
+            // every per-method state evolves, so capping here bounds the whole fixpoint.
+            capLocalsInPlace(a1, li, other.lo);
+
+            return new PLPolyhedron(li, si, other.lo, other.so, a1);
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -345,9 +434,14 @@ public final class PLPolyhedron {
             for (int k = 0; k < argc && k < n; k++) {
                 cs.add(Unchanged.makeEq(env, lo(k), li(k)));
             }
-            Abstract1 a = new Abstract1(MGR, env)
-                    .meetCopy(MGR, cs.toArray(new Lincons1[0]));
-            return new PLPolyhedron(argc, 0, n, 0, a);
+            try (ApronScope sc = ApronScope.open()) {
+                Abstract1 base = ApronScope.track(new Abstract1(MGR, env));
+                Abstract1 a = ApronScope.track(base.meetCopy(MGR, cs.toArray(new Lincons1[0])));
+                capLocalsInPlace(a, argc, n);   // TOPLAS §8 worst-case cap (see LOCALS_TRACKED)
+                PLPolyhedron out = new PLPolyhedron(argc, 0, n, 0, a);
+                sc.closeKeeping(out);
+                return out;
+            }
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -363,19 +457,21 @@ public final class PLPolyhedron {
      * @return {@code PL_{argc, 0 → n, keepReturn?1:0}}
      */
     public PLPolyhedron projectToBody(int retIdx, boolean keepReturn) {
-        try {
+        try (ApronScope sc = ApronScope.open()) {
             List<String> keep = new ArrayList<String>();
             for (int k = 0; k < li; k++) keep.add("li" + k);
             for (int k = 0; k < lo; k++) keep.add("lo" + k);
             if (keepReturn) keep.add("so" + retIdx);
             Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
-            Abstract1 a = abs.changeEnvironmentCopy(MGR, ke, true);
+            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(MGR, ke, true));
             if (keepReturn && retIdx != 0) {
-                a = a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"});
+                a = ApronScope.track(a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"}));
             }
             Environment renv = buildEnv(li, 0, lo, keepReturn ? 1 : 0);
-            Abstract1 r = a.changeEnvironmentCopy(MGR, renv, false);
-            return new PLPolyhedron(li, 0, lo, keepReturn ? 1 : 0, r);
+            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(MGR, renv, false));
+            PLPolyhedron out = new PLPolyhedron(li, 0, lo, keepReturn ? 1 : 0, r);
+            sc.closeKeeping(out);
+            return out;
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -388,18 +484,20 @@ public final class PLPolyhedron {
      * @return {@code PL_{argc, 0 → 0, 1}} ({@code so0} = returned path length)
      */
     public PLPolyhedron projectToReturn(int retIdx) {
-        try {
+        try (ApronScope sc = ApronScope.open()) {
             List<String> keep = new ArrayList<String>();
             for (int k = 0; k < li; k++) keep.add("li" + k);
             keep.add("so" + retIdx);
             Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
-            Abstract1 a = abs.changeEnvironmentCopy(MGR, ke, true);
+            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(MGR, ke, true));
             if (retIdx != 0) {
-                a = a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"});
+                a = ApronScope.track(a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"}));
             }
             Environment renv = buildEnv(li, 0, 0, 1);
-            Abstract1 r = a.changeEnvironmentCopy(MGR, renv, false);
-            return new PLPolyhedron(li, 0, 0, 1, r);
+            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(MGR, renv, false));
+            PLPolyhedron out = new PLPolyhedron(li, 0, 0, 1, r);
+            sc.closeKeeping(out);
+            return out;
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -419,6 +517,26 @@ public final class PLPolyhedron {
     public int getSo() { return so; }
     public Abstract1 getAbs() { return abs; }
     public Environment getEnvironment() { return abs.getEnvironment(); }
+
+    /**
+     * Returns an independent deep copy (fresh native backing). Used where a single
+     * value would otherwise be stored into several owners (e.g. two CFG-successor
+     * slots): giving each its own copy keeps ownership single, so any owner can be
+     * {@link #dispose}d without dangling the others.
+     */
+    public PLPolyhedron copy() {
+        try { return new PLPolyhedron(li, si, lo, so, new Abstract1(MGR, abs)); }
+        catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Frees this polyhedron's native (off-heap) backing now, synchronously in C,
+     * instead of waiting for the GC to enqueue it for Apron's Cleaner. Call only
+     * on a polyhedron this code <em>owns</em> and will not use again (a throwaway
+     * fixpoint intermediate); never on a value stored in the summary table or a
+     * dataflow map. Idempotent. See {@link apron.Abstract0#dispose}.
+     */
+    public void dispose() { abs.dispose(); }
 
     // =========================================================================
     // Helpers — variable naming and environment construction
