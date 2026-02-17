@@ -39,8 +39,33 @@ public final class Program {
     private final Map<String, java.util.LinkedHashSet<String>> lambdaImpls = new LinkedHashMap<>();
     private String mainMethodName;
 
+    /**
+     * Memoisation of call resolution. {@link #resolve}, {@link #concreteImplementations},
+     * {@link #lambdaImplementationsFor} and {@link #isSubtype} are pure functions of the
+     * (post-load, frozen) {@link #methods}/{@link #supertypes}/{@link #lambdaImpls} maps,
+     * yet the polyhedral summary fixpoint re-invokes them for every call site on every
+     * block pass — each doing an O(methods) linear scan with subtype walks. These caches
+     * turn that into a hash lookup. They are <em>structural</em> (no analysis state), use
+     * a HashMap so {@code null} is a valid cached "external/unresolved" answer, and are
+     * cleared whenever the program shape changes ({@link #clearResolutionCaches}), so they
+     * can never serve a stale answer. This is JVM-heap only — orthogonal to the Apron
+     * native-memory bound (it does not retain polyhedra).
+     */
+    private final Map<String, Method> resolveCache = new java.util.HashMap<>();
+    private final Map<String, List<Method>> concreteImplCache = new java.util.HashMap<>();
+    private final Map<String, List<Method>> lambdaImplCache = new java.util.HashMap<>();
+    private final Map<String, Boolean> subtypeCache = new java.util.HashMap<>();
+
     public Program(String name) {
         this.name = name;
+    }
+
+    /** Drops all memoised resolution answers; called on any change to the program shape. */
+    private void clearResolutionCaches() {
+        resolveCache.clear();
+        concreteImplCache.clear();
+        lambdaImplCache.clear();
+        subtypeCache.clear();
     }
 
     public String getName() {
@@ -103,6 +128,17 @@ public final class Program {
      */
     public Method resolve(List<String> implClasses, String name, String signature) {
         String sig = signature == null ? "" : signature;
+        StringBuilder key = new StringBuilder();
+        if (implClasses != null) for (String c : implClasses) key.append(c).append('');
+        key.append('').append(name).append('').append(sig);
+        String k = key.toString();
+        if (resolveCache.containsKey(k)) return resolveCache.get(k);
+        Method r = resolveUncached(implClasses, name, sig);
+        resolveCache.put(k, r);
+        return r;
+    }
+
+    private Method resolveUncached(List<String> implClasses, String name, String sig) {
         if (implClasses != null) {
             for (String cls : implClasses) {
                 Method m = methods.get(cls + "." + name + sig);
@@ -222,11 +258,13 @@ public final class Program {
         if (mainMethodName == null) {
             mainMethodName = method.qualifiedName();
         }
+        clearResolutionCaches();
     }
 
     /** Records a loaded class's direct supertypes (its superclass and interfaces). */
     public void addSupertypes(String cls, List<String> directSupertypes) {
         supertypes.put(cls, new ArrayList<>(directSupertypes));
+        clearResolutionCaches();
     }
 
     /**
@@ -238,6 +276,7 @@ public final class Program {
                                    String implMethodKey) {
         lambdaImpls.computeIfAbsent(interfaceInternal + "." + name + signature,
                 k -> new java.util.LinkedHashSet<>()).add(implMethodKey);
+        clearResolutionCaches();
     }
 
     /**
@@ -248,6 +287,9 @@ public final class Program {
      */
     public List<Method> lambdaImplementationsFor(String staticType, String name, String signature) {
         String sig = signature == null ? "" : signature;
+        String k = staticType + "" + name + "" + sig;
+        List<Method> cached = lambdaImplCache.get(k);
+        if (cached != null) return cached;
         List<Method> impls = new ArrayList<>();
         for (Map.Entry<String, java.util.LinkedHashSet<String>> e : lambdaImpls.entrySet()) {
             int dot = e.getKey().indexOf('.');
@@ -260,12 +302,22 @@ public final class Program {
                 if (m != null && m.getStartBlock() != null) impls.add(m);
             }
         }
+        lambdaImplCache.put(k, impls);
         return impls;
     }
 
     /** True iff {@code sub} equals {@code sup} or transitively extends/implements it. */
     public boolean isSubtype(String sub, String sup) {
         if (sub == null || sup == null) return false;
+        String sk = sub + "\u0001" + sup;
+        Boolean hit = subtypeCache.get(sk);
+        if (hit != null) return hit;
+        boolean r = isSubtypeUncached(sub, sup);
+        subtypeCache.put(sk, r);
+        return r;
+    }
+
+    private boolean isSubtypeUncached(String sub, String sup) {
         Deque<String> work = new ArrayDeque<>();
         Set<String> seen = new HashSet<>();
         work.push(sub);
@@ -291,12 +343,16 @@ public final class Program {
      */
     public List<Method> concreteImplementations(String staticType, String name, String signature) {
         String sig = signature == null ? "" : signature;
+        String k = staticType + "" + name + "" + sig;
+        List<Method> cached = concreteImplCache.get(k);
+        if (cached != null) return cached;
         List<Method> impls = new ArrayList<>();
         for (Method m : methods.values()) {
             if (!m.getName().equals(name) || !m.getSignature().equals(sig)) continue;
             if (m.getStartBlock() == null) continue;           // abstract / no body
             if (isSubtype(m.getDeclaringClass(), staticType)) impls.add(m);
         }
+        concreteImplCache.put(k, impls);
         return impls;
     }
 
