@@ -4,10 +4,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -39,6 +43,24 @@ public final class RatiProver {
     // used to trigger is gone (RaTI-side prune: 231s -> 68s). Matches the corpus
     // sweep's outer bound.
     private static final int TIMEOUT_SECONDS = 120;
+
+    // ---- Verdict memoization -------------------------------------------------
+    // RaTI is a pure function of its KoAT input: identical bytes ⇒ identical
+    // verdict. Every analysis tier (ranking, acyclic-context, guaranteed-context,
+    // divergent-drop) and the cross-check re-emit the same method's ITS and would
+    // otherwise each re-spawn a full JVM (+ JIT warm-up + Apron native load) to
+    // recompute it — and prove()/provesNonTermination() run the *identical*
+    // command, differing only in how they read the exit code. So we cache the raw
+    // exit code keyed on the KoAT file's content hash (not its path: callers reuse
+    // temp-file paths), and both entry points derive their verdict from it. Caching
+    // a timeout is sound and the biggest single win — a 120 s nested-loop method
+    // (Diff.dif) is paid once, not on each of its 2–4 re-proofs. Disable with
+    // -Dbcterm.ratiCache=false.
+    private static final boolean CACHE_ENABLED =
+            !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiCache", "true"));
+    private static final Map<String, Integer> EXIT_CACHE = new ConcurrentHashMap<>();
+    private static final int RC_TIMEOUT = -1;   // process killed at the cap (→ UNKNOWN / not NT)
+    private static final int RC_ERROR   = -2;   // infrastructure failure (never cached)
 
     public String name() { return "RaTI"; }
 
@@ -96,8 +118,56 @@ public final class RatiProver {
      *         NOT_AVAILABLE if the jar is missing; ERROR on infrastructure failure.
      */
     public TerminationResult prove(File koatFile) {
+        if (!jar().isFile()) return TerminationResult.NOT_AVAILABLE;
+        switch (runRati(koatFile)) {
+            case 0:  return TerminationResult.TERMINATES;
+            case 1:  return TerminationResult.UNKNOWN;
+            // 3 = NONTERMINATES of the ITS. The path-length front-end
+            // over-approximates the program, so a non-terminating ITS does NOT
+            // imply the program diverges (the divergent run may be spurious): it
+            // is not a TERMINATES, and we must not propagate non-termination —
+            // so it maps to UNKNOWN here, not a verdict. (The cross-check reads
+            // this signal separately via provesNonTermination, where ITS-level
+            // non-termination is exactly what it wants.)
+            case 3:          return TerminationResult.UNKNOWN;
+            case RC_TIMEOUT: return TerminationResult.UNKNOWN;
+            default:         return TerminationResult.ERROR;   // RC_ERROR / unexpected exit
+        }
+    }
+
+    /**
+     * Runs RaTI on {@code koatFile} and returns its raw exit code (or {@link
+     * #RC_TIMEOUT}/{@link #RC_ERROR}), memoized on the file's content hash so the
+     * same ITS is never re-proved by a second JVM. Identical bytes ⇒ identical
+     * verdict, so the cached code is exactly what a fresh spawn would yield.
+     * Infrastructure failures ({@link #RC_ERROR}) and un-hashable inputs bypass the
+     * cache and always re-run.
+     */
+    private int runRati(File koatFile) {
+        String key = CACHE_ENABLED ? contentKey(koatFile) : null;
+        if (key != null) {
+            Integer hit = EXIT_CACHE.get(key);
+            if (hit != null) return hit;
+        }
+        int rc = spawn(koatFile);
+        if (key != null && rc != RC_ERROR) EXIT_CACHE.put(key, rc);
+        return rc;
+    }
+
+    /** SHA-256 of the KoAT file's bytes (hex), or {@code null} if it cannot be read. */
+    private static String contentKey(File koatFile) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(Files.readAllBytes(koatFile.toPath())));
+        } catch (Exception e) {
+            return null;   // unreadable / no SHA-256 → run uncached, never wrong
+        }
+    }
+
+    /** Spawns one RaTI process; returns its exit code, {@link #RC_TIMEOUT}, or {@link #RC_ERROR}. */
+    private int spawn(File koatFile) {
         File jar = jar(), lib = libDir();
-        if (!jar.isFile()) return TerminationResult.NOT_AVAILABLE;
+        if (!jar.isFile()) return RC_ERROR;
         String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
         List<String> cmd = new ArrayList<String>();
         cmd.add(java);
@@ -126,29 +196,19 @@ public final class RatiProver {
             if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 System.err.println("[RaTI] timeout after " + TIMEOUT_SECONDS + "s");
-                return TerminationResult.UNKNOWN;
+                return RC_TIMEOUT;
             }
             drainer.join(1000);
-            String out;
-            synchronized (buf) { out = buf.toString(StandardCharsets.UTF_8).trim(); }
-            switch (p.exitValue()) {
-                case 0:  return TerminationResult.TERMINATES;
-                case 1:  return TerminationResult.UNKNOWN;
-                // 3 = NONTERMINATES of the ITS. The path-length front-end
-                // over-approximates the program, so a non-terminating ITS does NOT
-                // imply the program diverges (the divergent run may be spurious): it
-                // is not a TERMINATES, and we must not propagate non-termination —
-                // so it maps to UNKNOWN here, not a verdict. (The cross-check reads
-                // this signal separately via provesNonTermination, where ITS-level
-                // non-termination is exactly what it wants.)
-                case 3:  return TerminationResult.UNKNOWN;
-                default:
-                    System.err.println("[RaTI] error (exit " + p.exitValue() + "): " + out);
-                    return TerminationResult.ERROR;
+            int exit = p.exitValue();
+            if (exit != 0 && exit != 1 && exit != 3) {
+                String out;
+                synchronized (buf) { out = buf.toString(StandardCharsets.UTF_8).trim(); }
+                System.err.println("[RaTI] error (exit " + exit + "): " + out);
             }
+            return exit;
         } catch (IOException | InterruptedException e) {
             System.err.println("[RaTI] error: " + e.getMessage());
-            return TerminationResult.ERROR;
+            return RC_ERROR;
         }
     }
 
@@ -172,38 +232,9 @@ public final class RatiProver {
      *         {@code false} on TERMINATES/UNKNOWN/timeout/any failure.
      */
     public boolean provesNonTermination(File koatFile) {
-        File jar = jar(), lib = libDir();
-        if (!jar.isFile()) return false;
-        String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
-        List<String> cmd = new ArrayList<String>();
-        cmd.add(java);
-        cmd.add("-Djava.library.path=" + lib.getAbsolutePath());
-        cmd.add("--enable-native-access=ALL-UNNAMED");
-        cmd.add("-jar");
-        cmd.add(jar.getAbsolutePath());
-        cmd.add(koatFile.getAbsolutePath());
-        cmd.add("--quiet");
-        try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.environment().merge("LD_LIBRARY_PATH", lib.getAbsolutePath(),
-                    (old, add) -> add + File.pathSeparator + old);
-            pb.redirectErrorStream(true);
-            Process p = pb.start();
-            // Drain concurrently to avoid the pipe-buffer deadlock (see prove()).
-            final InputStream is = p.getInputStream();
-            Thread drainer = new Thread(() -> {
-                try { is.transferTo(OutputStream.nullOutputStream()); }
-                catch (IOException ignored) { /* closed on destroy */ }
-            }, "rati-nt-stdout");
-            drainer.setDaemon(true);
-            drainer.start();
-            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                return false;
-            }
-            return p.exitValue() == 3;
-        } catch (IOException | InterruptedException e) {
-            return false;
-        }
+        if (!jar().isFile()) return false;
+        // Same command, same memoized exit code as prove() — exit 3 = NONTERMINATES.
+        // When the cross-check asks both questions of one ITS, only one JVM spawns.
+        return runRati(koatFile) == 3;
     }
 }
