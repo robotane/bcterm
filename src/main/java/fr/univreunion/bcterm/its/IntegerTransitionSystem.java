@@ -28,7 +28,9 @@ import java.util.Map;
  * {@link ItsTransition#isSupported() unsupported} transitions so backends report
  * UNKNOWN instead of dropping them.
  */
-public final class IntegerTransitionSystem {
+public final class IntegerTransitionSystem implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     private final String name;
     private final String entryLocation;

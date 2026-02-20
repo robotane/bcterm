@@ -11,7 +11,9 @@ import apron.Lincons1;
  * structured (rather than as Prolog text) lets ITS backends read the relation
  * directly.
  */
-public final class ItsLinearConstraint {
+public final class ItsLinearConstraint implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     /** Comparison operator of a constraint {@code lhs OP 0}. */
     public enum Op {

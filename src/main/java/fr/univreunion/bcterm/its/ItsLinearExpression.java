@@ -15,7 +15,9 @@ import java.util.Set;
  * symbolically rather than re-parsing text. Immutable; build with
  * {@link Builder} or the static factories.
  */
-public final class ItsLinearExpression {
+public final class ItsLinearExpression implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     private final Map<String, Long> terms;   // variable -> non-zero coefficient
     private final long constant;

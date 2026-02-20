@@ -25,7 +25,9 @@ import java.util.List;
  * source→target step. The ITS keeps it as an explicit marker so termination
  * backends stay sound by returning UNKNOWN rather than silently dropping it.
  */
-public final class ItsTransition {
+public final class ItsTransition implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     private final ItsLocation source;
     private final ItsLocation target;

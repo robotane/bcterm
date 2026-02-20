@@ -61,6 +61,10 @@ public final class Main {
 
     public static void main(String[] args) throws IOException {
         String classArg = null, methodFilter = null;
+        // Internal: when set, this JVM is the ITS-export subprocess — it computes the
+        // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
+        // then exits so the OS reclaims every native polyhedron. See forkItsExport.
+        String forkOut = null;
         // Default: RaTI (in-house ranking) ALONE. It dominates the affine CLP(PL)
         // backend across the TPDB/Julia09 corpus, so it is the sole default; cTI and
         // the portfolio remain available opt-in (--cti / --portfolio).
@@ -79,6 +83,7 @@ public final class Main {
             else if (a.equals("--complexity")) complexity = true;
             else if (a.equals("--cross-check")) crossCheck = true;
             else if (a.equals("--certify")) certify = true;
+            else if (a.startsWith("--__its-fork=")) forkOut = a.substring("--__its-fork=".length());
             else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
             else if (classArg == null) classArg = a;
             else if (methodFilter == null) methodFilter = a;
@@ -96,6 +101,31 @@ public final class Main {
         }
 
         Program program = ClassFileImporter.fromFile(classFile);
+
+        // --- ITS-export subprocess (internal) ---------------------------------
+        // The whole-program ITS build (ReturnSummaries' Def 50/51 fixpoint) is the only
+        // phase that allocates native Apron polyhedra, and at whole-jar scale it does so
+        // faster than Apron's Cleaner reclaims them (a throughput imbalance, not a leak),
+        // so a long-lived process accumulates gigabytes of dead native memory. We run it
+        // in a throwaway child that produces the (pure-integer, Apron-free) ITS, writes
+        // it out and exits — the OS then frees all native backing. The parent reads the
+        // ITS and never touches Apron. The produced Result is identical to an in-process
+        // export, so this changes RAM/locality only, never a verdict.
+        if (forkOut != null) {
+            ItsExporter.Result r = ItsExporter.export(program);
+            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                r = refineWithDivergentDrop(program, r);
+            }
+            java.util.List<String> unsupported = new java.util.ArrayList<String>();
+            for (Method m : program.getMethods().values()) {
+                if (m.isUnsupported()) unsupported.add(m.presentationName());
+            }
+            try (java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(
+                    new java.io.BufferedOutputStream(new java.io.FileOutputStream(forkOut)))) {
+                oos.writeObject(new ExportPayload(r, unsupported));
+            }
+            return;   // child done — JVM exit reclaims every native polyhedron
+        }
 
         // --- CLP(PL) export — only when a consumer needs it -------------------
         // The faithful Def 53 clause (5)/(6) program is read SOLELY by the affine
@@ -136,15 +166,19 @@ public final class Main {
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
         if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify) {
-            its = ItsExporter.export(program);
-            // RaTI-backed clause-(6) drop (the sound analogue of the cTI-backed .pl drop
-            // above, for callees cTI cannot certify — e.g. Diff.dif, domain=outside): a
-            // callee whose DEFAULT sub-system RaTI proves terminating never diverges, so
-            // its divergent edge is infeasible and is removed, letting a straight-line
-            // caller (Diff.main) rank. Certification is on the drop-free ITS; drops are
-            // applied only afterward, so a non-terminating callee can never be dropped.
-            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
-                its = refineWithDivergentDrop(program, its);
+            // For a large program the ITS build's transient native Apron memory outpaces
+            // the Cleaner, so do it in a throwaway subprocess that frees it all on exit
+            // (forkItsExport); small inputs export in-process (no fork overhead, identical
+            // result). The RaTI-backed clause-(6) drop below — a callee RaTI certifies
+            // terminating never diverges, so its divergent edge is infeasible and removed,
+            // letting a straight-line caller (Diff.main) rank — runs inside whichever path.
+            if (shouldForkExport(program)) {
+                its = forkItsExport(args, program);
+            } else {
+                its = ItsExporter.export(program);
+                if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                    its = refineWithDivergentDrop(program, its);
+                }
             }
         }
         if (dumpKoat && its != null) {
@@ -787,6 +821,97 @@ public final class Main {
         }
         if (droppable.isEmpty()) return its;
         return ItsExporter.export(program, droppable, null);
+    }
+
+    /** Cross-process carrier for the ITS-export subprocess result (see forkItsExport). */
+    private static final class ExportPayload implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        final ItsExporter.Result result;
+        /** presentationName of each method the child's analysis marked unsupported. */
+        final java.util.List<String> unsupported;
+        ExportPayload(ItsExporter.Result result, java.util.List<String> unsupported) {
+            this.result = result;
+            this.unsupported = unsupported;
+        }
+    }
+
+    /**
+     * Whether to build the whole-program ITS in a throwaway subprocess rather than in
+     * this JVM. The ITS build is the only Apron-heavy phase; at whole-jar scale its
+     * transient native polyhedra accumulate faster than the Cleaner frees them, so a
+     * long-lived process bloats by gigabytes. Isolating it lets the OS reclaim that
+     * memory wholesale on the child's exit. Gated on program size so the common
+     * small-input path (and the test suite) keeps exporting in-process with no fork
+     * overhead. Override with {@code -Dbcterm.forkExport=always|never} or the method
+     * threshold {@code -Dbcterm.forkExportThreshold} (default 600).
+     */
+    private static boolean shouldForkExport(Program program) {
+        String mode = System.getProperty("bcterm.forkExport", "auto");
+        if (mode.equals("never")) return false;
+        if (mode.equals("always")) return true;
+        int threshold = Integer.getInteger("bcterm.forkExportThreshold", 600).intValue();
+        return program.getMethods().size() >= threshold;
+    }
+
+    /**
+     * Builds the whole-program ITS (with the RaTI divergent drop) in a child JVM that
+     * exits afterward, so every native Apron polyhedron is freed by the OS instead of
+     * lingering in this process. Re-execs this same Main with {@code --__its-fork=<tmp>}
+     * plus the original arguments; the child {@linkplain ItsExporter#export exports} and
+     * serialises an {@link ExportPayload}, which we read back here. The result is byte-for
+     * -byte the same ITS an in-process export would produce. On any failure we fall back
+     * to an in-process export so a fork problem never costs a verdict (only the RAM
+     * benefit). A modest child heap (-Dbcterm.forkExportXmx) can be set to make GC — and
+     * thus Apron's Cleaner — keep pace with allocation.
+     */
+    private static ItsExporter.Result forkItsExport(String[] args, Program program) {
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("bcterm-its", ".ser");
+            String javaBin = System.getProperty("java.home") + File.separator + "bin"
+                    + File.separator + "java";
+            java.util.List<String> cmd = new java.util.ArrayList<String>();
+            cmd.add(javaBin);
+            String xmx = System.getProperty("bcterm.forkExportXmx", "");
+            if (!xmx.isEmpty()) cmd.add("-Xmx" + xmx);
+            // Pace the export's transient native Apron allocation so the child's peak RSS
+            // stays bounded (see ReturnSummaries' bcterm.gcEveryUnits). Default cadence is
+            // applied only in the subprocess, leaving the in-process path untouched.
+            String gcEvery = System.getProperty("bcterm.forkExportGcEvery", "40");
+            if (!gcEvery.equals("0")) cmd.add("-Dbcterm.gcEveryUnits=" + gcEvery);
+            cmd.add("-cp");
+            cmd.add(System.getProperty("java.class.path"));
+            cmd.add(Main.class.getName());
+            cmd.add("--__its-fork=" + tmp.getAbsolutePath());
+            for (String a : args) cmd.add(a);
+            Process p = new ProcessBuilder(cmd).inheritIO().start();
+            int code = p.waitFor();
+            if (code != 0) throw new IOException("ITS-export subprocess exited with " + code);
+            ExportPayload payload;
+            try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+                    new java.io.BufferedInputStream(new java.io.FileInputStream(tmp)))) {
+                payload = (ExportPayload) ois.readObject();
+            }
+            if (!payload.unsupported.isEmpty()) {
+                java.util.Set<String> unsup = new java.util.HashSet<String>(payload.unsupported);
+                for (Method m : program.getMethods().values()) {
+                    if (unsup.contains(m.presentationName())) {
+                        m.markUnsupported("analysis failed (in ITS-export subprocess)");
+                    }
+                }
+            }
+            return payload.result;
+        } catch (Exception ex) {
+            System.err.println("[BCTerm] ITS-export subprocess failed (" + ex
+                    + ") — falling back to in-process export");
+            ItsExporter.Result r = ItsExporter.export(program);
+            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                r = refineWithDivergentDrop(program, r);
+            }
+            return r;
+        } finally {
+            if (tmp != null) tmp.delete();
+        }
     }
 
     private static boolean proveAcyclicContext(BinTermProver cti, File plFile, Method m) {

@@ -10,7 +10,9 @@ import java.util.List;
  * predicate's formal arguments in order (e.g. {@code [LI0, LI1, SI0]}), the same
  * names the path-length export uses for a block's input locals/stack.
  */
-public final class ItsLocation {
+public final class ItsLocation implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     private final String name;
     private final List<String> variables;

@@ -37,7 +37,8 @@ public final class ItsExporter {
     private ItsExporter() {}
 
     /** The whole-program ITS plus, per method, the DEFAULT-context entry functor to start from. */
-    public static final class Result {
+    public static final class Result implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         public final IntegerTransitionSystem its;
         public final Map<String, String> entryByMethod;
         /**
