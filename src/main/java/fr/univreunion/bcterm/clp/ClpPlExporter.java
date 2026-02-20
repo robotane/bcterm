@@ -134,10 +134,10 @@ public final class ClpPlExporter {
                     methodSb.append('\n');
 
                     BytecodeSharingAnalysis.Result sharing =
-                            BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
+                            SharingCyclicityMemo.sharing(method, locals, context, cycEffects);
                     BytecodeCyclicityAnalysis.Result cyclicity =
-                            BytecodeCyclicityAnalysis.analyze(
-                                    method, locals, context.nonCyclicInputs(), sharing, cycEffects);
+                            SharingCyclicityMemo.cyclicity(
+                                    method, locals, context, context.nonCyclicInputs(), sharing, cycEffects);
                     BytecodeAliasingAnalysis.Result aliasing =
                             BytecodeAliasingAnalysis.analyze(method, locals);
                     BytecodeTypeAnalysis.Result typing =
@@ -402,10 +402,10 @@ public final class ClpPlExporter {
             CyclicityEffects.Summary cycEffects) {
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
         BytecodeSharingAnalysis.Result sharing =
-                BytecodeSharingAnalysis.analyze(method, locals, maySharePairs(locals, context));
+                SharingCyclicityMemo.sharing(method, locals, context, cycEffects);
         BytecodeCyclicityAnalysis.Result cyclicity =
-                BytecodeCyclicityAnalysis.analyze(
-                        method, locals, context.nonCyclicInputs(), sharing, cycEffects);
+                SharingCyclicityMemo.cyclicity(
+                        method, locals, context, context.nonCyclicInputs(), sharing, cycEffects);
         Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
 
         for (BasicBlock block : method.getCfg().getBlocks()) {

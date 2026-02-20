@@ -132,14 +132,14 @@ public final class ItsExporter {
             try {
                 for (ClpPlContext ctx : ordered) {
                     BytecodeSharingAnalysis.Result sharing =
-                            BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, ctx));
+                            SharingCyclicityMemo.sharing(method, locals, ctx, cycEffects);
                     Set<Integer> ncInputs = ctx.nonCyclicInputs();
                     if (acyclicHeap) {
                         ncInputs = new LinkedHashSet<Integer>(ncInputs);
                         ncInputs.addAll(ClpPlExporter.referenceInputLocals(method));
                     }
                     BytecodeCyclicityAnalysis.Result cyclicity =
-                            BytecodeCyclicityAnalysis.analyze(method, locals, ncInputs, sharing, cycEffects);
+                            SharingCyclicityMemo.cyclicity(method, locals, ctx, ncInputs, sharing, cycEffects);
                     BytecodeAliasingAnalysis.Result aliasing =
                             BytecodeAliasingAnalysis.analyze(method, locals);
                     BytecodeTypeAnalysis.Result typing =

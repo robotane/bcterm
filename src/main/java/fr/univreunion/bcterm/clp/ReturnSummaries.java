@@ -287,8 +287,8 @@ public final class ReturnSummaries {
                     ? method.getStartBlock()
                     : (cfg.getBlocks().isEmpty() ? null : cfg.getBlocks().get(0));
             if (entry == null) return null;
-            BytecodeSharingAnalysis.Result sharing = BytecodeSharingAnalysis.analyze(
-                    method, argc, maySharePairs(argc, context));
+            BytecodeSharingAnalysis.Result sharing =
+                    SharingCyclicityMemo.sharing(method, argc, context, cycEffects);
             // Whole-program acyclic-heap discharge (mirrors ItsExporter): with no cycle
             // built anywhere, the callee's reference inputs are acyclic, so a getfield
             // accessor's summary carries the strict spine decrease (result ≤ arg − 1).
@@ -300,8 +300,8 @@ public final class ReturnSummaries {
                 ncInputs = new LinkedHashSet<Integer>(ncInputs);
                 ncInputs.addAll(ClpPlExporter.referenceInputLocals(method));
             }
-            BytecodeCyclicityAnalysis.Result cyclicity = BytecodeCyclicityAnalysis.analyze(
-                    method, argc, ncInputs, sharing, cycEffects);
+            BytecodeCyclicityAnalysis.Result cyclicity =
+                    SharingCyclicityMemo.cyclicity(method, argc, context, ncInputs, sharing, cycEffects);
             BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, argc);
             Map<BasicBlock, Integer> stackAt = PolyClpRelationBuilder.stackDepths(cfg, entry, typing);
             Set<BasicBlock> loopHeads = PolyClpRelationBuilder.blocksOnCycle(cfg);
@@ -629,17 +629,6 @@ public final class ReturnSummaries {
         Set<Integer> s = new HashSet<Integer>();
         for (int i = 0; i < hi; i++) s.add(Integer.valueOf(i));
         return s;
-    }
-
-    /** May-share seed: all input-local pairs except those the context proves disjoint. */
-    private static Set<Long> maySharePairs(int argc, ClpPlContext context) {
-        Set<Long> may = new LinkedHashSet<Long>();
-        for (int i = 0; i < argc; i++) {
-            for (int j = i + 1; j < argc; j++) {
-                if (!context.disjoint(i, j)) may.add(Long.valueOf(ClpPlContext.pairKey(i, j)));
-            }
-        }
-        return may;
     }
 
     /**
