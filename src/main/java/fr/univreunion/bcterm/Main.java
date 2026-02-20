@@ -879,6 +879,16 @@ public final class Main {
             // applied only in the subprocess, leaving the in-process path untouched.
             String gcEvery = System.getProperty("bcterm.forkExportGcEvery", "40");
             if (!gcEvery.equals("0")) cmd.add("-Dbcterm.gcEveryUnits=" + gcEvery);
+            // Forward the caller's bcterm.* tuning (dimensionality cap, memo bypass, …) to
+            // the child: the export — and so the §8 cap in PLPolyhedron — runs there, not
+            // here, so an override set on the parent JVM would otherwise be silently lost
+            // and the child would fall back to defaults. gcEveryUnits is set explicitly
+            // above (subprocess-only cadence) and must not be overwritten by a parent value.
+            for (String name : System.getProperties().stringPropertyNames()) {
+                if (name.startsWith("bcterm.") && !name.equals("bcterm.gcEveryUnits")) {
+                    cmd.add("-D" + name + "=" + System.getProperty(name));
+                }
+            }
             cmd.add("-cp");
             cmd.add(System.getProperty("java.class.path"));
             cmd.add(Main.class.getName());
