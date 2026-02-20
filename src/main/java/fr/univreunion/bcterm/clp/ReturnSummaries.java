@@ -101,6 +101,26 @@ public final class ReturnSummaries {
     private static final int MAX_OUTER = 40;
     private static final int MAX_INNER = 400;
 
+    /**
+     * Hard frame-size limit (adversarial protection). The fine-grained TOPLAS §8 worst-case
+     * cap is the per-variable one in {@link fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron#LOCALS_TRACKED}
+     * (it forgets the highest local slots so every polyhedron stays sparse). That keeps the
+     * <em>constraint</em> complexity bounded but the polyhedral environment still carries one
+     * (sparse) dimension per local, so a degenerate method with hundreds of locals — generated
+     * code, giant switches — would still allocate huge environments by the million.
+     *
+     * <p>This limit catches only those pathological frames: a method whose local count exceeds
+     * it gets the whole-method worst-case assumption — its body summary is left at ⊤ and its
+     * per-unit fixpoint is skipped, so the huge polyhedra are never built. Sound (⊤
+     * over-approximates; callers learn nothing, as from an external call) at the cost of
+     * reporting such a method UNKNOWN. The default is far above any hand-written method (and
+     * above every frame seen in real corpora), so it never fires on ordinary code — the
+     * per-variable cap does the real work. Tunable via {@code -Dbcterm.localsHardCap}
+     * (0 or negative disables it).
+     */
+    private static final int LOCALS_HARD_CAP =
+            Integer.getInteger("bcterm.localsHardCap", 64).intValue();
+
     /** One {@code (method, context)} analysis unit with its precomputed data. */
     private static final class Unit {
         final Method method;
@@ -150,8 +170,19 @@ public final class ReturnSummaries {
             int n = PolyClpRelationBuilder.maxLocals(method, argc);
             boolean nonVoid = !"void".equals(method.getOutputType());
             int soc = nonVoid ? 1 : 0;
+            // Pathological wide-frame protection: a method with hundreds of locals would build
+            // huge (if sparse) polyhedral environments by the million. Make the whole-method
+            // worst-case assumption — leave the body summary at ⊤ and skip its fixpoint unit so
+            // the giant polyhedra are never allocated. Sound (⊤ over-approximates), at the cost
+            // of reporting this method UNKNOWN. Ordinary code stays well under the limit and is
+            // handled precisely by the per-variable cap (PLPolyhedron.LOCALS_TRACKED).
+            boolean overCap = LOCALS_HARD_CAP > 0 && n > LOCALS_HARD_CAP;
             for (ClpPlContext context : e.getValue()) {
                 String functor = "m_" + method.functorBase() + context.suffix();
+                if (overCap) {
+                    table.put(functor, PLPolyhedron.top(argc, 0, n, soc));
+                    continue;   // no unit → fixpoint never touches it; summary stays sound ⊤
+                }
                 table.put(functor, PLPolyhedron.bottom(argc, 0, n, soc));
                 Unit unit = buildUnit(program, method, argc, n, nonVoid, context,
                         cycEffects, functor, resolver);
@@ -159,25 +190,75 @@ public final class ReturnSummaries {
             }
         }
 
-        // Outer fixpoint over the call graph with widening.
-        boolean converged = false;
-        for (int round = 0; round < MAX_OUTER; round++) {
-            boolean changed = false;
-            for (Unit unit : units) {
-                PLPolyhedron old = table.get(unit.functor);
-                PLPolyhedron next;
-                try {
-                    PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
-                    next = old.widen(old.join(computed));
-                } catch (RuntimeException ex) {
-                    next = old;   // defensive: keep previous
-                }
-                if (!next.leq(old)) {     // strictly grew
-                    table.put(unit.functor, next);
-                    changed = true;
-                }
+        // Outer fixpoint over the call graph with widening, by dependency-driven
+        // chaotic iteration. A round-robin pass recomputes every unit every round;
+        // but a unit's summary is a monotone function of (its fixed body) and (the
+        // summaries of the methods it calls), so recomputing a unit whose callees
+        // did not change is a no-op — old.widen(old.join(computed)) with computed ≤
+        // old yields old. Skipping it is therefore exact, not an approximation.
+        //
+        // This matters for memory, not just speed: each unitSummary allocates many
+        // transient Apron polyhedra whose native memory is reclaimed only when the
+        // JVM GC eventually lets Apron's Cleaner run; recomputing all 2663 units
+        // every round floods native RSS faster than it is reclaimed. Touching a unit
+        // only when a callee changed cuts that churn by the call-graph depth.
+        //
+        // dependents.get(f) = the units that read functor f's summary; computed once
+        // from a static (reachability-superset) scan so no real dependency is missed.
+        Map<String, Unit> unitByFunctor = new LinkedHashMap<String, Unit>();
+        for (Unit unit : units) unitByFunctor.put(unit.functor, unit);
+        Map<String, Set<String>> dependents = new HashMap<String, Set<String>>();
+        Set<String> universalDependents = new LinkedHashSet<String>();   // re-run on ANY change (dep scan failed)
+        for (Unit unit : units) {
+            Set<String> deps = collectDeps(unit, resolver);
+            if (deps == null) { universalDependents.add(unit.functor); continue; }
+            for (String dep : deps) {
+                if (unitByFunctor.containsKey(dep))   // only intra-table edges propagate change
+                    dependents.computeIfAbsent(dep, k -> new LinkedHashSet<String>()).add(unit.functor);
             }
-            if (!changed) { converged = true; break; }
+        }
+
+        Deque<String> work = new ArrayDeque<String>();
+        Set<String> inWork = new LinkedHashSet<String>();
+        for (Unit unit : units) { work.add(unit.functor); inWork.add(unit.functor); }
+        boolean converged = true;
+        long budget = (long) MAX_OUTER * Math.max(1, units.size());   // same worst-case bound as round-robin
+        // Optional native-memory pacing. Each unitSummary allocates many transient Apron
+        // polyhedra that become unreachable when it returns, but their (off-heap) native
+        // backing is freed only once the GC enqueues the wrappers for Apron's Cleaner. At
+        // whole-jar scale the tiny on-heap wrappers rarely trigger a GC, so transient
+        // native RSS outruns reclamation. A periodic System.gc() forces that enqueue so
+        // the Cleaner keeps pace, bounding peak RSS. Off by default (0) — no effect on the
+        // small-input / test-suite path; enabled for the whole-jar export subprocess.
+        int gcEvery = Integer.getInteger("bcterm.gcEveryUnits", 0).intValue();
+        long processed = 0;
+        while (!work.isEmpty()) {
+            if (budget-- <= 0) { converged = false; break; }
+            if (gcEvery > 0 && (++processed % gcEvery) == 0) System.gc();
+            String f = work.poll();
+            inWork.remove(f);
+            Unit unit = unitByFunctor.get(f);
+            PLPolyhedron old = table.get(f);
+            PLPolyhedron next = old;   // default (exception path): keep previous, no new alloc
+            try {
+                PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
+                PLPolyhedron joined = old.join(computed);   // fresh
+                next = old.widen(joined);                   // fresh
+                joined.dispose();     // intermediate, owned, dead
+                computed.dispose();   // unitSummary's escaping result, ours, dead after the join
+            } catch (RuntimeException ex) {
+                next = old;   // defensive: keep previous
+            }
+            if (next != old && !next.leq(old)) {     // strictly grew → wake everything that reads it
+                table.put(f, next);
+                old.dispose();        // superseded table entry: unreferenced now (deps re-read fresh)
+                for (String dep : dependents.getOrDefault(f, java.util.Collections.<String>emptySet()))
+                    if (inWork.add(dep)) work.add(dep);
+                for (String dep : universalDependents)
+                    if (inWork.add(dep)) work.add(dep);
+            } else if (next != old) {
+                next.dispose();       // no growth: the freshly computed value is discarded, old kept
+            }
         }
         if (!converged) {
             // Call-graph fixpoint did not stabilise within MAX_OUTER rounds (with widening this
@@ -185,7 +266,9 @@ public final class ReturnSummaries {
             // the post-fixpoint — which would be unsound. Top-out every unit so each callee
             // summary is the sound unconstrained relation (callers prove nothing from them).
             for (Unit unit : units) {
-                table.put(unit.functor, PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
+                PLPolyhedron prev = table.put(unit.functor,
+                        PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
+                if (prev != null) prev.dispose();   // superseded distinct entry, unreferenced
             }
         }
         return table;
@@ -234,6 +317,13 @@ public final class ReturnSummaries {
     private static PLPolyhedron unitSummary(Unit u, Map<String, PLPolyhedron> table,
             CallTargetResolver resolver, CyclicityEffects.Summary cycEffects) {
         CFG cfg = u.method.getCfg();
+        // Disposal invariant: every value held in `in` is a DISTINCT object — no two
+        // slots, and not the currently-running block input, share native backing. A slot
+        // only ever receives a fresh lattice result (join/widen) or an explicit copy().
+        // That is what lets us dispose() a superseded slot value the instant it is
+        // replaced, and dispose the whole map once at the end, without ever dangling a
+        // polyhedron another owner still references. Apron has no GC of its own, so at
+        // whole-jar scale these per-block intermediates must be freed deterministically.
         Map<BasicBlock, PLPolyhedron> in = new LinkedHashMap<BasicBlock, PLPolyhedron>();
         in.put(u.entry, PLPolyhedron.entryRelation(u.argc, u.n));
 
@@ -244,23 +334,47 @@ public final class ReturnSummaries {
             BasicBlock b = wl.poll();
             PLPolyhedron inB = in.get(b);
             if (inB == null || u.stackAt.get(b) == null) continue;
+            // applyBlock returns either a fresh state it built, or inB unchanged (empty
+            // block / early frame bail). `outB == inB` therefore means "still the map's
+            // value for b": it must not be freed here (b may be re-polled). A fresh outB
+            // is a throwaway we own and free once it has been merged into every successor.
             PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects);
+            boolean outBStored = false;   // did outB itself become a slot value?
+            boolean inBSuperseded = false; // a self-loop (s == b) replaced slot b's value
             for (BasicBlock s : cfg.successorsOf(b)) {
                 if (u.stackAt.get(s) == null) continue;
                 PLPolyhedron prev = in.get(s);
-                PLPolyhedron merged;
                 if (prev == null) {
-                    merged = outB;
-                } else if (u.loopHeads.contains(s)) {
-                    merged = prev.widen(prev.join(outB));
-                } else {
-                    merged = prev.join(outB);
-                }
-                if (prev == null || !merged.leq(prev)) {
-                    in.put(s, merged);
+                    // First value for this slot. Give it a distinct object: hand over the
+                    // (fresh) outB for one slot, copy() for any further empty slots.
+                    if (!outBStored && outB != inB) { in.put(s, outB); outBStored = true; }
+                    else in.put(s, outB.copy());
                     if (!wl.contains(s)) wl.add(s);
+                } else {
+                    PLPolyhedron merged;
+                    if (u.loopHeads.contains(s)) {
+                        PLPolyhedron j = prev.join(outB);
+                        merged = prev.widen(j);
+                        j.dispose();
+                    } else {
+                        merged = prev.join(outB);
+                    }
+                    if (!merged.leq(prev)) {
+                        in.put(s, merged);
+                        // prev == inB only on a self-loop (s == b); outB may still alias
+                        // inB and be read by sibling successors, so defer that free.
+                        if (prev == inB) inBSuperseded = true;
+                        else prev.dispose();
+                        if (!wl.contains(s)) wl.add(s);
+                    } else {
+                        merged.dispose();   // no growth; throwaway
+                    }
                 }
             }
+            // Now safe to free the iteration's throwaways. If outB == inB these guards
+            // collapse to at most one dispose (the second is skipped), so no double-free.
+            if (inBSuperseded) inB.dispose();
+            if (outB != inB && !outBStored) outB.dispose();
         }
 
         if (!wl.isEmpty()) {
@@ -269,6 +383,7 @@ public final class ReturnSummaries {
             // summary from them would be unsound (it can manufacture a false decrease). Fall
             // back to TOP: the body may change path lengths arbitrarily, so the caller proves
             // nothing from it (an honest UNKNOWN).
+            for (PLPolyhedron p : in.values()) p.dispose();
             return PLPolyhedron.top(u.argc, 0, u.n, u.nonVoid ? 1 : 0);
         }
 
@@ -280,13 +395,37 @@ public final class ReturnSummaries {
             if (inB == null) continue;
             PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects);
             int mExit = outB.getSo();
-            if (u.nonVoid && mExit < 1) continue;           // value-returning exit must push
-            summary = summary.join(outB.projectToBody(mExit - 1, u.nonVoid));
+            if (u.nonVoid && mExit < 1) {                   // value-returning exit must push
+                if (outB != inB) outB.dispose();
+                continue;
+            }
+            PLPolyhedron proj = outB.projectToBody(mExit - 1, u.nonVoid);
+            PLPolyhedron joined = summary.join(proj);
+            summary.dispose();                              // old accumulator throwaway
+            proj.dispose();
+            if (outB != inB) outB.dispose();
+            summary = joined;
         }
+        // Block-entry relations are no longer needed; the summary is independent of them
+        // (it is a fresh bottom/join chain, never a value stored in `in`).
+        for (PLPolyhedron p : in.values()) p.dispose();
         return summary;
     }
 
     /** Block transfer: compose denotations and {@code extend^PL} calls onto {@code state}. */
+    /**
+     * Composes {@code state} with the throwaway relation {@code op}, frees {@code op}
+     * (always owned here) and the previous {@code state} (only when this loop produced
+     * it, i.e. {@code ownState}), and returns the fresh composite. seqCompose copies
+     * both operands, so neither is referenced by the result — disposing them is safe.
+     */
+    private static PLPolyhedron composeOwned(PLPolyhedron state, PLPolyhedron op, boolean ownState) {
+        PLPolyhedron next = state.seqCompose(op);
+        op.dispose();
+        if (ownState) state.dispose();
+        return next;
+    }
+
     private static PLPolyhedron applyBlock(Unit u, BasicBlock b, PLPolyhedron state,
             Map<String, PLPolyhedron> table, CallTargetResolver resolver,
             CyclicityEffects.Summary cycEffects) {
@@ -294,6 +433,13 @@ public final class ReturnSummaries {
         Vn entry = u.entryVn.get(b);
         Vn vn = entry != null ? entry.copy() : new Vn(u.n, m);
         List<BytecodeInstruction> instrs = b.getInstructions();
+        // Each instruction composes the running state with a freshly-built relation,
+        // producing a new state and leaving the previous one and the relation operand
+        // as owned throwaways. Free their native backing eagerly (Apron has no GC of
+        // its own) so a long block doesn't pile up thousands of dead polyhedra. The
+        // initial `state` is the caller's block-entry value (held in the `in` map), so
+        // it is never disposed here — only states this loop itself produced.
+        boolean ownState = false;
         for (int i = 0; i < instrs.size(); i++) {
             BytecodeInstruction instr = instrs.get(i);
             if (instr instanceof CallInstruction) {
@@ -337,7 +483,7 @@ public final class ReturnSummaries {
                     Set<Integer> localShares = modified.isEmpty() ? NONE : allBelow(u.n);
                     PLPolyhedron callT = ExtendPL.of(u.n, x, p, calleeSum, modified,
                             stackShares, localShares, stackAliases, localAliases);
-                    state = state.seqCompose(callT);
+                    state = composeOwned(state, callT, ownState); ownState = true;
                 } else {
                     // Unknown callee (or a static call): conservative extend (result
                     // unconstrained). `pEff` makes extend^PL consume exactly `argc`
@@ -345,7 +491,7 @@ public final class ReturnSummaries {
                     int pEff = argc - 1;
                     PLPolyhedron callT = ExtendPL.of(u.n, x, pEff,
                             PLPolyhedron.top(argc, 0, 0, csc));
-                    state = state.seqCompose(callT);
+                    state = composeOwned(state, callT, ownState); ownState = true;
                 }
                 m = x + csc;
             } else {
@@ -354,12 +500,60 @@ public final class ReturnSummaries {
                 // the main builder's loop relations.
                 PLPolyhedron d = PolyClpRelationBuilder.denot(b, instr, i, u.n, m, true,
                         u.cyclicity, u.sharing, u.typing, null);
-                state = state.seqCompose(d);
+                state = composeOwned(state, d, ownState); ownState = true;
                 m = d.getSo();
             }
             vn.apply(instr);
         }
         return state;
+    }
+
+    /**
+     * The callee summary functors {@code unitSummary} can read from {@code table}
+     * for this unit — its outgoing edges in the call-summary dependency graph. Used
+     * to drive the chaotic outer fixpoint: only re-run a unit when one of these
+     * changed. Scanned statically over <em>every</em> CFG block (a superset of the
+     * polyhedrally-reachable ones, which only grow as callee summaries rise from ⊥),
+     * so no real dependency is ever missed — over-approximating is sound (it merely
+     * re-runs a unit that would have been a no-op). The stack height {@code m} is
+     * threaded exactly as {@link #applyBlock} does (block-entry depth from
+     * {@code stackAt}, then per-instruction), so each call resolves to the same
+     * context functor it will at run time. Returns {@code null} if the scan cannot
+     * be completed — the caller then treats the unit as depending on everything.
+     */
+    private static Set<String> collectDeps(Unit u, CallTargetResolver resolver) {
+        try {
+            CFG cfg = u.method.getCfg();
+            Set<String> deps = new LinkedHashSet<String>();
+            for (BasicBlock b : cfg.getBlocks()) {
+                if (u.stackAt.get(b) == null) continue;   // typing-unreachable block
+                List<BytecodeInstruction> instrs = b.getInstructions();
+                for (int i = 0; i < instrs.size(); i++) {
+                    if (!(instrs.get(i) instanceof CallInstruction)) continue;
+                    CallInstruction call = (CallInstruction) instrs.get(i);
+                    // Only the call's operand-stack height is needed to resolve its target at
+                    // the right depth. Read it directly from the Kildall typing frame — the
+                    // single authoritative stack-depth source the exporters already use
+                    // (TypeFrame.stackCount, cat-2 collapsed) — instead of threading it by
+                    // building a path-length denotation per instruction. That former scan
+                    // allocated (and discarded) a wide native polyhedron for every bytecode of
+                    // every (method, context) unit, which both dominated setup time and flooded
+                    // native RSS to gigabytes before the fixpoint even began.
+                    BytecodeTypeAnalysis.TypeFrame tf = u.typing.before(b, i);
+                    if (tf == null) return null;   // cannot place the frame → depend on everything (sound)
+                    int x = tf.stackCount() - call.getActualCount();
+                    if (x < 0) break;   // malformed frame: applyBlock bails here too
+                    List<String> resolverArgs = new ArrayList<String>();
+                    for (int k = 0; k < call.getActualCount(); k++) resolverArgs.add("S" + (x + k));
+                    CallTarget target = resolver.resolve(u.method, call, resolverArgs,
+                            u.cyclicity.before(b, i), u.sharing.before(b, i));
+                    deps.add(target.methodFunctor);
+                }
+            }
+            return deps;
+        } catch (RuntimeException ex) {
+            return null;   // be conservative: caller makes this unit depend on everything
+        }
     }
 
     // =========================================================================
