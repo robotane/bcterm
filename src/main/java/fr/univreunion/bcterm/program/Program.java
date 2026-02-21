@@ -56,6 +56,19 @@ public final class Program {
     private final Map<String, List<Method>> lambdaImplCache = new java.util.HashMap<>();
     private final Map<String, Boolean> subtypeCache = new java.util.HashMap<>();
 
+    /**
+     * Index of methods by {@code getName()+getSignature()} (the glued key the
+     * resolution scans compare against). Both {@link #resolveInherited} and
+     * {@link #concreteImplementations} otherwise rescan every loaded method on each
+     * cache miss — O(methods) per distinct call shape, the whole-jar export's top
+     * cost once the sharing analysis was indexed. Bucketing collapses that to the
+     * handful of same-name/signature methods. Built lazily, preserves
+     * {@link #methods} insertion order (so candidate order — hence the
+     * ambiguity/impl-list results — is byte-identical to the scan), and cleared with
+     * the resolution caches on any program-shape change.
+     */
+    private Map<String, List<Method>> methodsByNameSig;
+
     public Program(String name) {
         this.name = name;
     }
@@ -66,6 +79,20 @@ public final class Program {
         concreteImplCache.clear();
         lambdaImplCache.clear();
         subtypeCache.clear();
+        methodsByNameSig = null;
+    }
+
+    /** Lazily-built, insertion-ordered index of methods by glued {@code name+signature}. */
+    private Map<String, List<Method>> methodsByNameSig() {
+        Map<String, List<Method>> idx = methodsByNameSig;
+        if (idx == null) {
+            idx = new java.util.HashMap<>();
+            for (Method m : methods.values())
+                idx.computeIfAbsent(m.getName() + m.getSignature(),
+                        k -> new ArrayList<>()).add(m);
+            methodsByNameSig = idx;
+        }
+        return idx;
     }
 
     public String getName() {
@@ -174,8 +201,7 @@ public final class Program {
     private Method resolveInherited(List<String> implClasses, String bareKey) {
         if (implClasses == null || implClasses.isEmpty()) return null;
         Method unique = null;
-        for (Method m : methods.values()) {
-            if (!(m.getName() + m.getSignature()).equals(bareKey)) continue;
+        for (Method m : methodsByNameSig().getOrDefault(bareKey, java.util.Collections.<Method>emptyList())) {
             boolean inherited = false;
             for (String owner : implClasses) {
                 if (isSubtype(owner, m.getDeclaringClass())) { inherited = true; break; }
@@ -347,8 +373,8 @@ public final class Program {
         List<Method> cached = concreteImplCache.get(k);
         if (cached != null) return cached;
         List<Method> impls = new ArrayList<>();
-        for (Method m : methods.values()) {
-            if (!m.getName().equals(name) || !m.getSignature().equals(sig)) continue;
+        for (Method m : methodsByNameSig().getOrDefault(name + sig, java.util.Collections.<Method>emptyList())) {
+            if (!m.getName().equals(name) || !m.getSignature().equals(sig)) continue;  // drop glued-key collisions
             if (m.getStartBlock() == null) continue;           // abstract / no body
             if (isSubtype(m.getDeclaringClass(), staticType)) impls.add(m);
         }

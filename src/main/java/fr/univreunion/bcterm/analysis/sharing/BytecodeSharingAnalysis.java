@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -512,20 +513,35 @@ public final class BytecodeSharingAnalysis {
     }
 
     public static Set<String> varsSharingWith(Sh sh, String v) {
+        // Transitive sharing component of v over the symmetric pair relation. The
+        // adjacency is built in a single pass and the BFS then visits only incident
+        // edges — previously every frontier node re-scanned the whole pair set,
+        // making this O(|frontier| × |pairs|) and dominating the whole-jar export.
+        Map<String, List<String>> adj = adjacency(sh);
         Set<String> vars = new LinkedHashSet<String>();
         Deque<String> todo = new ArrayDeque<String>();
         vars.add(v);
         todo.add(v);
         while (!todo.isEmpty()) {
             String current = todo.poll();
-            for (SharingPair p : sh.getPairs()) {
-                String next = null;
-                if (p.a.equals(current)) next = p.b;
-                if (p.b.equals(current)) next = p.a;
-                if (next != null && vars.add(next)) todo.add(next);
+            List<String> ns = adj.get(current);
+            if (ns == null) continue;
+            for (String next : ns) {
+                if (vars.add(next)) todo.add(next);
             }
         }
         return vars;
+    }
+
+    /** Symmetric adjacency over the sharing pairs (self-pairs carry no edge). */
+    private static Map<String, List<String>> adjacency(Sh sh) {
+        Map<String, List<String>> adj = new HashMap<String, List<String>>();
+        for (SharingPair p : sh.getPairs()) {
+            if (p.a.equals(p.b)) continue;
+            adj.computeIfAbsent(p.a, k -> new ArrayList<String>()).add(p.b);
+            adj.computeIfAbsent(p.b, k -> new ArrayList<String>()).add(p.a);
+        }
+        return adj;
     }
 
     public static boolean shares(Sh sh, String a, String b) {
@@ -559,15 +575,66 @@ public final class BytecodeSharingAnalysis {
             canon.add("s" + i);
         }
 
-        Sh sh = Sh.empty();
+        // The canonical pair (l_i/s_i, l_j/s_j) is kept exactly when the underlying
+        // actuals share. Sharing is the transitive closure of out.sh, so two actuals
+        // share iff they fall in the same connected component. Computing those
+        // components once (union-find) collapses the inner O(n²) calls — each of
+        // which previously recomputed a full transitive closure over the same out.sh —
+        // into O(n²) representative comparisons, and accumulating into one set avoids
+        // the per-pair full-set copy that repeated Sh.union incurred.
+        Map<String, String> comp = components(out.sh);
+        Set<SharingPair> result = new LinkedHashSet<SharingPair>();
         for (int i = 0; i < canon.size(); i++) {
             for (int j = i; j < canon.size(); j++) {
                 String ai = actuals.get(i);
                 String aj = actuals.get(j);
-                if (shares(out.sh, ai, aj)) sh = sh.union(Sh.pair(canon.get(i), canon.get(j)));
+                if (sameComponent(comp, ai, aj)) {
+                    result.add(new SharingPair(canon.get(i), canon.get(j)));
+                }
             }
         }
-        return sh;
+        return Sh.of(result);
+    }
+
+    /** Union-find over the sharing pairs: maps every variable occurring in a pair to a
+     *  canonical representative of its transitive sharing component. A variable absent
+     *  from the map forms a singleton component (it shares only with itself). */
+    private static Map<String, String> components(Sh sh) {
+        Map<String, String> parent = new HashMap<String, String>();
+        for (SharingPair p : sh.getPairs()) {
+            union(parent, p.a, p.b);
+        }
+        // Flatten to representatives so lookups in sameComponent are O(1).
+        Map<String, String> rep = new HashMap<String, String>();
+        for (String v : parent.keySet()) rep.put(v, find(parent, v));
+        return rep;
+    }
+
+    private static String find(Map<String, String> parent, String x) {
+        String r = x;
+        while (!r.equals(parent.getOrDefault(r, r))) r = parent.get(r);
+        // Path compression.
+        String c = x;
+        while (!c.equals(r)) {
+            String nxt = parent.get(c);
+            parent.put(c, r);
+            c = nxt;
+        }
+        return r;
+    }
+
+    private static void union(Map<String, String> parent, String a, String b) {
+        parent.putIfAbsent(a, a);
+        parent.putIfAbsent(b, b);
+        String ra = find(parent, a), rb = find(parent, b);
+        if (!ra.equals(rb)) parent.put(ra, rb);
+    }
+
+    /** Mirrors {@code varsSharingWith(sh, a).contains(b)} (reflexive, transitive). */
+    private static boolean sameComponent(Map<String, String> comp, String a, String b) {
+        if (a.equals(b)) return true;                 // reflexive: (v,v) always shares
+        String ra = comp.get(a);
+        return ra != null && ra.equals(comp.get(b));
     }
 
     private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
