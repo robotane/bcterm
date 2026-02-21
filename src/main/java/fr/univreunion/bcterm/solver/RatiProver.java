@@ -36,13 +36,31 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RatiProver {
 
-    // 120s, not 60s: the disequality-split ITS (a while(x!=t) loop emits both convex
-    // sign-halves) gives RaTI a few extra transitions per split, and the in-house
-    // invariant prune drops only the unreachable ones — a genuinely slow nested-loop
-    // method (Diff.dif: ~68s) stays under the cap while the pathological blow-up it
-    // used to trigger is gone (RaTI-side prune: 231s -> 68s). Matches the corpus
-    // sweep's outer bound.
-    private static final int TIMEOUT_SECONDS = 120;
+    // Per-invocation wall-clock budget. Default 15s, override with
+    // -Dbcterm.ratiTimeout=N (seconds).
+    //
+    // Why 15s and not 120s: a corpus measurement (Julia09, 104 koats) showed the LP
+    // solver's cost is a long tail concentrated in a handful of degenerate methods,
+    // and that nearly all the wall-time those cost is spent on methods that are
+    // ALREADY UNKNOWN (genuine timeouts), not on definitive verdicts. Lowering the
+    // budget from 120s to 15s on that corpus sacrifices exactly ONE definitive
+    // verdict out of 95 (Diff.dif at ~67.5s — itself fragile: the same method times
+    // out in its jar-extracted encoding) while reclaiming ~5-6 min, the bulk of it
+    // from the 3 already-UNKNOWN Diff timeouts (120s -> 15s each, zero verdict cost).
+    // On whole-jar runs the saving scales with the size of that timeout tail, which
+    // is the dominant contributor to the ~30x gap vs the in-process reference.
+    // A capped proof is sound (UNKNOWN). Raise the budget per-run when a specific
+    // hard method's verdict matters. Read live (not cached at class-load) so a
+    // caller — or a capability test — can widen it via System.setProperty before an
+    // analysis without depending on class-init order.
+    private static int timeoutSeconds() {
+        try {
+            int v = Integer.parseInt(System.getProperty("bcterm.ratiTimeout", "15"));
+            return v > 0 ? v : 15;
+        } catch (NumberFormatException e) {
+            return 15;
+        }
+    }
 
     // ---- Verdict memoization -------------------------------------------------
     // RaTI is a pure function of its KoAT input: identical bytes ⇒ identical
@@ -53,8 +71,8 @@ public final class RatiProver {
     // command, differing only in how they read the exit code. So we cache the raw
     // exit code keyed on the KoAT file's content hash (not its path: callers reuse
     // temp-file paths), and both entry points derive their verdict from it. Caching
-    // a timeout is sound and the biggest single win — a 120 s nested-loop method
-    // (Diff.dif) is paid once, not on each of its 2–4 re-proofs. Disable with
+    // a timeout is sound and the biggest single win — a budget-capped nested-loop
+    // method is paid once, not on each of its 2–4 re-proofs. Disable with
     // -Dbcterm.ratiCache=false.
     private static final boolean CACHE_ENABLED =
             !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiCache", "true"));
@@ -193,9 +211,10 @@ public final class RatiProver {
             }, "rati-stdout");
             drainer.setDaemon(true);
             drainer.start();
-            if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            int budget = timeoutSeconds();
+            if (!p.waitFor(budget, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                System.err.println("[RaTI] timeout after " + TIMEOUT_SECONDS + "s");
+                System.err.println("[RaTI] timeout after " + budget + "s");
                 return RC_TIMEOUT;
             }
             drainer.join(1000);
