@@ -6,12 +6,15 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.Set;
 
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ExportOptions;
 import fr.univreunion.bcterm.clp.ItsExporter;
 import fr.univreunion.bcterm.clp.PolyClpRelationBuilder;
+import fr.univreunion.bcterm.its.IntegerTransitionSystem;
 import fr.univreunion.bcterm.its.ItsLocation;
+import fr.univreunion.bcterm.its.ItsReachability;
 import fr.univreunion.bcterm.its.KoatPrinter;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
@@ -73,6 +76,7 @@ public final class Main {
         boolean complexity = false;
         boolean crossCheck = false;
         boolean certify = false;
+        boolean acyclicStats = false;
 
         for (String a : args) {
             if (a.equals("--cti")) backend = Backend.CTI;
@@ -83,6 +87,7 @@ public final class Main {
             else if (a.equals("--complexity")) complexity = true;
             else if (a.equals("--cross-check")) crossCheck = true;
             else if (a.equals("--certify")) certify = true;
+            else if (a.equals("--acyclic-stats")) acyclicStats = true;
             else if (a.startsWith("--__its-fork=")) forkOut = a.substring("--__its-fork=".length());
             else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
             else if (classArg == null) classArg = a;
@@ -165,7 +170,7 @@ public final class Main {
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
-        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify) {
+        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify || acyclicStats) {
             // For a large program the ITS build's transient native Apron memory outpaces
             // the Cleaner, so do it in a throwaway subprocess that frees it all on exit
             // (forkItsExport); small inputs export in-process (no fork overhead, identical
@@ -198,6 +203,16 @@ public final class Main {
                         KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             }
             System.out.println("[BCTerm] KoAT ITS written to: " + koatDir.getAbsolutePath() + "/");
+        }
+
+        // --- T0 measurement (--acyclic-stats) ----------------------------------
+        // How many methods terminate trivially: their entry location cannot reach any
+        // control cycle in the COMPLETE inter-procedural ITS (no back-edge, no call or
+        // divergent edge into a loop, no unsupported step). Each such method is a RaTI
+        // spawn we can skip — the count is the real ROI of the acyclic-skip optimisation.
+        if (acyclicStats && its != null) {
+            reportAcyclicStats(its.its, its.entryByMethod, methodFilter);
+            return;
         }
 
         BinTermProver cti = new BinTermProver();
@@ -240,6 +255,20 @@ public final class Main {
             return;
         }
 
+        // T0 acyclic-skip: a method whose ITS-reachable subgraph is a finite DAG (no
+        // back-edge, no call/divergent edge into a cycle, no unmodelled step) terminates
+        // for ALL inputs — a finite DAG has no infinite run whatever the heap. We then
+        // report TERMINATES with zero LP and zero RaTI subprocess. Sound (the ITS
+        // over-approximates runs; an unsupported transition keeps its source "cyclic"),
+        // and verdict-faithful to what RaTI returns on an acyclic system ("no non-trivial
+        // SCC — trivially terminating"). Computed once over the whole inter-procedural
+        // graph. Kill-switch -Dbcterm.acyclicSkip=false restores the spawn-everything path
+        // for A/B verification.
+        boolean acyclicSkip = !"false".equals(System.getProperty("bcterm.acyclicSkip"));
+        Set<String> reachesCycle = acyclicSkip
+                ? ItsReachability.locationsReachingCycle(its.its)
+                : java.util.Collections.<String>emptySet();
+
         boolean anyResult = false;
         for (Method m : program.getMethods().values()) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
@@ -252,6 +281,16 @@ public final class Main {
                         m.displayName(),
                         TerminationResult.UNKNOWN, m.getUnsupportedReason());
                 continue;
+            }
+
+            // T0 acyclic-skip (see above): unconditional TERMINATES, no ranking needed.
+            if (acyclicSkip) {
+                String entryLoc = its.entryByMethod.get(m.presentationName());
+                if (entryLoc != null && !reachesCycle.contains(entryLoc)) {
+                    System.out.printf("[BCTerm] %s : %s  (via acyclic)%n",
+                            m.displayName(), TerminationResult.TERMINATES);
+                    continue;
+                }
             }
 
             TerminationResult result;
@@ -396,6 +435,38 @@ public final class Main {
             return c;
         } catch (IOException e) {
             return ComplexityResult.UNAVAILABLE;
+        }
+    }
+
+    /**
+     * T0 measurement: report how many methods terminate trivially because their entry
+     * location cannot reach any control cycle in the complete inter-procedural ITS.
+     * Each is a RaTI spawn the acyclic-skip can drop (its current ROI).
+     */
+    private static void reportAcyclicStats(IntegerTransitionSystem its,
+            Map<String, String> entryByMethod, String methodFilter) {
+        Set<String> reachesCycle = ItsReachability.locationsReachingCycle(its);
+        int total = 0, trivial = 0;
+        java.util.List<String> trivialNames = new java.util.ArrayList<String>();
+        java.util.List<String> cyclicNames = new java.util.ArrayList<String>();
+        for (Map.Entry<String, String> e : entryByMethod.entrySet()) {
+            if (methodFilter != null && !e.getKey().contains(methodFilter)) continue;
+            total++;
+            String entry = e.getValue();
+            if (entry == null || !reachesCycle.contains(entry)) {
+                trivial++;
+                trivialNames.add(e.getKey());
+            } else {
+                cyclicNames.add(e.getKey());
+            }
+        }
+        System.out.printf("[BCTerm] acyclic-trivial methods: %d / %d (%.1f%%) — "
+                + "each is a RaTI spawn skippable by the T0 acyclic-skip%n",
+                trivial, total, total == 0 ? 0.0 : 100.0 * trivial / total);
+        System.out.println("[BCTerm] cyclic (need a ranking proof): " + cyclicNames.size());
+        if (System.getProperty("bcterm.acyclicList") != null) {
+            for (String n : trivialNames) System.out.println("  trivial : " + n);
+            for (String n : cyclicNames) System.out.println("  cyclic  : " + n);
         }
     }
 
@@ -879,6 +950,14 @@ public final class Main {
             // applied only in the subprocess, leaving the in-process path untouched.
             String gcEvery = System.getProperty("bcterm.forkExportGcEvery", "40");
             if (!gcEvery.equals("0")) cmd.add("-Dbcterm.gcEveryUnits=" + gcEvery);
+            // Diagnostic hook: -Dbcterm.forkJfr=<file> records a Java Flight Recorder
+            // profile of the export subprocess (where the path-length fixpoint runs) so
+            // its hot methods can be inspected. Inert when unset; profiling only.
+            String jfr = System.getProperty("bcterm.forkJfr", "");
+            if (!jfr.isEmpty()) {
+                cmd.add("-XX:StartFlightRecording=filename=" + jfr
+                        + ",settings=profile,dumponexit=true");
+            }
             // Forward the caller's bcterm.* tuning (dimensionality cap, memo bypass, …) to
             // the child: the export — and so the §8 cap in PLPolyhedron — runs there, not
             // here, so an override set on the parent JVM would otherwise be silently lost
