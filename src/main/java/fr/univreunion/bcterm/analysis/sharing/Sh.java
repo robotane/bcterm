@@ -27,8 +27,15 @@ public final class Sh {
 
     private final Set<SharingPair> pairs;
 
+    /**
+     * Takes ownership of {@code pairs}: the set is wrapped, not copied. Every
+     * in-package builder passes a freshly-allocated set that it never mutates
+     * afterwards, so the previous defensive copy here was pure churn (the #1
+     * whole-jar export hot spot, {@code Sh.<init>}). External callers go through
+     * {@link #of(Set)}, which copies at the boundary.
+     */
     private Sh(Set<SharingPair> pairs) {
-        this.pairs = Collections.unmodifiableSet(new LinkedHashSet<SharingPair>(pairs));
+        this.pairs = Collections.unmodifiableSet(pairs);
     }
 
     // -----------------------------------------------------------------------
@@ -41,7 +48,15 @@ public final class Sh {
         return new Sh(new LinkedHashSet<SharingPair>(Arrays.asList(ps)));
     }
 
-    public static Sh of(Set<SharingPair> ps) { return new Sh(ps); }
+    /** Copies {@code ps} defensively (public boundary). In-package callers that
+     *  already own a fresh set should use {@link #ofOwned(Set)}. */
+    public static Sh of(Set<SharingPair> ps) {
+        return new Sh(new LinkedHashSet<SharingPair>(ps));
+    }
+
+    /** Wraps a freshly-built set without copying; the caller must not retain or
+     *  mutate it afterwards. */
+    static Sh ofOwned(Set<SharingPair> ps) { return new Sh(ps); }
 
     public static Sh pair(String v1, String v2) {
         return new Sh(Collections.singleton(new SharingPair(v1, v2)));
@@ -65,8 +80,24 @@ public final class Sh {
 
     /** Set union (does NOT prune — caller must prune if SV_τ may be violated). */
     public Sh union(Sh other) {
+        if (other.pairs.isEmpty()) return this;
+        if (this.pairs.isEmpty()) return other;
         Set<SharingPair> result = new LinkedHashSet<SharingPair>(this.pairs);
         result.addAll(other.pairs);
+        return new Sh(result);
+    }
+
+    /**
+     * Single-pair extension: {@code this ∪ {(a,b)}}. Equivalent to
+     * {@code union(Sh.pair(a,b))} but avoids the intermediate singleton {@link Sh}
+     * and short-circuits when the pair is already present (the dominant case for
+     * self-pairs of repeatedly-seen references).
+     */
+    public Sh with(String a, String b) {
+        SharingPair p = new SharingPair(a, b);
+        if (pairs.contains(p)) return this;
+        Set<SharingPair> result = new LinkedHashSet<SharingPair>(pairs);
+        result.add(p);
         return new Sh(result);
     }
 

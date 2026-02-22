@@ -165,11 +165,11 @@ public final class BytecodeSharingAnalysis {
     }
 
     private static Sh initialSharing(Method method, int initLocals, Set<Long> maySharePairs) {
-        Sh sh = Sh.empty();
+        Set<SharingPair> out = new LinkedHashSet<SharingPair>();
         List<String> types = initialLocalTypes(method, initLocals);
         for (int i = 0; i < initLocals; i++) {
             String type = i < types.size() ? types.get(i) : null;
-            if (isReferenceLike(type)) sh = sh.union(Sh.pair("l" + i, "l" + i));
+            if (isReferenceLike(type)) out.add(new SharingPair("l" + i, "l" + i));
         }
         // Cross-parameter sharing for every reference pair the caller could not
         // prove disjoint. Without this seed, distinct reference parameters are
@@ -182,10 +182,10 @@ public final class BytecodeSharingAnalysis {
             String ti = i < types.size() ? types.get(i) : null;
             String tj = j < types.size() ? types.get(j) : null;
             if (isReferenceLike(ti) && isReferenceLike(tj)) {
-                sh = sh.union(Sh.pair("l" + i, "l" + j));
+                out.add(new SharingPair("l" + i, "l" + j));
             }
         }
-        return sh;
+        return out.isEmpty() ? Sh.empty() : Sh.ofOwned(out);
     }
 
     private static List<String> initialLocalTypes(Method method, int initLocals) {
@@ -286,7 +286,7 @@ public final class BytecodeSharingAnalysis {
 
         } else if (instr instanceof NewInstruction) {
             String v = frame.fresh();
-            sh = sh.union(Sh.pair(v, v));
+            sh = sh.with(v, v);
             frame.stack.addLast(v);
 
         } else if (instr instanceof ConstInstruction) {
@@ -364,7 +364,7 @@ public final class BytecodeSharingAnalysis {
             for (int d = 0; d < ((NewArrayInstruction) instr).getDimensions()
                     && !frame.stack.isEmpty(); d++) frame.stack.pollLast();
             String v = frame.fresh();
-            sh = sh.union(Sh.pair(v, v));          // fresh array reference
+            sh = sh.with(v, v);                     // fresh array reference
             frame.stack.addLast(v);
 
         } else if (instr instanceof ArrayLoadInstruction) {
@@ -389,7 +389,7 @@ public final class BytecodeSharingAnalysis {
 
         } else if (instr instanceof GetStaticInstruction) {
             String v = frame.fresh();
-            if (!((GetStaticInstruction) instr).isPrimitive()) sh = sh.union(Sh.pair(v, v));
+            if (!((GetStaticInstruction) instr).isPrimitive()) sh = sh.with(v, v);
             frame.stack.addLast(v);
 
         } else if (instr instanceof PutStaticInstruction) {
@@ -421,10 +421,14 @@ public final class BytecodeSharingAnalysis {
                         && isReferenceLike(ptypes.get(paramIdx)));
         }
 
+        // Accumulate every induced pair into one set and wrap once, instead of a
+        // chain of full-set-copying unions (per-unit churn, the export hot spot).
+        Set<SharingPair> out = new LinkedHashSet<SharingPair>(sh.getPairs());
+
         if ("<init>".equals(call.getMethodName()) && !args.isEmpty()) {
             String receiver = args.get(0);
             for (int i = 1; i < args.size(); i++) {
-                sh = sh.union(Sh.pair(receiver, args.get(i)));
+                out.add(new SharingPair(receiver, args.get(i)));
             }
         }
 
@@ -439,7 +443,7 @@ public final class BytecodeSharingAnalysis {
         for (int i = 0; i < args.size(); i++) {
             if (!isRef[i]) continue;
             for (int j = i + 1; j < args.size(); j++) {
-                if (isRef[j]) sh = sh.union(Sh.pair(args.get(i), args.get(j)));
+                if (isRef[j]) out.add(new SharingPair(args.get(i), args.get(j)));
             }
         }
 
@@ -457,14 +461,14 @@ public final class BytecodeSharingAnalysis {
                 // suppressed field-write growth. Linking res to the reference
                 // actuals (and giving it a self-pair) keeps the downstream
                 // path-length reasoning conservative.
-                sh = sh.union(Sh.pair(res, res));
+                out.add(new SharingPair(res, res));
                 for (int i = 0; i < args.size(); i++) {
-                    if (isRef[i]) sh = sh.union(Sh.pair(res, args.get(i)));
+                    if (isRef[i]) out.add(new SharingPair(res, args.get(i)));
                 }
             }
             frame.stack.addLast(res);
         }
-        return sh;
+        return Sh.ofOwned(out);
     }
 
     /** Formal parameter types parsed from a call signature {@code (T1,...,Tn):R}. */
@@ -483,24 +487,27 @@ public final class BytecodeSharingAnalysis {
     }
 
     private static Sh fieldReadSharing(Sh sh, String receiver, String res) {
-        Sh out = sh.union(Sh.pair(receiver, res)).union(Sh.pair(res, res));
+        Set<SharingPair> out = new LinkedHashSet<SharingPair>(sh.getPairs());
+        out.add(new SharingPair(receiver, res));
+        out.add(new SharingPair(res, res));
         for (SharingPair p : sh.getPairs()) {
-            if (p.a.equals(receiver)) out = out.union(Sh.pair(res, p.b));
-            if (p.b.equals(receiver)) out = out.union(Sh.pair(res, p.a));
+            if (p.a.equals(receiver)) out.add(new SharingPair(res, p.b));
+            if (p.b.equals(receiver)) out.add(new SharingPair(res, p.a));
         }
-        return out;
+        return Sh.ofOwned(out);
     }
 
     private static Sh fieldWriteSharing(Sh sh, String receiver, String value) {
-        Sh out = sh.union(Sh.pair(receiver, value));
+        Set<SharingPair> out = new LinkedHashSet<SharingPair>(sh.getPairs());
+        out.add(new SharingPair(receiver, value));
         Set<String> rs = varsSharingWith(sh, receiver);
         Set<String> vs = varsSharingWith(sh, value);
         rs.add(receiver);
         vs.add(value);
         for (String r : rs) {
-            for (String v : vs) out = out.union(Sh.pair(r, v));
+            for (String v : vs) out.add(new SharingPair(r, v));
         }
-        return out;
+        return Sh.ofOwned(out);
     }
 
     /** Removes every sharing pair mentioning {@code v} (used when {@code v} dies). */
@@ -509,7 +516,7 @@ public final class BytecodeSharingAnalysis {
         for (SharingPair p : sh.getPairs()) {
             if (!p.a.equals(v) && !p.b.equals(v)) keep.add(p);
         }
-        return Sh.of(keep);
+        return Sh.ofOwned(keep);
     }
 
     public static Set<String> varsSharingWith(Sh sh, String v) {
@@ -593,7 +600,7 @@ public final class BytecodeSharingAnalysis {
                 }
             }
         }
-        return Sh.of(result);
+        return Sh.ofOwned(result);
     }
 
     /** Union-find over the sharing pairs: maps every variable occurring in a pair to a
