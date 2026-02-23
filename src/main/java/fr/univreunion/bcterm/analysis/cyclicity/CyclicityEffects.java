@@ -149,6 +149,27 @@ public final class CyclicityEffects {
         boolean[] buildsCyclicHeap = new boolean[]{false};
         Summary summary = new Summary(mutated, returnReaches, false);
 
+        // Per-method invariants — the control-flow frames, the allocation-identity
+        // tokens and the intraprocedural sharing result — are pure functions of the
+        // method body, independent of the summary the fixpoint refines. Computing
+        // them once here (rather than inside analyseMethod on every pass) removes the
+        // dominant cost: the sharing analysis is itself an intra-method fixpoint, so
+        // recomputing it up to 64× per method was the whole-jar export hot spot.
+        // Diagnostic hook: -Dbcterm.timeCyclicity reports the precompute vs fixpoint
+        // split and the pass count (the factor by which hoisting the per-method
+        // invariants out of the fixpoint divides the sharing-analysis work). Inert
+        // when unset; mirrors the bcterm.forkJfr / memoBypass measurement hooks.
+        boolean timeIt = Boolean.getBoolean("bcterm.timeCyclicity");
+        long t0 = timeIt ? System.nanoTime() : 0L;
+        Map<Method, Precomp> precomp = new IdentityHashMap<Method, Precomp>();
+        for (Method m : program.getMethods().values()) {
+            Integer n = initLocals.get(m.getName());
+            if (n == null) continue;
+            Precomp p = precompute(m, n.intValue());
+            if (p != null) precomp.put(m, p);
+        }
+        long tPre = timeIt ? System.nanoTime() : 0L;
+
         boolean changed = true;
         int guard = 0;
         while (changed && guard++ < 64) {
@@ -156,41 +177,59 @@ public final class CyclicityEffects {
             for (Method m : program.getMethods().values()) {
                 Integer n = initLocals.get(m.getName());
                 if (n == null) continue;
+                Precomp p = precomp.get(m);
+                if (p == null) continue;   // no entry block — nothing to analyse
                 boolean nonVoid = !"void".equals(m.getOutputType());
                 Set<Integer> mutBefore = mutated.get(m.getName());
                 Set<Integer> retBefore = returnReaches.get(m.getName());
                 Set<Integer> mutAfter = new LinkedHashSet<Integer>();
                 Set<Integer> retAfter = new LinkedHashSet<Integer>();
-                analyseMethod(m, n.intValue(), nonVoid, summary, mutAfter, retAfter, buildsCyclicHeap);
+                analyseMethod(m, n.intValue(), nonVoid, summary, mutAfter, retAfter,
+                        buildsCyclicHeap, p);
                 if (mutBefore.addAll(mutAfter)) changed = true;
                 if (retBefore.addAll(retAfter)) changed = true;
             }
+        }
+        if (timeIt) {
+            long end = System.nanoTime();
+            System.err.printf("[timeCyclicity] methods=%d passes=%d precompute=%.0fms "
+                    + "fixpoint=%.0fms total=%.0fms%n",
+                    precomp.size(), guard, (tPre - t0) / 1e6, (end - tPre) / 1e6,
+                    (end - t0) / 1e6);
         }
         // Re-wrap with the resolved whole-program cyclicity flag (the maps are shared).
         return new Summary(mutated, returnReaches, buildsCyclicHeap[0]);
     }
 
-    /** One intraprocedural pass; accumulates {@code mutatedOut} and {@code returnOut}. */
-    private static void analyseMethod(Method m, int n, boolean nonVoid, Summary summary,
-            Set<Integer> mutatedOut, Set<Integer> returnOut, boolean[] buildsCyclicHeap) {
+    /**
+     * Per-method invariants shared across every fixpoint pass: the control-flow
+     * frames, the allocation-identity tokens and the intraprocedural sharing result.
+     * None depend on the summary the fixpoint refines, so each is computed once (see
+     * {@link #precompute}) instead of on every pass.
+     */
+    private static final class Precomp {
+        final Map<BasicBlock, int[]> frameAt;
+        final Map<BytecodeInstruction, Integer> allocIds;
+        final Set<Integer> allAllocIds;
+        final BytecodeSharingAnalysis.Result sharing;
+
+        Precomp(Map<BasicBlock, int[]> frameAt, Map<BytecodeInstruction, Integer> allocIds,
+                Set<Integer> allAllocIds, BytecodeSharingAnalysis.Result sharing) {
+            this.frameAt = frameAt;
+            this.allocIds = allocIds;
+            this.allAllocIds = allAllocIds;
+            this.sharing = sharing;
+        }
+    }
+
+    /** Builds a method's pass-invariant {@link Precomp}, or {@code null} if it has no entry. */
+    private static Precomp precompute(Method m, int n) {
         CFG cfg = m.getCfg();
         BasicBlock entry = m.getStartBlock();
-        if (entry == null) return;
-
+        if (entry == null) return null;
         Map<BasicBlock, int[]> frameAt = frames(cfg, entry, n);
-        Map<BasicBlock, List<Set<Integer>>> entryState =
-                new LinkedHashMap<BasicBlock, List<Set<Integer>>>();
-        entryState.put(entry, initialState(n, frameAt.get(entry)));
-
-        // Allocation identity: each `new` site gets a unique negative token so a putfield can
-        // recognise a value stored back into its OWN fresh object (a self-cycle). cyclicAllocs
-        // collects the sites found cyclic; rawReturn holds the returned value's raw tokens,
-        // finalised below (allocation tokens stripped, a cyclic one surfaced as SELF_CYCLIC).
         Map<BytecodeInstruction, Integer> allocIds = allocIds(cfg);
         Set<Integer> allAllocIds = new HashSet<Integer>(allocIds.values());
-        Set<Integer> cyclicAllocs = new LinkedHashSet<Integer>();
-        Set<Integer> rawReturn = new LinkedHashSet<Integer>();
-
         // Sharing gate for the self-cycle test (precision).
         // A `new` in a loop is ONE allocation site, so a prepend `x.next = head` (distinct
         // fresh nodes) intersects allocation identities exactly like a true self-cycle
@@ -205,6 +244,32 @@ public final class CyclicityEffects {
         } catch (RuntimeException unavailable) {
             sharing = null;
         }
+        return new Precomp(frameAt, allocIds, allAllocIds, sharing);
+    }
+
+    /** One intraprocedural pass; accumulates {@code mutatedOut} and {@code returnOut}. */
+    private static void analyseMethod(Method m, int n, boolean nonVoid, Summary summary,
+            Set<Integer> mutatedOut, Set<Integer> returnOut, boolean[] buildsCyclicHeap,
+            Precomp pre) {
+        BasicBlock entry = m.getStartBlock();
+        if (entry == null) return;
+        CFG cfg = m.getCfg();
+
+        Map<BasicBlock, int[]> frameAt = pre.frameAt;
+        Map<BasicBlock, List<Set<Integer>>> entryState =
+                new LinkedHashMap<BasicBlock, List<Set<Integer>>>();
+        entryState.put(entry, initialState(n, frameAt.get(entry)));
+
+        // Allocation identity: each `new` site gets a unique negative token so a putfield can
+        // recognise a value stored back into its OWN fresh object (a self-cycle). cyclicAllocs
+        // collects the sites found cyclic; rawReturn holds the returned value's raw tokens,
+        // finalised below (allocation tokens stripped, a cyclic one surfaced as SELF_CYCLIC).
+        Map<BytecodeInstruction, Integer> allocIds = pre.allocIds;
+        Set<Integer> allAllocIds = pre.allAllocIds;
+        Set<Integer> cyclicAllocs = new LinkedHashSet<Integer>();
+        Set<Integer> rawReturn = new LinkedHashSet<Integer>();
+
+        BytecodeSharingAnalysis.Result sharing = pre.sharing;
 
         Deque<BasicBlock> work = new ArrayDeque<BasicBlock>();
         work.add(entry);
