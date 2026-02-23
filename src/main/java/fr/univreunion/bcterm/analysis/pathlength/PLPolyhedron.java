@@ -551,13 +551,32 @@ public final class PLPolyhedron {
     /** Output stack k: {@code "so" + k}. */
     static String so(int k) { return "so" + k; }
 
+    /**
+     * Cache of dimension-signature → {@link Environment}. An Apron environment is an
+     * immutable value object (a sorted set of dimension names) safe to share across
+     * every {@link Abstract1} that uses it, and {@link #buildEnv} is called repeatedly
+     * with the same {@code (li, si, lo, so)} signatures across the export. Building one
+     * sorts the variable names ({@code StringVar.compareTo}) — the dominant Apron leaf
+     * in the whole-jar export profile — so memoising by the signature removes both the
+     * repeated allocation and the repeated sort. Bounded (few distinct signatures) and
+     * keyed on a packed long; concurrent-safe for a future multi-threaded export.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Environment> ENV_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<Long, Environment>();
+
     static Environment buildEnv(int li, int si, int lo, int so) throws ApronException {
+        long key = (li & 0xFFFFL) | ((si & 0xFFFFL) << 16)
+                | ((lo & 0xFFFFL) << 32) | ((so & 0xFFFFL) << 48);
+        Environment cached = ENV_CACHE.get(key);
+        if (cached != null) return cached;
         List<String> vars = new ArrayList<String>();
         for (int k = 0; k < li; k++) vars.add("li" + k);
         for (int k = 0; k < si; k++) vars.add("si" + k);
         for (int k = 0; k < lo; k++) vars.add("lo" + k);
         for (int k = 0; k < so; k++) vars.add("so" + k);
-        return new Environment(new String[0], vars.toArray(new String[0]));
+        Environment env = new Environment(new String[0], vars.toArray(new String[0]));
+        ENV_CACHE.putIfAbsent(key, env);
+        return env;
     }
 
     // =========================================================================
