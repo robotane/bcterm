@@ -129,8 +129,8 @@ public final class Unchanged {
                 // Unchanged.of runs in every per-instruction denotation (millions of times in
                 // the summary fixpoint), so free that transient now rather than leaking one
                 // native polyhedron per denotation. The kept result is a fresh meetCopy.
-                Abstract1 base = ApronScope.track(new Abstract1(PLPolyhedron.MGR, env));
-                Abstract1 abs = ApronScope.track(base.meetCopy(PLPolyhedron.MGR, cs.toArray(new Lincons1[0])));
+                Abstract1 base = ApronScope.track(new Abstract1(PLPolyhedron.mgr(), env));
+                Abstract1 abs = ApronScope.track(base.meetCopy(PLPolyhedron.mgr(), cs.toArray(new Lincons1[0])));
                 PLPolyhedron out = new PLPolyhedron(n, mIn, n, mOut, abs);
                 sc.closeKeeping(out);
                 return out;

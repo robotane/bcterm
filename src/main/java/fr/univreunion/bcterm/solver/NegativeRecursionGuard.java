@@ -45,7 +45,11 @@ import fr.univreunion.bcterm.its.ItsVars;
  */
 public final class NegativeRecursionGuard {
 
-    private static final Manager MGR = new Polka(false);
+    // Per-thread manager: NewPolka is reentrant only with one manager per thread.
+    private static final ThreadLocal<Manager> MGR_TL =
+            ThreadLocal.withInitial(() -> new Polka(false));
+
+    private static Manager mgr() { return MGR_TL.get(); }
 
     private NegativeRecursionGuard() {}
 
@@ -119,9 +123,9 @@ public final class NegativeRecursionGuard {
         try {
             String[] names = vars.toArray(new String[0]);
             Environment env = new Environment(new String[0], names);
-            Abstract1 a = new Abstract1(MGR, env);
-            for (ItsLinearConstraint c : guard) a = a.meetCopy(MGR, toLincons(env, c));
-            if (a.isBottom(MGR)) return false;                // infeasible: no real negative state
+            Abstract1 a = new Abstract1(mgr(), env);
+            for (ItsLinearConstraint c : guard) a = a.meetCopy(mgr(), toLincons(env, c));
+            if (a.isBottom(mgr())) return false;                // infeasible: no real negative state
             for (String v : names) {
                 // Only the INPUT arguments (LIk / SIk) are the predicate arguments the
                 // affine level mapping ranks at each recursive call; an output/temporary
@@ -131,7 +135,7 @@ public final class NegativeRecursionGuard {
                 // v >= 0 entailed?  If not, the relation admits v < 0.
                 Lincons1 nonNeg = new Lincons1(Lincons1.SUPEQ, new Linexpr1(env,
                         new Linterm1[]{new Linterm1(v, new MpqScalar(1))}, new MpqScalar(0)));
-                if (!a.satisfy(MGR, nonNeg)) return true;
+                if (!a.satisfy(mgr(), nonNeg)) return true;
             }
             return false;
         } catch (ApronException e) {

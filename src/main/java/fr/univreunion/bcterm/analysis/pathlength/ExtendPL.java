@@ -84,7 +84,7 @@ public final class ExtendPL {
                 String[] from = new String[lo_c];
                 String[] to   = new String[lo_c];
                 for (int k = 0; k < lo_c; k++) { from[k] = "lo" + k; to[k] = "Tl" + k; }
-                a = ApronScope.track(a.renameCopy(PLPolyhedron.MGR, from, to));
+                a = ApronScope.track(a.renameCopy(PLPolyhedron.mgr(), from, to));
             }
 
             // Step 2: rename callee input locals li_k → caller arg stack si_{k+x}
@@ -93,13 +93,13 @@ public final class ExtendPL {
                 String[] from = new String[p + 1];
                 String[] to   = new String[p + 1];
                 for (int k = 0; k <= p; k++) { from[k] = "li" + k; to[k] = "si" + (k + x); }
-                a = ApronScope.track(a.renameCopy(PLPolyhedron.MGR, from, to));
+                a = ApronScope.track(a.renameCopy(PLPolyhedron.mgr(), from, to));
             }
 
             // Step 3: rename callee return stack so_0 → caller output so_{x}
             //   Skip when x == 0: "so0" already maps to the correct position.
             if (so_c == 1 && x > 0) {
-                a = ApronScope.track(a.renameCopy(PLPolyhedron.MGR, new String[]{"so0"}, new String[]{"so" + x}));
+                a = ApronScope.track(a.renameCopy(PLPolyhedron.mgr(), new String[]{"so0"}, new String[]{"so" + x}));
             }
 
             // Build joint environment: {li*, si*, Tl*, lo*, so*}
@@ -112,7 +112,7 @@ public final class ExtendPL {
             Environment jenv = new Environment(new String[0], jvars.toArray(new String[0]));
 
             // Extend transformed pl to joint env (missing dims added unconstrained, project=false)
-            Abstract1 aj = ApronScope.track(a.changeEnvironmentCopy(PLPolyhedron.MGR, jenv, false));
+            Abstract1 aj = ApronScope.track(a.changeEnvironmentCopy(PLPolyhedron.mgr(), jenv, false));
 
             // Build US ∪ MSA ∪ UL ∪ MLA auxiliary constraints
             List<Lincons1> auxCs = new ArrayList<>();
@@ -189,14 +189,14 @@ public final class ExtendPL {
 
             // Meet transformed pl with auxiliary constraints
             if (!auxCs.isEmpty()) {
-                Abstract1 auxA = ApronScope.track(new Abstract1(PLPolyhedron.MGR, jenv));
-                auxA = ApronScope.track(auxA.meetCopy(PLPolyhedron.MGR, auxCs.toArray(new Lincons1[0])));
-                aj = ApronScope.track(aj.meetCopy(PLPolyhedron.MGR, auxA));
+                Abstract1 auxA = ApronScope.track(new Abstract1(PLPolyhedron.mgr(), jenv));
+                auxA = ApronScope.track(auxA.meetCopy(PLPolyhedron.mgr(), auxCs.toArray(new Lincons1[0])));
+                aj = ApronScope.track(aj.meetCopy(PLPolyhedron.mgr(), auxA));
             }
 
             // Project away T-vars (∃_T): switch to result env, project=true = existential projection
             Environment renv = PLPolyhedron.buildEnv(lq, sq, lq, x + so_c);
-            Abstract1 result = ApronScope.track(aj.changeEnvironmentCopy(PLPolyhedron.MGR, renv, true));
+            Abstract1 result = ApronScope.track(aj.changeEnvironmentCopy(PLPolyhedron.mgr(), renv, true));
 
             PLPolyhedron out = new PLPolyhedron(lq, sq, lq, x + so_c, result);
             sc.closeKeeping(out);
@@ -216,7 +216,7 @@ public final class ExtendPL {
     private static boolean calleeKeepsLocal(PLPolyhedron pl, int k) {
         if (k < 0 || k >= pl.li || k >= pl.lo) return false;
         try {
-            if (pl.abs.isBottom(PLPolyhedron.MGR)) return false;
+            if (pl.abs.isBottom(PLPolyhedron.mgr())) return false;
             Environment env = pl.abs.getEnvironment();
             // Entailment of lo_k = li_k as the conjunction of two inequalities — more
             // robust than satisfy() on a single EQ constraint.
@@ -228,8 +228,8 @@ public final class ExtendPL {
                     new apron.Linterm1(PLPolyhedron.lo(k), new apron.MpqScalar(-1)),
                     new apron.Linterm1(PLPolyhedron.li(k), new apron.MpqScalar(1))},
                     new apron.MpqScalar(0));                                   // li_k - lo_k >= 0
-            return pl.abs.satisfy(PLPolyhedron.MGR, new Lincons1(Lincons1.SUPEQ, ge))
-                && pl.abs.satisfy(PLPolyhedron.MGR, new Lincons1(Lincons1.SUPEQ, le));
+            return pl.abs.satisfy(PLPolyhedron.mgr(), new Lincons1(Lincons1.SUPEQ, ge))
+                && pl.abs.satisfy(PLPolyhedron.mgr(), new Lincons1(Lincons1.SUPEQ, le));
         } catch (ApronException e) {
             return false;
         }

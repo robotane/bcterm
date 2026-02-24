@@ -40,8 +40,19 @@ import apron.Polka;
  */
 public final class PLPolyhedron {
 
-    /** Package-private Polka manager shared by all instances. */
-    static final Manager MGR = new Polka(false);
+    /**
+     * Per-thread Apron manager. NewPolka is reentrant <em>only</em> with one
+     * manager per thread (a single shared manager carries native exception/result
+     * state and is not concurrency-safe); a per-thread manager was verified to give
+     * byte-identical results under concurrency, including cross-thread reads/copies
+     * of values built by another thread's manager. This is the prerequisite for the
+     * multicore export (T2): each worker thread operates on its own manager.
+     */
+    private static final ThreadLocal<Manager> MGR_TL =
+            ThreadLocal.withInitial(() -> new Polka(false));
+
+    /** The current thread's Apron manager (see {@link #MGR_TL}). */
+    public static Manager mgr() { return MGR_TL.get(); }
 
     /** Diagnostic: largest joint-environment dimension seen in seqCompose (-Dbcterm.dimProbe). */
     private static final boolean DIM_PROBE = Boolean.getBoolean("bcterm.dimProbe");
@@ -89,7 +100,7 @@ public final class PLPolyhedron {
         List<String> drop = null;
         for (int j = k; j < liCount; j++) { if (drop == null) drop = new ArrayList<String>(); drop.add("li" + j); }
         for (int j = k; j < loCount; j++) { if (drop == null) drop = new ArrayList<String>(); drop.add("lo" + j); }
-        if (drop != null) a.forget(MGR, drop.toArray(new String[0]), false);
+        if (drop != null) a.forget(mgr(), drop.toArray(new String[0]), false);
     }
 
     final int li;  // input locals count
@@ -110,7 +121,7 @@ public final class PLPolyhedron {
     public static PLPolyhedron top(int li, int si, int lo, int so) {
         try {
             return new PLPolyhedron(li, si, lo, so,
-                    new Abstract1(MGR, buildEnv(li, si, lo, so)));
+                    new Abstract1(mgr(), buildEnv(li, si, lo, so)));
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -118,7 +129,7 @@ public final class PLPolyhedron {
     public static PLPolyhedron bottom(int li, int si, int lo, int so) {
         try {
             return new PLPolyhedron(li, si, lo, so,
-                    new Abstract1(MGR, buildEnv(li, si, lo, so), true));
+                    new Abstract1(mgr(), buildEnv(li, si, lo, so), true));
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -126,8 +137,8 @@ public final class PLPolyhedron {
     public static PLPolyhedron of(int li, int si, int lo, int so, Lincons1[] cs) {
         try (ApronScope sc = ApronScope.open()) {
             Environment env = buildEnv(li, si, lo, so);
-            Abstract1 abs = ApronScope.track(new Abstract1(MGR, env));
-            abs = ApronScope.track(abs.meetCopy(MGR, cs));
+            Abstract1 abs = ApronScope.track(new Abstract1(mgr(), env));
+            abs = ApronScope.track(abs.meetCopy(mgr(), cs));
             PLPolyhedron out = new PLPolyhedron(li, si, lo, so, abs);
             sc.closeKeeping(out);
             return out;
@@ -170,8 +181,8 @@ public final class PLPolyhedron {
                     new Linterm1(lo(0), new MpqScalar(-1))},
                     new MpqScalar(-1));
             try (ApronScope sc = ApronScope.open()) {
-                Abstract1 base = ApronScope.track(new Abstract1(MGR, env));
-                Abstract1 abs = ApronScope.track(base.meetCopy(MGR, new Lincons1[]{ new Lincons1(Lincons1.SUPEQ, e) }));
+                Abstract1 base = ApronScope.track(new Abstract1(mgr(), env));
+                Abstract1 abs = ApronScope.track(base.meetCopy(mgr(), new Lincons1[]{ new Lincons1(Lincons1.SUPEQ, e) }));
                 PLPolyhedron out = new PLPolyhedron(1, 0, 1, 1, abs);
                 sc.closeKeeping(out);
                 return out;
@@ -185,19 +196,19 @@ public final class PLPolyhedron {
 
     /** ⊑: polyhedron inclusion (this ⊑ other). */
     public boolean leq(PLPolyhedron other) {
-        try { return abs.isIncluded(MGR, other.abs); }
+        try { return abs.isIncluded(mgr(), other.abs); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /** ⊔: convex hull (join). */
     public PLPolyhedron join(PLPolyhedron other) {
-        try { return new PLPolyhedron(li, si, lo, so, abs.joinCopy(MGR, other.abs)); }
+        try { return new PLPolyhedron(li, si, lo, so, abs.joinCopy(mgr(), other.abs)); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /** ⊓: intersection (meet). */
     public PLPolyhedron meet(PLPolyhedron other) {
-        try { return new PLPolyhedron(li, si, lo, so, abs.meetCopy(MGR, other.abs)); }
+        try { return new PLPolyhedron(li, si, lo, so, abs.meetCopy(mgr(), other.abs)); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -206,19 +217,19 @@ public final class PLPolyhedron {
      * Uses Bagnara et al. 2005 widening (Apron built-in).
      */
     public PLPolyhedron widen(PLPolyhedron other) {
-        try { return new PLPolyhedron(li, si, lo, so, abs.widening(MGR, other.abs)); }
+        try { return new PLPolyhedron(li, si, lo, so, abs.widening(mgr(), other.abs)); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /** Returns {@code true} iff this polyhedron is empty (⊥). */
     public boolean isBottom() {
-        try { return abs.isBottom(MGR); }
+        try { return abs.isBottom(mgr()); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
     /** Returns {@code true} iff this polyhedron is the universe (⊤). */
     public boolean isTop() {
-        try { return abs.isTop(MGR); }
+        try { return abs.isTop(mgr()); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -228,7 +239,7 @@ public final class PLPolyhedron {
 
     /** Returns a new polyhedron with the given additional constraints (meet). */
     public PLPolyhedron addConstraints(Lincons1[] cs) {
-        try { return new PLPolyhedron(li, si, lo, so, abs.meetCopy(MGR, cs)); }
+        try { return new PLPolyhedron(li, si, lo, so, abs.meetCopy(mgr(), cs)); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -323,7 +334,7 @@ public final class PLPolyhedron {
      * Useful for unit tests.
      */
     public boolean satisfies(Lincons1 c) {
-        try { return abs.satisfy(MGR, c); }
+        try { return abs.satisfy(mgr(), c); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -368,9 +379,9 @@ public final class PLPolyhedron {
             // mutated — a1/a2 are always fresh copies (renameCopy, or an explicit copy
             // constructor when no rename is needed) before any in-place op touches them.
             Abstract1 a1 = thisOutFrom.length > 0
-                    ? abs.renameCopy(MGR, thisOutFrom, thisOutTo) : new Abstract1(MGR, abs);
+                    ? abs.renameCopy(mgr(), thisOutFrom, thisOutTo) : new Abstract1(mgr(), abs);
             Abstract1 a2 = otherInFrom.length > 0
-                    ? other.abs.renameCopy(MGR, otherInFrom, otherInTo) : new Abstract1(MGR, other.abs);
+                    ? other.abs.renameCopy(mgr(), otherInFrom, otherInTo) : new Abstract1(mgr(), other.abs);
 
             // Build joint environment: {li*, si*, tl*, ts*, lo*, so*}
             List<String> jointVars = new ArrayList<String>();
@@ -390,9 +401,9 @@ public final class PLPolyhedron {
                         + " other.lo=" + other.lo + " other.so=" + other.so + ")");
             }
 
-            a1.changeEnvironment(MGR, jointEnv, false);   // in-place: lift a1 to joint env
-            a2.changeEnvironment(MGR, jointEnv, false);   // in-place: lift a2 to joint env
-            a1.meet(MGR, a2);                             // in-place: a1 := a1 ⊓ a2 (a2 spent)
+            a1.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a1 to joint env
+            a2.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a2 to joint env
+            a1.meet(mgr(), a2);                             // in-place: a1 := a1 ⊓ a2 (a2 spent)
             a2.dispose();   // free a2's native polyhedron now (spent) instead of awaiting GC's Cleaner
 
             // Optional native-memory pacing inside a single method's summary fixpoint: one
@@ -405,7 +416,7 @@ public final class PLPolyhedron {
 
             // Project away temporaries by switching to result environment (in-place).
             Environment resultEnv = buildEnv(li, si, other.lo, other.so);
-            a1.changeEnvironment(MGR, resultEnv, true);
+            a1.changeEnvironment(mgr(), resultEnv, true);
 
             // TOPLAS §8 worst-case cap: drop the highest local slots so the relation stays
             // sparse (see LOCALS_TRACKED). seqCompose is the single chokepoint through which
@@ -435,8 +446,8 @@ public final class PLPolyhedron {
                 cs.add(Unchanged.makeEq(env, lo(k), li(k)));
             }
             try (ApronScope sc = ApronScope.open()) {
-                Abstract1 base = ApronScope.track(new Abstract1(MGR, env));
-                Abstract1 a = ApronScope.track(base.meetCopy(MGR, cs.toArray(new Lincons1[0])));
+                Abstract1 base = ApronScope.track(new Abstract1(mgr(), env));
+                Abstract1 a = ApronScope.track(base.meetCopy(mgr(), cs.toArray(new Lincons1[0])));
                 capLocalsInPlace(a, argc, n);   // TOPLAS §8 worst-case cap (see LOCALS_TRACKED)
                 PLPolyhedron out = new PLPolyhedron(argc, 0, n, 0, a);
                 sc.closeKeeping(out);
@@ -463,12 +474,12 @@ public final class PLPolyhedron {
             for (int k = 0; k < lo; k++) keep.add("lo" + k);
             if (keepReturn) keep.add("so" + retIdx);
             Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
-            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(MGR, ke, true));
+            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(mgr(), ke, true));
             if (keepReturn && retIdx != 0) {
-                a = ApronScope.track(a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"}));
+                a = ApronScope.track(a.renameCopy(mgr(), new String[]{"so" + retIdx}, new String[]{"so0"}));
             }
             Environment renv = buildEnv(li, 0, lo, keepReturn ? 1 : 0);
-            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(MGR, renv, false));
+            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(mgr(), renv, false));
             PLPolyhedron out = new PLPolyhedron(li, 0, lo, keepReturn ? 1 : 0, r);
             sc.closeKeeping(out);
             return out;
@@ -489,12 +500,12 @@ public final class PLPolyhedron {
             for (int k = 0; k < li; k++) keep.add("li" + k);
             keep.add("so" + retIdx);
             Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
-            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(MGR, ke, true));
+            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(mgr(), ke, true));
             if (retIdx != 0) {
-                a = ApronScope.track(a.renameCopy(MGR, new String[]{"so" + retIdx}, new String[]{"so0"}));
+                a = ApronScope.track(a.renameCopy(mgr(), new String[]{"so" + retIdx}, new String[]{"so0"}));
             }
             Environment renv = buildEnv(li, 0, 0, 1);
-            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(MGR, renv, false));
+            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(mgr(), renv, false));
             PLPolyhedron out = new PLPolyhedron(li, 0, 0, 1, r);
             sc.closeKeeping(out);
             return out;
@@ -507,7 +518,7 @@ public final class PLPolyhedron {
 
     /** Returns the linear constraints of this polyhedron (for CLP(PL) export). */
     public Lincons1[] toLincons() {
-        try { return abs.toLincons(MGR); }
+        try { return abs.toLincons(mgr()); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -525,7 +536,7 @@ public final class PLPolyhedron {
      * {@link #dispose}d without dangling the others.
      */
     public PLPolyhedron copy() {
-        try { return new PLPolyhedron(li, si, lo, so, new Abstract1(MGR, abs)); }
+        try { return new PLPolyhedron(li, si, lo, so, new Abstract1(mgr(), abs)); }
         catch (ApronException e) { throw new RuntimeException(e); }
     }
 
@@ -585,7 +596,7 @@ public final class PLPolyhedron {
 
     @Override
     public String toString() {
-        try { return abs.toString(MGR); }
+        try { return abs.toString(mgr()); }
         catch (Exception e) { return abs.toString(); }
     }
 }
