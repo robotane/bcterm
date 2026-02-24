@@ -75,11 +75,15 @@ public final class ItsExporter {
      * pass an empty drop set with a sink for a pure collecting pass.
      */
     public static Result export(Program program, Set<String> droppableCallees, Set<String> candidateSink) {
+        final boolean TIME = Boolean.getBoolean("bcterm.timeExport");
+        long t0 = System.nanoTime();
         Map<Method, Integer> initLocals = ClpPlExporter.computeInitLocals(program);
         CyclicityEffects.Summary cycEffects =
                 CyclicityEffects.compute(program, ClpPlExporter.initLocalsByName(initLocals));
+        long tCyc = System.nanoTime();
         Map<Method, Set<ClpPlContext>> contexts =
                 ClpPlExporter.computeContexts(program, initLocals, cycEffects);
+        long tCtx = System.nanoTime();
         // When the whole program never builds a cyclic heap structure, no reference
         // value can be cyclic — so a method's reference inputs are unconditionally
         // acyclic, discharging the speculative acyclic-input assumption. This makes a
@@ -100,12 +104,14 @@ public final class ItsExporter {
             Set<ClpPlContext> set = contexts.get(e.getKey());
             if (set != null) set.add(e.getValue());   // ensure its sub-system is built
         }
+        long tGuar = System.nanoTime();
         ClpPlRelationBuilder.CallTargetResolver resolver =
                 ClpPlExporter.callResolver(program, initLocals);
         // Def 50/51 callee return summaries — the SAME table the CLP(PL) export uses,
         // so the ITS composed-call continuation guard matches the .pl clause exactly.
         Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries =
                 ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
+        long tSum = System.nanoTime();
 
         // Uniform global frame: KoAT requires one arity for every function symbol.
         int frameLocals = 0, frameStack = 0;
@@ -121,58 +127,179 @@ public final class ItsExporter {
         IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
         Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
         Map<String, String> guaranteedEntryByMethod = new LinkedHashMap<String, String>();
+
+        // T2 multicore: each method's path-length transitions are built independently
+        // (the polyhedral compose/seqCompose work — ~99% of the export wall time — is a
+        // pure function of its own (method, context) inputs and only WRITES into the
+        // ITS). Build every method into its own fragment ITS on a worker pool, then merge
+        // the fragments back in the original method iteration order. The merge replays
+        // each fragment's locations and transitions in order, so the global ITS's
+        // insertion-ordered location map and transition list are byte-identical to the
+        // sequential build — the verdict-preserving invariant validated by an A/B diff of
+        // the .koat.d output. Apron is reentrant only one-manager-per-thread, which
+        // PLPolyhedron.mgr()/ApronScope already provide thread-locally; the shared
+        // resolution memos are synchronized; the per-method analyses are pure. Set
+        // -Dbcterm.exportThreads=1 to force the sequential path (the A/B baseline).
+        final int FL = frameLocals, FS = frameStack;
+        final boolean acyclic = acyclicHeap;
+        final Map<Method, Set<ClpPlContext>> ctxs = contexts;
+        final Map<Method, ClpPlContext> guar = guaranteed;
+        final Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> retSums = returnSummaries;
+        final ClpPlRelationBuilder.CallTargetResolver res = resolver;
+        final CyclicityEffects.Summary cyc = cycEffects;
+        final Set<String> drops = droppableCallees;
+        final boolean collectingSink = candidateSink != null;
+
+        List<Method> work = new ArrayList<Method>();
         for (Method method : program.getMethods().values()) {
             if (method.isUnsupported()) continue;   // not modelled — no ITS body / entry
-            Integer locArg = initLocals.get(method);
-            if (locArg == null) continue;
-            int locals = locArg.intValue();
+            if (initLocals.get(method) == null) continue;
+            work.add(method);
+        }
 
-            List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
-            Collections.sort(ordered);
+        long tFrame = System.nanoTime();
+        int threads = exportThreads();
+        List<Fragment> fragments = new ArrayList<Fragment>(work.size());
+        for (int i = 0; i < work.size(); i++) fragments.add(null);
+
+        if (threads <= 1 || work.size() <= 1) {
+            for (int i = 0; i < work.size(); i++)
+                fragments.set(i, buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
+                        FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink));
+        } else {
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(threads);
             try {
-                for (ClpPlContext ctx : ordered) {
-                    BytecodeSharingAnalysis.Result sharing =
-                            SharingCyclicityMemo.sharing(method, locals, ctx, cycEffects);
-                    Set<Integer> ncInputs = ctx.nonCyclicInputs();
-                    if (acyclicHeap) {
-                        ncInputs = new LinkedHashSet<Integer>(ncInputs);
-                        ncInputs.addAll(ClpPlExporter.referenceInputLocals(method));
+                List<java.util.concurrent.Future<Fragment>> futures =
+                        new ArrayList<java.util.concurrent.Future<Fragment>>(work.size());
+                for (final Method method : work) {
+                    final int locals = initLocals.get(method).intValue();
+                    futures.add(pool.submit(new java.util.concurrent.Callable<Fragment>() {
+                        @Override public Fragment call() {
+                            return buildFragment(method, locals, FL, FS, acyclic, ctxs, guar,
+                                    res, program, cyc, retSums, drops, collectingSink);
+                        }
+                    }));
+                }
+                for (int i = 0; i < futures.size(); i++) {
+                    try {
+                        fragments.set(i, futures.get(i).get());
+                    } catch (java.util.concurrent.ExecutionException ee) {
+                        Throwable c = ee.getCause();
+                        if (c instanceof RuntimeException) throw (RuntimeException) c;
+                        if (c instanceof Error) throw (Error) c;
+                        throw new RuntimeException(c);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException("ITS export interrupted", ie);
                     }
-                    BytecodeCyclicityAnalysis.Result cyclicity =
-                            SharingCyclicityMemo.cyclicity(method, locals, ctx, ncInputs, sharing, cycEffects);
-                    BytecodeAliasingAnalysis.Result aliasing =
-                            BytecodeAliasingAnalysis.analyze(method, locals);
-                    BytecodeTypeAnalysis.Result typing =
-                            BytecodeTypeAnalysis.analyze(method, locals);
-
-                    PolyClpRelationBuilder.addMethodToIts(its, method, locals, frameLocals, frameStack,
-                            cyclicity, sharing, aliasing, typing, ctx, resolver, program,
-                            cycEffects, returnSummaries, droppableCallees, candidateSink);
                 }
-            } catch (RuntimeException ex) {
-                // Second-line fail-safe (see ClpPlExporter): a body the opcode check
-                // failed to flag. Skip its entry registration; orphan transitions are
-                // unreachable from any start functor and thus harmless.
-                method.markUnsupported("analysis failed (" + ex.getClass().getSimpleName()
-                        + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + ")");
-                continue;
+            } finally {
+                pool.shutdownNow();
             }
+        }
 
-            BasicBlock entry = entryBlock(method);
-            if (entry != null) {
-                entryByMethod.put(method.presentationName(), ClpPlRelationBuilder.blockFunctor(
-                        method.functorBase(), entry, ClpPlContext.DEFAULT));
-                ClpPlContext g = guaranteed.get(method);
-                if (g != null) {
-                    guaranteedEntryByMethod.put(method.presentationName(),
-                            ClpPlRelationBuilder.blockFunctor(method.functorBase(), entry, g));
-                }
-            }
+        long tBuild = System.nanoTime();
+        // Deterministic merge in method iteration order — reproduces the sequential
+        // insertion order of every location and transition, hence byte-identical output.
+        for (Fragment f : fragments) {
+            if (f == null || f.failed) continue;
+            for (fr.univreunion.bcterm.its.ItsLocation l : f.its.locations()) its.addLocation(l);
+            for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions()) its.addTransition(t);
+            if (f.sink != null && candidateSink != null) candidateSink.addAll(f.sink);
+            if (f.entryKey != null) entryByMethod.put(f.entryKey, f.entryFunctor);
+            if (f.guaranteedKey != null) guaranteedEntryByMethod.put(f.guaranteedKey, f.guaranteedFunctor);
         }
         // The shared non-terminating sink a call to an unanalysable (unsupported)
         // in-program callee diverges into (audit S1 / A1). Harmless if unreferenced.
         PolyClpRelationBuilder.addDivergentSink(its, frameLocals, frameStack);
+        long tEnd = System.nanoTime();
+        if (TIME) {
+            double ms = 1e-6;
+            System.err.printf(
+                "[timeExport] threads=%d methods=%d | cycEffects=%.0f contexts=%.0f guaranteed=%.0f "
+                + "returnSummaries=%.0f frames=%.0f | buildLoop=%.0f merge=%.0f | TOTAL=%.0f ms%n",
+                threads, work.size(),
+                (tCyc - t0) * ms, (tCtx - tCyc) * ms, (tGuar - tCtx) * ms,
+                (tSum - tGuar) * ms, (tFrame - tSum) * ms,
+                (tBuild - tFrame) * ms, (tEnd - tBuild) * ms, (tEnd - t0) * ms);
+        }
         return new Result(its, entryByMethod, guaranteedEntryByMethod);
+    }
+
+    /** Worker count for the per-method ITS build; {@code <=1} forces the sequential path. */
+    private static int exportThreads() {
+        String p = System.getProperty("bcterm.exportThreads");
+        if (p != null) {
+            try { return Integer.parseInt(p.trim()); } catch (NumberFormatException ignore) {}
+        }
+        return Runtime.getRuntime().availableProcessors();
+    }
+
+    /** A single method's ITS contribution, built off the shared system for a later ordered merge. */
+    private static final class Fragment {
+        final IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
+        final Set<String> sink;
+        boolean failed;
+        String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
+        Fragment(boolean collectingSink) {
+            this.sink = collectingSink ? new LinkedHashSet<String>() : null;
+        }
+    }
+
+    /** Builds one method's transitions (every context) into a private fragment ITS. */
+    private static Fragment buildFragment(Method method, int locals, int frameLocals, int frameStack,
+            boolean acyclicHeap, Map<Method, Set<ClpPlContext>> contexts,
+            Map<Method, ClpPlContext> guaranteed, ClpPlRelationBuilder.CallTargetResolver resolver,
+            Program program, CyclicityEffects.Summary cycEffects,
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries,
+            Set<String> droppableCallees, boolean collectingSink) {
+        Fragment frag = new Fragment(collectingSink);
+        List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
+        Collections.sort(ordered);
+        try {
+            for (ClpPlContext ctx : ordered) {
+                BytecodeSharingAnalysis.Result sharing =
+                        SharingCyclicityMemo.sharing(method, locals, ctx, cycEffects);
+                Set<Integer> ncInputs = ctx.nonCyclicInputs();
+                if (acyclicHeap) {
+                    ncInputs = new LinkedHashSet<Integer>(ncInputs);
+                    ncInputs.addAll(ClpPlExporter.referenceInputLocals(method));
+                }
+                BytecodeCyclicityAnalysis.Result cyclicity =
+                        SharingCyclicityMemo.cyclicity(method, locals, ctx, ncInputs, sharing, cycEffects);
+                BytecodeAliasingAnalysis.Result aliasing =
+                        BytecodeAliasingAnalysis.analyze(method, locals);
+                BytecodeTypeAnalysis.Result typing =
+                        BytecodeTypeAnalysis.analyze(method, locals);
+
+                PolyClpRelationBuilder.addMethodToIts(frag.its, method, locals, frameLocals, frameStack,
+                        cyclicity, sharing, aliasing, typing, ctx, resolver, program,
+                        cycEffects, returnSummaries, droppableCallees, frag.sink);
+            }
+        } catch (RuntimeException ex) {
+            // Second-line fail-safe (see ClpPlExporter): a body the opcode check
+            // failed to flag. Skip its entry registration; orphan transitions are
+            // unreachable from any start functor and thus harmless.
+            method.markUnsupported("analysis failed (" + ex.getClass().getSimpleName()
+                    + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + ")");
+            frag.failed = true;
+            return frag;
+        }
+
+        BasicBlock entry = entryBlock(method);
+        if (entry != null) {
+            frag.entryKey = method.presentationName();
+            frag.entryFunctor = ClpPlRelationBuilder.blockFunctor(
+                    method.functorBase(), entry, ClpPlContext.DEFAULT);
+            ClpPlContext g = guaranteed.get(method);
+            if (g != null) {
+                frag.guaranteedKey = method.presentationName();
+                frag.guaranteedFunctor = ClpPlRelationBuilder.blockFunctor(
+                        method.functorBase(), entry, g);
+            }
+        }
+        return frag;
     }
 
     private static BasicBlock entryBlock(Method method) {

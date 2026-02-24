@@ -1,9 +1,9 @@
 package fr.univreunion.bcterm.clp;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
@@ -64,17 +64,32 @@ final class SharingCyclicityMemo {
      */
     private static final boolean BYPASS = Boolean.getBoolean("bcterm.memoBypass");
 
-    /** Scope token: the current export's whole-program cyclicity-effects summary. */
-    private static CyclicityEffects.Summary scope;
+    /**
+     * Scope token: the current export's whole-program cyclicity-effects summary.
+     * {@code volatile} because {@link #enterScope} is the only writer and the T2
+     * export workers read it lock-free on every memo lookup.
+     */
+    private static volatile CyclicityEffects.Summary scope;
 
     private static final Map<Method, Map<ClpPlContext, BytecodeSharingAnalysis.Result>> SHARING =
-            new LinkedHashMap<Method, Map<ClpPlContext, BytecodeSharingAnalysis.Result>>();
+            new ConcurrentHashMap<Method, Map<ClpPlContext, BytecodeSharingAnalysis.Result>>();
 
     private static final Map<Method, Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>> CYCLICITY =
-            new LinkedHashMap<Method, Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>>();
+            new ConcurrentHashMap<Method, Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>>();
 
-    /** Flush both maps when a new export pass (a distinct {@code Summary}) begins. */
-    private static void enterScope(CyclicityEffects.Summary cycEffects) {
+    /**
+     * Flush both maps when a new export pass (a distinct {@code Summary}) begins.
+     *
+     * <p>Synchronised: a scope change is a single-threaded setup event (it happens on
+     * the first memo call of a fresh export, before {@link ItsExporter} forks its
+     * per-method workers), so this lock is uncontended in steady state. During the
+     * parallel build the {@code scope} is already the current summary, every worker
+     * takes the fast {@code cycEffects == scope} volatile read and never enters the
+     * lock. The maps themselves are {@link ConcurrentHashMap}, so concurrent
+     * {@code computeIfAbsent} on distinct keys proceeds in parallel; the analyses are
+     * pure, so a same-key race recomputes an identical (byte-identical) result.
+     */
+    private static synchronized void enterScope(CyclicityEffects.Summary cycEffects) {
         if (cycEffects != scope) {
             SHARING.clear();
             CYCLICITY.clear();
@@ -82,48 +97,32 @@ final class SharingCyclicityMemo {
         }
     }
 
-    static synchronized BytecodeSharingAnalysis.Result sharing(
+    static BytecodeSharingAnalysis.Result sharing(
             Method method, int locals, ClpPlContext context, CyclicityEffects.Summary cycEffects) {
         if (BYPASS) {
             return BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, context));
         }
-        enterScope(cycEffects);
-        Map<ClpPlContext, BytecodeSharingAnalysis.Result> byCtx = SHARING.get(method);
-        if (byCtx == null) {
-            byCtx = new LinkedHashMap<ClpPlContext, BytecodeSharingAnalysis.Result>();
-            SHARING.put(method, byCtx);
-        }
-        BytecodeSharingAnalysis.Result r = byCtx.get(context);
-        if (r == null) {
-            r = BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, context));
-            byCtx.put(context, r);
-        }
-        return r;
+        if (cycEffects != scope) enterScope(cycEffects);
+        Map<ClpPlContext, BytecodeSharingAnalysis.Result> byCtx =
+                SHARING.computeIfAbsent(method, k -> new ConcurrentHashMap<ClpPlContext, BytecodeSharingAnalysis.Result>());
+        return byCtx.computeIfAbsent(context,
+                c -> BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, c)));
     }
 
-    static synchronized BytecodeCyclicityAnalysis.Result cyclicity(
+    static BytecodeCyclicityAnalysis.Result cyclicity(
             Method method, int locals, ClpPlContext context, Set<Integer> ncInputs,
             BytecodeSharingAnalysis.Result sharing, CyclicityEffects.Summary cycEffects) {
         if (BYPASS) {
             return BytecodeCyclicityAnalysis.analyze(method, locals, ncInputs, sharing, cycEffects);
         }
-        enterScope(cycEffects);
-        Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>> byCtx = CYCLICITY.get(method);
-        if (byCtx == null) {
-            byCtx = new LinkedHashMap<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>();
-            CYCLICITY.put(method, byCtx);
-        }
-        Map<String, BytecodeCyclicityAnalysis.Result> byNc = byCtx.get(context);
-        if (byNc == null) {
-            byNc = new LinkedHashMap<String, BytecodeCyclicityAnalysis.Result>();
-            byCtx.put(context, byNc);
-        }
+        if (cycEffects != scope) enterScope(cycEffects);
+        Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>> byCtx =
+                CYCLICITY.computeIfAbsent(method,
+                        k -> new ConcurrentHashMap<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>());
+        Map<String, BytecodeCyclicityAnalysis.Result> byNc =
+                byCtx.computeIfAbsent(context, c -> new ConcurrentHashMap<String, BytecodeCyclicityAnalysis.Result>());
         String ncKey = new TreeSet<Integer>(ncInputs).toString();
-        BytecodeCyclicityAnalysis.Result r = byNc.get(ncKey);
-        if (r == null) {
-            r = BytecodeCyclicityAnalysis.analyze(method, locals, ncInputs, sharing, cycEffects);
-            byNc.put(ncKey, r);
-        }
-        return r;
+        return byNc.computeIfAbsent(ncKey,
+                k -> BytecodeCyclicityAnalysis.analyze(method, locals, ncInputs, sharing, cycEffects));
     }
 }

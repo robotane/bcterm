@@ -50,11 +50,27 @@ public final class Program {
      * cleared whenever the program shape changes ({@link #clearResolutionCaches}), so they
      * can never serve a stale answer. This is JVM-heap only — orthogonal to the Apron
      * native-memory bound (it does not retain polyhedra).
+     *
+     * <p>Thread-safety: the whole-program ITS export (T2) runs the per-method polyhedral
+     * builder across a thread pool, and every worker resolves call targets through these
+     * memos. They are wrapped in {@link java.util.Collections#synchronizedMap} — a plain
+     * {@code HashMap} (so {@code null} stays a valid "external/unresolved" cached answer,
+     * unlike {@code ConcurrentHashMap}) with each operation serialised. The
+     * get-miss-compute-put sequence is not atomic, but every cached function is a
+     * <em>pure</em> structural query, so a race that lets two workers both compute and put
+     * the same key yields the identical value: the export stays byte-identical. No cache is
+     * ever cleared during an export (the only mutation, {@link Method#markUnsupported}, sets
+     * a method flag the resolution scans do not consult), so a concurrent reader never
+     * observes a half-rebuilt cache.
      */
-    private final Map<String, Method> resolveCache = new java.util.HashMap<>();
-    private final Map<String, List<Method>> concreteImplCache = new java.util.HashMap<>();
-    private final Map<String, List<Method>> lambdaImplCache = new java.util.HashMap<>();
-    private final Map<String, Boolean> subtypeCache = new java.util.HashMap<>();
+    private final Map<String, Method> resolveCache =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private final Map<String, List<Method>> concreteImplCache =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private final Map<String, List<Method>> lambdaImplCache =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private final Map<String, Boolean> subtypeCache =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());
 
     /**
      * Index of methods by {@code getName()+getSignature()} (the glued key the
@@ -66,8 +82,13 @@ public final class Program {
      * {@link #methods} insertion order (so candidate order — hence the
      * ambiguity/impl-list results — is byte-identical to the scan), and cleared with
      * the resolution caches on any program-shape change.
+     *
+     * <p>{@code volatile} + double-checked locking in {@link #methodsByNameSig()}: a T2
+     * export worker reads the index through {@link #concreteImplementations}, so it is
+     * built once under {@code this} and published safely; the volatile read after warm-up
+     * is contention-free.
      */
-    private Map<String, List<Method>> methodsByNameSig;
+    private volatile Map<String, List<Method>> methodsByNameSig;
 
     public Program(String name) {
         this.name = name;
@@ -86,11 +107,16 @@ public final class Program {
     private Map<String, List<Method>> methodsByNameSig() {
         Map<String, List<Method>> idx = methodsByNameSig;
         if (idx == null) {
-            idx = new java.util.HashMap<>();
-            for (Method m : methods.values())
-                idx.computeIfAbsent(m.getName() + m.getSignature(),
-                        k -> new ArrayList<>()).add(m);
-            methodsByNameSig = idx;
+            synchronized (this) {
+                idx = methodsByNameSig;
+                if (idx == null) {
+                    idx = new java.util.HashMap<>();
+                    for (Method m : methods.values())
+                        idx.computeIfAbsent(m.getName() + m.getSignature(),
+                                k -> new ArrayList<>()).add(m);
+                    methodsByNameSig = idx;
+                }
+            }
         }
         return idx;
     }
