@@ -128,18 +128,24 @@ public final class ItsExporter {
         Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
         Map<String, String> guaranteedEntryByMethod = new LinkedHashMap<String, String>();
 
-        // T2 multicore: each method's path-length transitions are built independently
-        // (the polyhedral compose/seqCompose work — ~99% of the export wall time — is a
-        // pure function of its own (method, context) inputs and only WRITES into the
+        // T2 multicore (OPT-IN, EXPERIMENTAL — default is sequential): each method's
+        // path-length transitions are built independently (the polyhedral compose work is
+        // a pure function of its own (method, context) inputs and only WRITES into the
         // ITS). Build every method into its own fragment ITS on a worker pool, then merge
-        // the fragments back in the original method iteration order. The merge replays
-        // each fragment's locations and transitions in order, so the global ITS's
-        // insertion-ordered location map and transition list are byte-identical to the
-        // sequential build — the verdict-preserving invariant validated by an A/B diff of
-        // the .koat.d output. Apron is reentrant only one-manager-per-thread, which
-        // PLPolyhedron.mgr()/ApronScope already provide thread-locally; the shared
-        // resolution memos are synchronized; the per-method analyses are pure. Set
-        // -Dbcterm.exportThreads=1 to force the sequential path (the A/B baseline).
+        // the fragments back in the original method iteration order; the merge replays each
+        // fragment's locations and transitions in order, so the global ITS is byte-identical
+        // to the sequential build (A/B-validated 24/24 on the julia09 corpus).
+        //
+        // WHY OFF BY DEFAULT: the per-method work is byte-identical and the resolution
+        // memos are thread-safe, BUT the underlying Apron layer is not safe to drive from
+        // several threads at whole-jar scale. PLPolyhedron.ENV_CACHE shares one native
+        // Environment object across threads, and Polka's pk_to_lincons_array is not
+        // reentrant on a shared environment — a parallel export of google-java-format
+        // (~1200 methods) SIGSEGVs in libjapron, on top of an N×-the-working-set native-RAM
+        // OOM. Until the Apron sharing is made per-thread (or the export is parallelised at
+        // the PROCESS level instead), -Dbcterm.exportThreads>1 is for experimentation on
+        // small/medium inputs only. The default (and every shipped verdict path) stays
+        // sequential and crash-free.
         final int FL = frameLocals, FS = frameStack;
         final boolean acyclic = acyclicHeap;
         final Map<Method, Set<ClpPlContext>> ctxs = contexts;
@@ -227,13 +233,18 @@ public final class ItsExporter {
         return new Result(its, entryByMethod, guaranteedEntryByMethod);
     }
 
-    /** Worker count for the per-method ITS build; {@code <=1} forces the sequential path. */
+    /**
+     * Worker count for the per-method ITS build. Defaults to 1 (sequential): the
+     * multi-threaded path is byte-identical but the shared Apron layer crashes at
+     * whole-jar scale (see the export header), so parallelism is opt-in via
+     * {@code -Dbcterm.exportThreads=N} for experimentation only.
+     */
     private static int exportThreads() {
         String p = System.getProperty("bcterm.exportThreads");
         if (p != null) {
             try { return Integer.parseInt(p.trim()); } catch (NumberFormatException ignore) {}
         }
-        return Runtime.getRuntime().availableProcessors();
+        return 1;
     }
 
     /** A single method's ITS contribution, built off the shared system for a later ordered merge. */
