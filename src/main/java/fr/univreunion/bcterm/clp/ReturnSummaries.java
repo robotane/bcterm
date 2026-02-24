@@ -158,6 +158,14 @@ public final class ReturnSummaries {
             Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects,
             Map<Method, Set<ClpPlContext>> contexts, CallTargetResolver resolver) {
 
+        // Diagnostic hook: -Dbcterm.timeSummaries reports the unit count, the number of
+        // per-unit fixpoint re-evaluations the chaotic iteration performed, and the wall
+        // time — to tell a "many cheap units" cost from a "few expensive units" one.
+        // Inert when unset; mirrors the bcterm.forkJfr / timeCyclicity hooks.
+        boolean timeIt = Boolean.getBoolean("bcterm.timeSummaries");
+        long t0 = timeIt ? System.nanoTime() : 0L;
+        long reEvals = 0;
+
         List<Unit> units = new ArrayList<Unit>();
         Map<String, PLPolyhedron> table = new LinkedHashMap<String, PLPolyhedron>();
 
@@ -235,6 +243,7 @@ public final class ReturnSummaries {
         while (!work.isEmpty()) {
             if (budget-- <= 0) { converged = false; break; }
             if (gcEvery > 0 && (++processed % gcEvery) == 0) System.gc();
+            reEvals++;
             String f = work.poll();
             inWork.remove(f);
             Unit unit = unitByFunctor.get(f);
@@ -270,6 +279,12 @@ public final class ReturnSummaries {
                         PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
                 if (prev != null) prev.dispose();   // superseded distinct entry, unreferenced
             }
+        }
+        if (timeIt) {
+            System.err.printf("[timeSummaries] units=%d reEvals=%d (%.1f/unit) total=%.0fms%n",
+                    units.size(), reEvals,
+                    units.isEmpty() ? 0.0 : (double) reEvals / units.size(),
+                    (System.nanoTime() - t0) / 1e6);
         }
         return table;
     }
