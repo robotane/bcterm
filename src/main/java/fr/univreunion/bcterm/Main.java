@@ -297,11 +297,15 @@ public final class Main {
 
         boolean anyResult = false;
         long __tLoop0 = System.nanoTime();
-        // Pool for the parallel ranking cascade (rankParallel): three daemon workers, one
-        // per tier. Methods are ranked sequentially, so peak concurrency is the three tiers
-        // of one method; daemon threads let the JVM exit even if a cancelled RaTI child is
-        // still being torn down.
-        ExecutorService cascadePool = Executors.newFixedThreadPool(3, r -> {
+        // Pool for the parallel ranking cascade (rankParallel): tier 1, tier 2 and every
+        // tier-3 acyclic specialisation run as concurrent tasks, so size it to the cores
+        // (override with -Dbcterm.rankThreads). This bounds the number of simultaneous RaTI
+        // child JVMs. Methods are ranked sequentially, so peak concurrency is one method's
+        // tasks; daemon threads let the JVM exit even while a cancelled child is torn down.
+        boolean rankParallelEnabled = !"false".equals(System.getProperty("bcterm.rankParallel"));
+        int rankThreads = Integer.getInteger("bcterm.rankThreads",
+                Math.max(3, Runtime.getRuntime().availableProcessors()));
+        ExecutorService cascadePool = Executors.newFixedThreadPool(rankThreads, r -> {
             Thread t = new Thread(r, "rati-cascade");
             t.setDaemon(true);
             return t;
@@ -359,8 +363,11 @@ public final class Main {
                     // The three ranking tiers run CONCURRENTLY (wall-clock max, not sum) with
                     // unchanged verdict precedence — see rankParallel. via is always "RaTI";
                     // a tier-3 (acyclic-input) win is surfaced as conditional below.
+                    // -Dbcterm.rankParallel=false restores the sequential cascade (A/B).
                     via = "RaTI";
-                    CascadeOutcome __o = rankParallel(cascadePool, rati, its, m.presentationName());
+                    CascadeOutcome __o = rankParallelEnabled
+                            ? rankParallel(cascadePool, rati, its, m.presentationName())
+                            : rankSequential(rati, its, m.presentationName());
                     result = __o.result;
                     conditional = __o.conditional;
                     break;
@@ -560,21 +567,98 @@ public final class Main {
      * win short-circuits — the lower tiers are cancelled (their RaTI children killed) — so a
      * fast unconditional proof is never slowed to the slowest tier's pace. UNKNOWN on
      * infrastructure error, exactly as the sequential default did.
+     *
+     * <p>HEAD-START: tier 1 is given a brief solo window ({@code bcterm.rankGraceMs}, 700ms)
+     * before the lower tiers are spawned. An easy method proves (or fails) within it, so the
+     * tier-2 / tier-3 RaTI children are never launched — they would only steal CPU from a fast
+     * tier-1 win and double a sub-second proof's wall-clock (measured on the small Julia
+     * programs). Only a tier 1 still running after the grace — a genuinely hard method — pays
+     * the concurrent fan-out, where {@code max(t1,t2,t3)} beats the sequential sum.
      */
     private static CascadeOutcome rankParallel(ExecutorService pool, RatiProver rati,
             ItsExporter.Result its, String name) {
         Future<TerminationResult> f1 = pool.submit(() -> proveRanking(rati, its, name));
+        // Solo window for tier 1: return its verdict if it finishes fast; otherwise null and
+        // we fan out. The grace returns early the instant f1 completes (it is a max wait).
+        long graceMs = Long.getLong("bcterm.rankGraceMs", 700L);
+        TerminationResult r1 = awaitUpTo(f1, graceMs);
+        if (r1 == TerminationResult.TERMINATES) { f1.cancel(true); return CascadeOutcome.unconditional(); }
+        if (r1 != null) {
+            // Tier 1 CONCLUDED (UNKNOWN) within the grace ⇒ a cheap method on a small ITS: its
+            // lower tiers will be cheap too, and spawning concurrent RaTI children for them only
+            // adds fork overhead that doubles a sub-second proof. Run them SEQUENTIALLY — the
+            // adaptive rule parallelises only methods proven hard (tier 1 still running below).
+            if (proveGuaranteedRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+            if (proveAcyclicRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            return CascadeOutcome.unknown();
+        }
+
+        // Tier 1 is still running past the grace ⇒ a hard method. Fan out the lower tiers to run
+        // CONCURRENTLY with it. Tier 2 (closed-world guaranteed context) is unconditional; tier 3
+        // is the search over the acyclic-input specialisations — sequentially the worst blow-up
+        // (N locations x ratiTimeout, e.g. 120s), so every specialisation is its own concurrent
+        // task on the SAME pool. No nested-pool wait (the verdict-loop thread blocks on futures
+        // but is not a pool worker — deadlock-free). Verdict unchanged: sequential tier 3 ranked
+        // iff SOME specialisation ranks, exactly "any f3 wins" here.
         Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name));
-        Future<TerminationResult> f3 = pool.submit(() -> proveAcyclicRanking(rati, its, name));
+        java.util.List<Future<TerminationResult>> f3 = new java.util.ArrayList<Future<TerminationResult>>();
+        for (final String spec : acyclicSpecEntries(its, name)) {
+            f3.add(pool.submit(() -> proveRatiFrom(rati, its, spec)));
+        }
         try {
             if (await(f1) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
             if (await(f2) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-            if (await(f3) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            // A conditional (tier-3) verdict is valid only now that both unconditional tiers
+            // have concluded UNKNOWN — preserving the sequential precedence exactly.
+            for (Future<TerminationResult> f : f3) {
+                if (await(f) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            }
             return CascadeOutcome.unknown();
         } finally {
-            // Cancel whatever is still running (a higher tier already decided, or we are
-            // returning UNKNOWN): interrupts the waiting thread, which kills the RaTI child.
-            f1.cancel(true); f2.cancel(true); f3.cancel(true);
+            f1.cancel(true); f2.cancel(true);
+            for (Future<TerminationResult> f : f3) f.cancel(true);
+        }
+    }
+
+    /** Sequential ranking cascade (kill-switch {@code -Dbcterm.rankParallel=false}): the
+     *  former tier-1 → tier-2 → tier-3 order, kept for A/B verification that the parallel
+     *  cascade returns identical verdicts. Same precedence as {@link #rankParallel}. */
+    private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its, String name) {
+        if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+        if (proveGuaranteedRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+        if (proveAcyclicRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+        return CascadeOutcome.unknown();
+    }
+
+    /** The acyclic-input specialisation entry locations of {@code method} ({@code entry__*}),
+     *  each a candidate tier-3 sub-proof (see rankParallel / proveAcyclicRanking). */
+    private static java.util.List<String> acyclicSpecEntries(ItsExporter.Result its, String method) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (its == null) return out;
+        String defaultEntry = its.entryByMethod.get(method);
+        if (defaultEntry == null) return out;
+        String prefix = defaultEntry + "__";
+        for (ItsLocation l : its.its.locations()) {
+            if (l.name().startsWith(prefix)) out.add(l.name());
+        }
+        return out;
+    }
+
+    /** Waits at most {@code ms} for a tier's verdict: the result if it completes in time,
+     *  or {@code null} if it is still running (leaving the future running for the caller to
+     *  await later). Cancellation/interruption/failure map to UNKNOWN, as {@link #await}. */
+    private static TerminationResult awaitUpTo(Future<TerminationResult> f, long ms) {
+        try {
+            return f.get(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException te) {
+            return null;
+        } catch (CancellationException ce) {
+            return TerminationResult.UNKNOWN;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return TerminationResult.UNKNOWN;
+        } catch (ExecutionException ee) {
+            return TerminationResult.UNKNOWN;
         }
     }
 
