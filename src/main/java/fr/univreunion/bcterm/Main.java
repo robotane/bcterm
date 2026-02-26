@@ -923,12 +923,18 @@ public final class Main {
             nameByBase.put(m.functorBase(), m.presentationName());
         }
         java.util.Set<String> droppable = new java.util.LinkedHashSet<String>();
+        long __tcp = System.nanoTime();
         for (String base : candidates) {
             String name = nameByBase.get(base);
             if (name == null) continue;   // external/unresolved callee — never dropped
             if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
                 droppable.add(base);
             }
+        }
+        if (Boolean.getBoolean("bcterm.timeMethods")) {
+            System.err.printf("[timeDrop] candidateProve=%.0fms candidates=%d droppable=%d reExport=%b%n",
+                    (System.nanoTime() - __tcp) / 1e6, candidates.size(), droppable.size(),
+                    !droppable.isEmpty());
         }
         if (droppable.isEmpty()) return its;
         return ItsExporter.export(program, droppable, null);
