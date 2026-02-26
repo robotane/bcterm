@@ -105,7 +105,15 @@ public final class Main {
             System.exit(66);
         }
 
+        // -Dbcterm.timeMethods also reports coarse PHASE wall-clock (load / ITS
+        // export / verdict loop) to stderr — the per-method ranking timing alone
+        // misses the dominant cost, which at whole-jar scale is the ReturnSummaries
+        // fixpoint inside the ITS export, not the ranking. Inert when unset.
+        boolean timePhases = Boolean.getBoolean("bcterm.timeMethods");
+        long __tLoad0 = System.nanoTime();
         Program program = ClassFileImporter.fromFile(classFile);
+        if (timePhases) System.err.printf("[timePhase] %.0f load%n",
+                (System.nanoTime() - __tLoad0) / 1e6);
 
         // --- ITS-export subprocess (internal) ---------------------------------
         // The whole-program ITS build (ReturnSummaries' Def 50/51 fixpoint) is the only
@@ -117,9 +125,15 @@ public final class Main {
         // ITS and never touches Apron. The produced Result is identical to an in-process
         // export, so this changes RAM/locality only, never a verdict.
         if (forkOut != null) {
-            ItsExporter.Result r = ItsExporter.export(program);
+            ItsExporter.Result r;
             if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
-                r = refineWithDivergentDrop(program, r);
+                // Collect drop candidates DURING the initial export (sink threaded in),
+                // so the refinement reuses them instead of re-running the fixpoint.
+                java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
+                r = ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);
+                r = refineWithDivergentDrop(program, r, candidates);
+            } else {
+                r = ItsExporter.export(program);
             }
             java.util.List<String> unsupported = new java.util.ArrayList<String>();
             for (Method m : program.getMethods().values()) {
@@ -170,6 +184,7 @@ public final class Main {
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
+        long __tIts0 = System.nanoTime();
         if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify || acyclicStats) {
             // For a large program the ITS build's transient native Apron memory outpaces
             // the Cleaner, so do it in a throwaway subprocess that frees it all on exit
@@ -179,13 +194,19 @@ public final class Main {
             // letting a straight-line caller (Diff.main) rank — runs inside whichever path.
             if (shouldForkExport(program)) {
                 its = forkItsExport(args, program);
+            } else if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                // Harvest drop candidates in the same export that builds the ITS (sink
+                // threaded in), so refineWithDivergentDrop reuses them rather than running
+                // a second full ReturnSummaries fixpoint just to collect the set.
+                java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
+                its = ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);
+                its = refineWithDivergentDrop(program, its, candidates);
             } else {
                 its = ItsExporter.export(program);
-                if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
-                    its = refineWithDivergentDrop(program, its);
-                }
             }
         }
+        if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n",
+                (System.nanoTime() - __tIts0) / 1e6);
         if (dumpKoat && its != null) {
             File koatDir = siblingFile(classFile, ".koat.d");
             koatDir.mkdirs();
@@ -270,6 +291,7 @@ public final class Main {
                 : java.util.Collections.<String>emptySet();
 
         boolean anyResult = false;
+        long __tLoop0 = System.nanoTime();
         for (Method m : program.getMethods().values()) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
             anyResult = true;
@@ -293,6 +315,13 @@ public final class Main {
                 }
             }
 
+            // Diagnostic hook: -Dbcterm.timeMethods reports per-method wall-clock
+            // (ms) for the ranking path only — the acyclic-skip / unsupported
+            // methods above are O(0) and never reach here. Emitted to stderr so it
+            // never pollutes the stdout verdicts; inert when unset. Used to measure
+            // the per-method latency DISTRIBUTION (p50/p99/max), to size a hard
+            // per-method wall-clock budget rather than chase average throughput.
+            long __t0 = System.nanoTime();
             TerminationResult result;
             String via;
             // When only an acyclic-input specialisation of the method proves
@@ -377,8 +406,14 @@ public final class Main {
                     m.displayName(), result,
                     conditional ? "acyclic inputs, " : "", via,
                     reason != null ? "; " + reason : "");
+            if (Boolean.getBoolean("bcterm.timeMethods")) {
+                System.err.printf("[timeMethod] %.1f %s %s%n",
+                        (System.nanoTime() - __t0) / 1e6, result, m.displayName());
+            }
         }
 
+        if (timePhases) System.err.printf("[timePhase] %.0f verdictLoop%n",
+                (System.nanoTime() - __tLoop0) / 1e6);
         if (!anyResult) {
             System.err.println("No methods matched"
                     + (methodFilter != null ? " '" + methodFilter + "'" : ""));
@@ -872,12 +907,17 @@ public final class Main {
      * was that edge (Diff.main) becomes rankable. Returns the original ITS unchanged when
      * nothing qualifies (no candidates, or none certified), so it is a no-op elsewhere.
      */
-    private static ItsExporter.Result refineWithDivergentDrop(Program program, ItsExporter.Result its) {
+    private static ItsExporter.Result refineWithDivergentDrop(Program program,
+            ItsExporter.Result its, java.util.Set<String> candidates) {
         if (its == null) return its;
-        RatiProver rati = new RatiProver();
-        java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
-        ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);
+        // candidates are harvested during the caller's INITIAL export (a sink threaded
+        // through the export that already runs), so we no longer launch a full second
+        // ReturnSummaries fixpoint here purely to collect them — at whole-jar scale that
+        // discarded fixpoint was ~1/3 of the export wall-clock. The set is identical, so
+        // the resulting ITS is byte-for-byte the same; only the drop re-export below (when
+        // some callee actually qualifies) rebuilds, exactly as before.
         if (candidates.isEmpty()) return its;
+        RatiProver rati = new RatiProver();
         java.util.Map<String, String> nameByBase = new java.util.HashMap<String, String>();
         for (Method m : program.getMethods().values()) {
             nameByBase.put(m.functorBase(), m.presentationName());
@@ -993,11 +1033,13 @@ public final class Main {
         } catch (Exception ex) {
             System.err.println("[BCTerm] ITS-export subprocess failed (" + ex
                     + ") — falling back to in-process export");
-            ItsExporter.Result r = ItsExporter.export(program);
             if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
-                r = refineWithDivergentDrop(program, r);
+                java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
+                ItsExporter.Result r =
+                        ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);
+                return refineWithDivergentDrop(program, r, candidates);
             }
-            return r;
+            return ItsExporter.export(program);
         } finally {
             if (tmp != null) tmp.delete();
         }
