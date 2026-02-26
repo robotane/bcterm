@@ -7,6 +7,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ExportOptions;
@@ -292,6 +297,16 @@ public final class Main {
 
         boolean anyResult = false;
         long __tLoop0 = System.nanoTime();
+        // Pool for the parallel ranking cascade (rankParallel): three daemon workers, one
+        // per tier. Methods are ranked sequentially, so peak concurrency is the three tiers
+        // of one method; daemon threads let the JVM exit even if a cancelled RaTI child is
+        // still being torn down.
+        ExecutorService cascadePool = Executors.newFixedThreadPool(3, r -> {
+            Thread t = new Thread(r, "rati-cascade");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
         for (Method m : program.getMethods().values()) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
             anyResult = true;
@@ -340,17 +355,16 @@ public final class Main {
                     break;
                 case IRANKFINDER:
                     result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
-                case RANKING:
-                    result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
-                    if (result != TerminationResult.TERMINATES) {
-                        TerminationResult g = proveGuaranteedRanking(rati, its, m.presentationName());
-                        if (g == TerminationResult.TERMINATES) result = g;   // unconditional (closed-world)
-                    }
-                    if (result != TerminationResult.TERMINATES) {
-                        TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
-                        if (r == TerminationResult.TERMINATES) { result = r; conditional = true; }
-                    }
+                case RANKING: {
+                    // The three ranking tiers run CONCURRENTLY (wall-clock max, not sum) with
+                    // unchanged verdict precedence — see rankParallel. via is always "RaTI";
+                    // a tier-3 (acyclic-input) win is surfaced as conditional below.
+                    via = "RaTI";
+                    CascadeOutcome __o = rankParallel(cascadePool, rati, its, m.presentationName());
+                    result = __o.result;
+                    conditional = __o.conditional;
                     break;
+                }
                 default: { // PORTFOLIO — in-house provers first (RaTI, then iRF), then cTI.
                     // RaTI (in-house Farkas/ADFG ranking) and iRankFinder are sound:
                     // only a real ranking certificate yields TERMINATES, so they are
@@ -410,6 +424,9 @@ public final class Main {
                 System.err.printf("[timeMethod] %.1f %s %s%n",
                         (System.nanoTime() - __t0) / 1e6, result, m.displayName());
             }
+        }
+        } finally {
+            cascadePool.shutdownNow();
         }
 
         if (timePhases) System.err.printf("[timePhase] %.0f verdictLoop%n",
@@ -520,6 +537,61 @@ public final class Main {
      * returning TERMINATES as soon as one proves — the conditional (acyclic-inputs)
      * whole-program result.
      */
+    /** The verdict and conditionality returned by the parallel ranking cascade. */
+    private static final class CascadeOutcome {
+        final TerminationResult result;
+        final boolean conditional;
+        private CascadeOutcome(TerminationResult result, boolean conditional) {
+            this.result = result;
+            this.conditional = conditional;
+        }
+        static CascadeOutcome unconditional() { return new CascadeOutcome(TerminationResult.TERMINATES, false); }
+        static CascadeOutcome conditional()   { return new CascadeOutcome(TerminationResult.TERMINATES, true); }
+        static CascadeOutcome unknown()       { return new CascadeOutcome(TerminationResult.UNKNOWN, false); }
+    }
+
+    /**
+     * Runs the three RaTI ranking tiers CONCURRENTLY and selects the strongest successful
+     * verdict, with precedence IDENTICAL to the former sequential cascade: an unconditional
+     * proof — tier&nbsp;1 (default entry) or tier&nbsp;2 (closed-world guaranteed context) —
+     * outranks the conditional acyclic-input proof (tier&nbsp;3). The choice is by PRIORITY,
+     * not first-to-finish, so the verdict is byte-for-byte what the sequential cascade gave;
+     * only the wall-clock changes from {@code t1+t2+t3} to {@code max(t1,t2,t3)}. A tier&nbsp;1
+     * win short-circuits — the lower tiers are cancelled (their RaTI children killed) — so a
+     * fast unconditional proof is never slowed to the slowest tier's pace. UNKNOWN on
+     * infrastructure error, exactly as the sequential default did.
+     */
+    private static CascadeOutcome rankParallel(ExecutorService pool, RatiProver rati,
+            ItsExporter.Result its, String name) {
+        Future<TerminationResult> f1 = pool.submit(() -> proveRanking(rati, its, name));
+        Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name));
+        Future<TerminationResult> f3 = pool.submit(() -> proveAcyclicRanking(rati, its, name));
+        try {
+            if (await(f1) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+            if (await(f2) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+            if (await(f3) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            return CascadeOutcome.unknown();
+        } finally {
+            // Cancel whatever is still running (a higher tier already decided, or we are
+            // returning UNKNOWN): interrupts the waiting thread, which kills the RaTI child.
+            f1.cancel(true); f2.cancel(true); f3.cancel(true);
+        }
+    }
+
+    /** Blocks for a tier's verdict, mapping cancellation/interruption/failure to UNKNOWN. */
+    private static TerminationResult await(Future<TerminationResult> f) {
+        try {
+            return f.get();
+        } catch (CancellationException ce) {
+            return TerminationResult.UNKNOWN;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return TerminationResult.UNKNOWN;
+        } catch (ExecutionException ee) {
+            return TerminationResult.UNKNOWN;
+        }
+    }
+
     private static TerminationResult proveAcyclicRanking(RatiProver rati,
             ItsExporter.Result its, String method) {
         if (its == null) return TerminationResult.UNKNOWN;

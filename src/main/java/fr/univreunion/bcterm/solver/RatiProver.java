@@ -136,8 +136,23 @@ public final class RatiProver {
      *         NOT_AVAILABLE if the jar is missing; ERROR on infrastructure failure.
      */
     public TerminationResult prove(File koatFile) {
+        return prove(koatFile, 0);
+    }
+
+    /**
+     * As {@link #prove(File)}, but caps this individual call at
+     * {@code min(capSeconds, ratiTimeout)} when {@code capSeconds > 0} — the building
+     * block for an aggregate per-method wall-clock budget (Main's cascade), so the
+     * three ranking tiers and the acyclic tier's inner loop share one bound instead of
+     * each getting the full {@code ratiTimeout}. {@code capSeconds <= 0} keeps the
+     * default budget (today's behaviour). A timeout incurred UNDER a reduced cap is NOT
+     * memoized: a later call with more remaining budget might still prove the same ITS,
+     * so caching the budget-limited UNKNOWN would be unsound. Definitive verdicts
+     * (exit 0/1/3) and full-budget timeouts remain cached as before.
+     */
+    public TerminationResult prove(File koatFile, int capSeconds) {
         if (!jar().isFile()) return TerminationResult.NOT_AVAILABLE;
-        switch (runRati(koatFile)) {
+        switch (runRati(koatFile, capSeconds)) {
             case 0:  return TerminationResult.TERMINATES;
             case 1:  return TerminationResult.UNKNOWN;
             // 3 = NONTERMINATES of the ITS. The path-length front-end
@@ -161,14 +176,21 @@ public final class RatiProver {
      * Infrastructure failures ({@link #RC_ERROR}) and un-hashable inputs bypass the
      * cache and always re-run.
      */
-    private int runRati(File koatFile) {
+    private int runRati(File koatFile, int capSeconds) {
+        int dflt = timeoutSeconds();
+        int budget = (capSeconds > 0) ? Math.min(capSeconds, dflt) : dflt;
+        // A timeout reached under a reduced cap is budget-limited, not definitive — a
+        // later call with more remaining budget may prove the same ITS, so it must not
+        // be cached. Only a full-budget timeout (or a real verdict) is cacheable.
+        boolean cacheTimeout = budget >= dflt;
         String key = CACHE_ENABLED ? contentKey(koatFile) : null;
         if (key != null) {
             Integer hit = EXIT_CACHE.get(key);
             if (hit != null) return hit;
         }
-        int rc = spawn(koatFile);
-        if (key != null && rc != RC_ERROR) EXIT_CACHE.put(key, rc);
+        int rc = spawn(koatFile, budget);
+        boolean cacheable = rc != RC_ERROR && (rc != RC_TIMEOUT || cacheTimeout);
+        if (key != null && cacheable) EXIT_CACHE.put(key, rc);
         return rc;
     }
 
@@ -183,7 +205,7 @@ public final class RatiProver {
     }
 
     /** Spawns one RaTI process; returns its exit code, {@link #RC_TIMEOUT}, or {@link #RC_ERROR}. */
-    private int spawn(File koatFile) {
+    private int spawn(File koatFile, int budgetSeconds) {
         File jar = jar(), lib = libDir();
         if (!jar.isFile()) return RC_ERROR;
         String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
@@ -195,12 +217,14 @@ public final class RatiProver {
         cmd.add(jar.getAbsolutePath());
         cmd.add(koatFile.getAbsolutePath());
         cmd.add("--quiet");
+        long __t0 = System.nanoTime();
+        Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.environment().merge("LD_LIBRARY_PATH", lib.getAbsolutePath(),
                     (old, add) -> add + File.pathSeparator + old);
             pb.redirectErrorStream(true);
-            Process p = pb.start();
+            p = pb.start();
             // Drain stdout CONCURRENTLY: reading only after waitFor() deadlocks if
             // the child fills the ~64KB pipe buffer (it blocks writing, never exits,
             // we never read). Today --quiet keeps output tiny so it was masked.
@@ -211,7 +235,7 @@ public final class RatiProver {
             }, "rati-stdout");
             drainer.setDaemon(true);
             drainer.start();
-            int budget = timeoutSeconds();
+            int budget = budgetSeconds;
             if (!p.waitFor(budget, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 System.err.println("[RaTI] timeout after " + budget + "s");
@@ -219,6 +243,8 @@ public final class RatiProver {
             }
             drainer.join(1000);
             int exit = p.exitValue();
+            if (System.getProperty("bcterm.ratiSpawnLog") != null)
+                System.err.println("[rati-spawn] " + ((System.nanoTime() - __t0) / 1_000_000) + " ms exit=" + exit);
             if (exit != 0 && exit != 1 && exit != 3) {
                 String out;
                 synchronized (buf) { out = buf.toString(StandardCharsets.UTF_8).trim(); }
@@ -226,7 +252,12 @@ public final class RatiProver {
             }
             return exit;
         } catch (IOException | InterruptedException e) {
-            System.err.println("[RaTI] error: " + e.getMessage());
+            // Cancellation (Future.cancel(true) from the parallel cascade) interrupts the
+            // waiting thread here — kill the orphaned RaTI child rather than leak it, and
+            // restore the interrupt so the pool can shut down cleanly.
+            if (p != null) p.destroyForcibly();
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            else System.err.println("[RaTI] error: " + e.getMessage());
             return RC_ERROR;
         }
     }
@@ -254,6 +285,6 @@ public final class RatiProver {
         if (!jar().isFile()) return false;
         // Same command, same memoized exit code as prove() — exit 3 = NONTERMINATES.
         // When the cross-check asks both questions of one ITS, only one JVM spawns.
-        return runRati(koatFile) == 3;
+        return runRati(koatFile, 0) == 3;
     }
 }
