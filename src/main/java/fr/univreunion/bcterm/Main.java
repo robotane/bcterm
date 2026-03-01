@@ -1078,19 +1078,58 @@ public final class Main {
         for (Method m : program.getMethods().values()) {
             nameByBase.put(m.functorBase(), m.presentationName());
         }
+        // Resolve each candidate to a known in-program method ONCE; external/unresolved
+        // callees (no name) are never droppable. Preserve candidate iteration order so the
+        // droppable set — and thus the re-exported ITS — is identical regardless of how the
+        // proofs are scheduled.
+        java.util.List<String> toProve = new java.util.ArrayList<String>();
+        for (String base : candidates) {
+            if (nameByBase.get(base) != null) toProve.add(base);
+        }
         java.util.Set<String> droppable = new java.util.LinkedHashSet<String>();
         long __tcp = System.nanoTime();
-        for (String base : candidates) {
-            String name = nameByBase.get(base);
-            if (name == null) continue;   // external/unresolved callee — never dropped
-            if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
-                droppable.add(base);
+        boolean parallel = !"false".equals(System.getProperty("bcterm.rankParallel"))
+                && toProve.size() > 1;
+        if (parallel) {
+            // Each callee proof is an independent RaTI sub-process reading the (read-only)
+            // shared ITS, and RaTI is a pure function of its KoAT bytes (cache is a
+            // ConcurrentHashMap, temp files are unique) — so proving the candidates
+            // concurrently changes only the wall-clock, not which ones rank. The droppable
+            // verdict is order-independent (a set), so the re-exported ITS is byte-identical
+            // to the sequential drop. Sized to the cores, like the ranking cascade pool.
+            int threads = Integer.getInteger("bcterm.rankThreads",
+                    Math.max(3, Runtime.getRuntime().availableProcessors()));
+            ExecutorService pool = Executors.newFixedThreadPool(
+                    Math.min(threads, toProve.size()), r -> {
+                        Thread t = new Thread(r, "rati-drop");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            try {
+                java.util.Map<String, Future<TerminationResult>> futures =
+                        new java.util.LinkedHashMap<String, Future<TerminationResult>>();
+                for (final String base : toProve) {
+                    final String name = nameByBase.get(base);
+                    futures.put(base, pool.submit(() -> proveRanking(rati, its, name)));
+                }
+                for (Map.Entry<String, Future<TerminationResult>> e : futures.entrySet()) {
+                    if (await(e.getValue()) == TerminationResult.TERMINATES) droppable.add(e.getKey());
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        } else {
+            for (String base : toProve) {
+                String name = nameByBase.get(base);
+                if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
+                    droppable.add(base);
+                }
             }
         }
         if (Boolean.getBoolean("bcterm.timeMethods")) {
-            System.err.printf("[timeDrop] candidateProve=%.0fms candidates=%d droppable=%d reExport=%b%n",
+            System.err.printf("[timeDrop] candidateProve=%.0fms candidates=%d droppable=%d reExport=%b parallel=%b%n",
                     (System.nanoTime() - __tcp) / 1e6, candidates.size(), droppable.size(),
-                    !droppable.isEmpty());
+                    !droppable.isEmpty(), parallel);
         }
         if (droppable.isEmpty()) return its;
         return ItsExporter.export(program, droppable, null);
