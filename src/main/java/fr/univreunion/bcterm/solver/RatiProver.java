@@ -36,29 +36,50 @@ import java.util.concurrent.TimeUnit;
  */
 public final class RatiProver {
 
-    // Per-invocation wall-clock budget. Default 15s, override with
-    // -Dbcterm.ratiTimeout=N (seconds).
+    // Per-invocation CPU-time budget (RLIMIT_CPU, seconds of CPU summed over the
+    // child's threads — NOT wall-clock). Default 30, override with
+    // -Dbcterm.ratiTimeout=N.
     //
-    // Why 15s and not 120s: a corpus measurement (Julia09, 104 koats) showed the LP
-    // solver's cost is a long tail concentrated in a handful of degenerate methods,
-    // and that nearly all the wall-time those cost is spent on methods that are
-    // ALREADY UNKNOWN (genuine timeouts), not on definitive verdicts. Lowering the
-    // budget from 120s to 15s on that corpus sacrifices exactly ONE definitive
-    // verdict out of 95 (Diff.dif at ~67.5s — itself fragile: the same method times
-    // out in its jar-extracted encoding) while reclaiming ~5-6 min, the bulk of it
-    // from the 3 already-UNKNOWN Diff timeouts (120s -> 15s each, zero verdict cost).
-    // On whole-jar runs the saving scales with the size of that timeout tail, which
-    // is the dominant contributor to the ~30x gap vs the in-process reference.
-    // A capped proof is sound (UNKNOWN). Raise the budget per-run when a specific
-    // hard method's verdict matters. Read live (not cached at class-load) so a
+    // Why a CPU cap, not a wall cap: a wall cap makes the verdict depend on machine
+    // load. A legitimate proof that needs ~15 CPU-seconds (BubbleSort.sort is the
+    // corpus's hardest at 14.96s) finishes in ~15s wall on an idle box but in 30s+
+    // wall on a saturated one — so the old 15s WALL cap turned its TERMINATES into a
+    // spurious UNKNOWN purely under contention (and a corpus measurement showed
+    // several legitimate proofs live in the 5–15s band, all at risk). Capping CPU
+    // time instead is load-invariant: the child is charged only for work it actually
+    // does, so the same input yields the same verdict whether the box is idle or
+    // oversubscribed. The child runs with -XX:ActiveProcessorCount=1 +UseSerialGC so
+    // its charged CPU ≈ the solver's real work (not parallel GC/JIT noise on other
+    // threads — the gotcha that broke an earlier prototype).
+    //
+    // Why 30: a corpus probe (Julia09, 87 RaTI calls on an idle box) put the hardest
+    // LEGITIMATE proof at ~15 CPU-s with a sharp cliff below; 30 gives 2x headroom
+    // over it while still bounding a genuinely divergent LP solve. The per-method
+    // budget (-Dbcterm.methodBudget, Main's cascade) remains the aggregate guard. A
+    // capped proof is sound (UNKNOWN). Read live (not cached at class-load) so a
     // caller — or a capability test — can widen it via System.setProperty before an
     // analysis without depending on class-init order.
     private static int timeoutSeconds() {
         try {
-            int v = Integer.parseInt(System.getProperty("bcterm.ratiTimeout", "15"));
-            return v > 0 ? v : 15;
+            int v = Integer.parseInt(System.getProperty("bcterm.ratiTimeout", "30"));
+            return v > 0 ? v : 30;
         } catch (NumberFormatException e) {
-            return 15;
+            return 30;
+        }
+    }
+
+    // Wall-clock SAFETY backstop (seconds): kills a child that hangs WITHOUT burning
+    // CPU (blocked on I/O, a D-state, a stuck pipe) — cases the CPU cap can never
+    // reach. Generous on purpose so it never fires before the CPU cap on a merely
+    // loaded box (a cpuCap-CPU-second proof under Nx oversubscription takes ~N*cpuCap
+    // wall): default = 6x the CPU cap, override with -Dbcterm.ratiWallCap=N.
+    private static int wallBackstopSeconds(int cpuCap) {
+        try {
+            int v = Integer.parseInt(System.getProperty("bcterm.ratiWallCap",
+                    Integer.toString(cpuCap * 6)));
+            return v > 0 ? v : cpuCap * 6;
+        } catch (NumberFormatException e) {
+            return cpuCap * 6;
         }
     }
 
@@ -204,19 +225,41 @@ public final class RatiProver {
         }
     }
 
-    /** Spawns one RaTI process; returns its exit code, {@link #RC_TIMEOUT}, or {@link #RC_ERROR}. */
+    /**
+     * Spawns one RaTI process under a CPU-time limit; returns its exit code, {@link
+     * #RC_TIMEOUT}, or {@link #RC_ERROR}. The child is launched through {@code sh -c
+     * 'ulimit -t <cpuCap>; exec "$@"'} so RLIMIT_CPU bounds the seconds of CPU it may
+     * burn (load-invariant), and runs with {@code -XX:ActiveProcessorCount=1
+     * +UseSerialGC} so that charged CPU tracks the solver's real work rather than
+     * parallel GC/JIT threads. A wall-clock {@code waitFor} is kept only as a backstop
+     * for a child that hangs without consuming CPU.
+     */
     private int spawn(File koatFile, int budgetSeconds) {
         File jar = jar(), lib = libDir();
         if (!jar.isFile()) return RC_ERROR;
         String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
+        int cpuCap = budgetSeconds;
+        int wallCap = wallBackstopSeconds(cpuCap);
+        // Java argv ($1.. under the sh wrapper).
+        List<String> jcmd = new ArrayList<String>();
+        jcmd.add(java);
+        jcmd.add("-XX:ActiveProcessorCount=1");
+        jcmd.add("-XX:+UseSerialGC");
+        jcmd.add("-Djava.library.path=" + lib.getAbsolutePath());
+        jcmd.add("--enable-native-access=ALL-UNNAMED");
+        jcmd.add("-jar");
+        jcmd.add(jar.getAbsolutePath());
+        jcmd.add(koatFile.getAbsolutePath());
+        jcmd.add("--quiet");
+        // ulimit -t sets RLIMIT_CPU on the shell; exec replaces it with java, which
+        // inherits the limit (and is charged across all its threads). exec "$@" keeps
+        // every argument intact (no re-quoting). $0 is a label.
         List<String> cmd = new ArrayList<String>();
-        cmd.add(java);
-        cmd.add("-Djava.library.path=" + lib.getAbsolutePath());
-        cmd.add("--enable-native-access=ALL-UNNAMED");
-        cmd.add("-jar");
-        cmd.add(jar.getAbsolutePath());
-        cmd.add(koatFile.getAbsolutePath());
-        cmd.add("--quiet");
+        cmd.add("/bin/sh");
+        cmd.add("-c");
+        cmd.add("ulimit -t " + cpuCap + "; exec \"$@\"");
+        cmd.add("bcterm-rati");
+        cmd.addAll(jcmd);
         long __t0 = System.nanoTime();
         Process p = null;
         try {
@@ -235,16 +278,21 @@ public final class RatiProver {
             }, "rati-stdout");
             drainer.setDaemon(true);
             drainer.start();
-            int budget = budgetSeconds;
-            if (!p.waitFor(budget, TimeUnit.SECONDS)) {
+            if (!p.waitFor(wallCap, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
-                System.err.println("[RaTI] timeout after " + budget + "s");
+                System.err.println("[RaTI] wall backstop " + wallCap + "s reached (hung without CPU?)");
                 return RC_TIMEOUT;
             }
             drainer.join(1000);
             int exit = p.exitValue();
             if (System.getProperty("bcterm.ratiSpawnLog") != null)
                 System.err.println("[rati-spawn] " + ((System.nanoTime() - __t0) / 1_000_000) + " ms exit=" + exit);
+            // The child was killed at the CPU cap: SIGXCPU (soft RLIMIT_CPU → 128+24)
+            // or SIGKILL (hard limit / our destroy → 128+9). Both ⇒ sound UNKNOWN.
+            if (exit == 152 || exit == 137) {
+                System.err.println("[RaTI] CPU cap " + cpuCap + "s reached");
+                return RC_TIMEOUT;
+            }
             if (exit != 0 && exit != 1 && exit != 3) {
                 String out;
                 synchronized (buf) { out = buf.toString(StandardCharsets.UTF_8).trim(); }
