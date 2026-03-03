@@ -305,6 +305,17 @@ public final class Main {
         boolean rankParallelEnabled = !"false".equals(System.getProperty("bcterm.rankParallel"));
         int rankThreads = Integer.getInteger("bcterm.rankThreads",
                 Math.max(3, Runtime.getRuntime().availableProcessors()));
+        // Per-method wall-clock budget (seconds): the aggregate cap over a single method's
+        // whole ranking cascade — all tiers and every acyclic specialisation share it, unlike
+        // -Dbcterm.ratiTimeout which bounds only each INDIVIDUAL RaTI call. Enforced as a
+        // deadline threaded to the leaf proofs: a proof reached after the deadline returns
+        // UNKNOWN immediately instead of spawning RaTI, so a method's total time is bounded by
+        // the budget plus at most one in-flight proof (which keeps its own ratiTimeout), no
+        // matter how many tiers/specialisations the cascade would otherwise try. This bounds
+        // the worst case ("never hours"): a curtailed method is sound (UNKNOWN = over-
+        // approximation). The cost is exactly the verdicts of methods that would overrun —
+        // empirically the already-UNKNOWN timeout tail. 0 disables it.
+        int methodBudget = Integer.getInteger("bcterm.methodBudget", 60);
         ExecutorService cascadePool = Executors.newFixedThreadPool(rankThreads, r -> {
             Thread t = new Thread(r, "rati-cascade");
             t.setDaemon(true);
@@ -365,9 +376,11 @@ public final class Main {
                     // a tier-3 (acyclic-input) win is surfaced as conditional below.
                     // -Dbcterm.rankParallel=false restores the sequential cascade (A/B).
                     via = "RaTI";
+                    long __deadline = methodBudget > 0
+                            ? System.nanoTime() + methodBudget * 1_000_000_000L : 0L;
                     CascadeOutcome __o = rankParallelEnabled
-                            ? rankParallel(cascadePool, rati, its, m.presentationName())
-                            : rankSequential(rati, its, m.presentationName());
+                            ? rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
+                            : rankSequential(rati, its, m.presentationName(), __deadline);
                     result = __o.result;
                     conditional = __o.conditional;
                     break;
@@ -532,8 +545,13 @@ public final class Main {
     /** Runs RaTI on the KoAT sub-system reachable from the method's ITS entry. */
     private static TerminationResult proveRanking(RatiProver rati,
             ItsExporter.Result its, String method) {
+        return proveRanking(rati, its, method, 0L);
+    }
+
+    private static TerminationResult proveRanking(RatiProver rati,
+            ItsExporter.Result its, String method, long deadlineNanos) {
         if (its == null) return TerminationResult.UNKNOWN;
-        return proveRatiFrom(rati, its, its.entryByMethod.get(method));
+        return proveRatiFrom(rati, its, its.entryByMethod.get(method), deadlineNanos);
     }
 
     /**
@@ -576,8 +594,8 @@ public final class Main {
      * the concurrent fan-out, where {@code max(t1,t2,t3)} beats the sequential sum.
      */
     private static CascadeOutcome rankParallel(ExecutorService pool, RatiProver rati,
-            ItsExporter.Result its, String name) {
-        Future<TerminationResult> f1 = pool.submit(() -> proveRanking(rati, its, name));
+            ItsExporter.Result its, String name, long deadlineNanos) {
+        Future<TerminationResult> f1 = pool.submit(() -> proveRanking(rati, its, name, deadlineNanos));
         // Solo window for tier 1: return its verdict if it finishes fast; otherwise null and
         // we fan out. The grace returns early the instant f1 completes (it is a max wait).
         long graceMs = Long.getLong("bcterm.rankGraceMs", 700L);
@@ -588,8 +606,8 @@ public final class Main {
             // lower tiers will be cheap too, and spawning concurrent RaTI children for them only
             // adds fork overhead that doubles a sub-second proof. Run them SEQUENTIALLY — the
             // adaptive rule parallelises only methods proven hard (tier 1 still running below).
-            if (proveGuaranteedRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-            if (proveAcyclicRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+            if (proveAcyclicRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
             return CascadeOutcome.unknown();
         }
 
@@ -600,10 +618,10 @@ public final class Main {
         // task on the SAME pool. No nested-pool wait (the verdict-loop thread blocks on futures
         // but is not a pool worker — deadlock-free). Verdict unchanged: sequential tier 3 ranked
         // iff SOME specialisation ranks, exactly "any f3 wins" here.
-        Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name));
+        Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name, deadlineNanos));
         java.util.List<Future<TerminationResult>> f3 = new java.util.ArrayList<Future<TerminationResult>>();
         for (final String spec : acyclicSpecEntries(its, name)) {
-            f3.add(pool.submit(() -> proveRatiFrom(rati, its, spec)));
+            f3.add(pool.submit(() -> proveRatiFrom(rati, its, spec, deadlineNanos)));
         }
         try {
             if (await(f1) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
@@ -623,10 +641,11 @@ public final class Main {
     /** Sequential ranking cascade (kill-switch {@code -Dbcterm.rankParallel=false}): the
      *  former tier-1 → tier-2 → tier-3 order, kept for A/B verification that the parallel
      *  cascade returns identical verdicts. Same precedence as {@link #rankParallel}. */
-    private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its, String name) {
-        if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-        if (proveGuaranteedRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-        if (proveAcyclicRanking(rati, its, name) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+    private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its,
+            String name, long deadlineNanos) {
+        if (proveRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+        if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+        if (proveAcyclicRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
         return CascadeOutcome.unknown();
     }
 
@@ -678,13 +697,18 @@ public final class Main {
 
     private static TerminationResult proveAcyclicRanking(RatiProver rati,
             ItsExporter.Result its, String method) {
+        return proveAcyclicRanking(rati, its, method, 0L);
+    }
+
+    private static TerminationResult proveAcyclicRanking(RatiProver rati,
+            ItsExporter.Result its, String method, long deadlineNanos) {
         if (its == null) return TerminationResult.UNKNOWN;
         String defaultEntry = its.entryByMethod.get(method);
         if (defaultEntry == null) return TerminationResult.UNKNOWN;
         String prefix = defaultEntry + "__";
         for (ItsLocation l : its.its.locations()) {
             if (l.name().startsWith(prefix)
-                    && proveRatiFrom(rati, its, l.name()) == TerminationResult.TERMINATES)
+                    && proveRatiFrom(rati, its, l.name(), deadlineNanos) == TerminationResult.TERMINATES)
                 return TerminationResult.TERMINATES;
         }
         return TerminationResult.UNKNOWN;
@@ -700,14 +724,38 @@ public final class Main {
      */
     private static TerminationResult proveGuaranteedRanking(RatiProver rati,
             ItsExporter.Result its, String method) {
+        return proveGuaranteedRanking(rati, its, method, 0L);
+    }
+
+    private static TerminationResult proveGuaranteedRanking(RatiProver rati,
+            ItsExporter.Result its, String method, long deadlineNanos) {
         if (its == null) return TerminationResult.UNKNOWN;
-        return proveRatiFrom(rati, its, its.guaranteedEntryByMethod.get(method));
+        return proveRatiFrom(rati, its, its.guaranteedEntryByMethod.get(method), deadlineNanos);
     }
 
     /** Writes the KoAT sub-system reachable from {@code entry} to a temp file and runs RaTI on it. */
     private static TerminationResult proveRatiFrom(RatiProver rati,
             ItsExporter.Result its, String entry) {
+        return proveRatiFrom(rati, its, entry, 0L);
+    }
+
+    /**
+     * As {@link #proveRatiFrom(RatiProver, ItsExporter.Result, String)}, but GATED by a
+     * per-method {@code deadlineNanos} ({@link System#nanoTime} scale; {@code 0L} = no budget):
+     * a proof reached after the deadline returns UNKNOWN without spawning RaTI, so the running
+     * cascade's many proofs collectively cannot keep starting work past the method's budget. It
+     * gates the START of a proof; one already begun keeps its own {@code ratiTimeout}. Sound: a
+     * budget-curtailed proof is UNKNOWN (an over-approximation), never a wrong verdict.
+     */
+    private static TerminationResult proveRatiFrom(RatiProver rati,
+            ItsExporter.Result its, String entry, long deadlineNanos) {
         if (its == null || entry == null) return TerminationResult.UNKNOWN;
+        // The budget GATES the start of a proof, it does not shorten one already begun: a
+        // proof reached after the method's deadline returns UNKNOWN without spawning RaTI,
+        // bounding the method's aggregate time. Each proof that DOES start keeps RaTI's own
+        // per-call timeout, so the budget never shortens a leaf — it only declines to begin
+        // new work once the method has spent its allotment.
+        if (deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) return TerminationResult.UNKNOWN;
         try {
             File koat = File.createTempFile("bcterm-rati-", ".koat");
             Files.write(koat.toPath(),
