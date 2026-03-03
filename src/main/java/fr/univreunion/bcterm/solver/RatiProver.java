@@ -245,6 +245,11 @@ public final class RatiProver {
         jcmd.add(java);
         jcmd.add("-XX:ActiveProcessorCount=1");
         jcmd.add("-XX:+UseSerialGC");
+        // Forward any -Drati.* LP-tuning knob (pricing, exactArith, …) to the child:
+        // RaTI reads them via System.getProperty in its own JVM, so without this they
+        // never reach it. Lets a bcterm run select the solver's pivot/arith strategy.
+        for (String k : System.getProperties().stringPropertyNames())
+            if (k.startsWith("rati.")) jcmd.add("-D" + k + "=" + System.getProperty(k));
         jcmd.add("-Djava.library.path=" + lib.getAbsolutePath());
         jcmd.add("--enable-native-access=ALL-UNNAMED");
         jcmd.add("-jar");
