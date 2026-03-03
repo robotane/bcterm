@@ -51,6 +51,14 @@ public final class ItsExporter {
          */
         public final Map<String, String> guaranteedEntryByMethod;
 
+        /**
+         * Drop-independent pre-buildLoop state, set in-process by {@link #buildFrom} so the
+         * divergentDrop refinement can re-export with drops WITHOUT recomputing the
+         * ReturnSummaries fixpoint. Transient: the fork's serialized Result omits it (the
+         * child already refined), and a deserialized Result never re-refines.
+         */
+        public transient BuildState state;
+
         Result(IntegerTransitionSystem its, Map<String, String> entryByMethod,
                 Map<String, String> guaranteedEntryByMethod) {
             this.its = its;
@@ -75,7 +83,46 @@ public final class ItsExporter {
      * pass an empty drop set with a sink for a pure collecting pass.
      */
     public static Result export(Program program, Set<String> droppableCallees, Set<String> candidateSink) {
-        final boolean TIME = Boolean.getBoolean("bcterm.timeExport");
+        return buildFrom(computeState(program), droppableCallees, candidateSink, true);
+    }
+
+    /**
+     * Whole-program pre-buildLoop state — a pure function of {@code program}, independent of
+     * the clause-(6) drop set. Computing it (notably the {@link ReturnSummaries} fixpoint) is
+     * the bulk of export wall-clock at whole-jar scale (~57% on scrabbly). The divergentDrop
+     * refinement REUSES the same instance for its drop re-export ({@link #buildFrom}) instead
+     * of recomputing the fixpoint: none of these values depend on the drops (a drop only
+     * suppresses a divergent edge at emission), so the re-exported ITS is byte-identical.
+     */
+    public static final class BuildState {
+        final Program program;
+        final Map<Method, Integer> initLocals;
+        final CyclicityEffects.Summary cycEffects;
+        final Map<Method, Set<ClpPlContext>> contexts;
+        final Map<Method, ClpPlContext> guaranteed;
+        final Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries;
+        final ClpPlRelationBuilder.CallTargetResolver resolver;
+        final boolean acyclicHeap;
+        final int frameLocals, frameStack;
+        final double msCyc, msCtx, msGuar, msSum, msFrame;
+        BuildState(Program program, Map<Method, Integer> initLocals,
+                CyclicityEffects.Summary cycEffects, Map<Method, Set<ClpPlContext>> contexts,
+                Map<Method, ClpPlContext> guaranteed,
+                Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries,
+                ClpPlRelationBuilder.CallTargetResolver resolver, boolean acyclicHeap,
+                int frameLocals, int frameStack,
+                double msCyc, double msCtx, double msGuar, double msSum, double msFrame) {
+            this.program = program; this.initLocals = initLocals; this.cycEffects = cycEffects;
+            this.contexts = contexts; this.guaranteed = guaranteed;
+            this.returnSummaries = returnSummaries; this.resolver = resolver;
+            this.acyclicHeap = acyclicHeap; this.frameLocals = frameLocals; this.frameStack = frameStack;
+            this.msCyc = msCyc; this.msCtx = msCtx; this.msGuar = msGuar;
+            this.msSum = msSum; this.msFrame = msFrame;
+        }
+    }
+
+    /** Compute the drop-independent pre-buildLoop {@link BuildState} (see its javadoc). */
+    public static BuildState computeState(Program program) {
         long t0 = System.nanoTime();
         Map<Method, Integer> initLocals = ClpPlExporter.computeInitLocals(program);
         CyclicityEffects.Summary cycEffects =
@@ -123,6 +170,33 @@ public final class ItsExporter {
             frameLocals = Math.max(frameLocals, fs[0]);
             frameStack = Math.max(frameStack, fs[1]);
         }
+        long tFrameEnd = System.nanoTime();
+        double msPre = 1e-6;
+        return new BuildState(program, initLocals, cycEffects, contexts, guaranteed,
+                returnSummaries, resolver, acyclicHeap, frameLocals, frameStack,
+                (tCyc - t0) * msPre, (tCtx - tCyc) * msPre, (tGuar - tCtx) * msPre,
+                (tSum - tGuar) * msPre, (tFrameEnd - tSum) * msPre);
+    }
+
+    /**
+     * Build the whole-program ITS from a precomputed {@link BuildState}, applying the
+     * clause-(6) {@code droppableCallees} drop at edge emission. {@code freshState} is true
+     * when {@code st} was just computed for this call (its pre-buildLoop phase timings are
+     * reported) and false when {@code st} is REUSED by the divergentDrop re-export (those
+     * phases were paid once on the first pass, so they are reported as 0 with reused=true).
+     */
+    public static Result buildFrom(BuildState st, Set<String> droppableCallees,
+            Set<String> candidateSink, boolean freshState) {
+        final boolean TIME = Boolean.getBoolean("bcterm.timeExport");
+        final Program program = st.program;
+        final Map<Method, Integer> initLocals = st.initLocals;
+        final int frameLocals = st.frameLocals, frameStack = st.frameStack;
+        final CyclicityEffects.Summary cycEffects = st.cycEffects;
+        final Map<Method, Set<ClpPlContext>> contexts = st.contexts;
+        final Map<Method, ClpPlContext> guaranteed = st.guaranteed;
+        final Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries = st.returnSummaries;
+        final ClpPlRelationBuilder.CallTargetResolver resolver = st.resolver;
+        final boolean acyclicHeap = st.acyclicHeap;
 
         IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
         Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
@@ -224,13 +298,17 @@ public final class ItsExporter {
             double ms = 1e-6;
             System.err.printf(
                 "[timeExport] threads=%d methods=%d | cycEffects=%.0f contexts=%.0f guaranteed=%.0f "
-                + "returnSummaries=%.0f frames=%.0f | buildLoop=%.0f merge=%.0f | TOTAL=%.0f ms%n",
+                + "returnSummaries=%.0f frames=%.0f | buildLoop=%.0f merge=%.0f | TOTAL=%.0f ms reused=%b%n",
                 threads, work.size(),
-                (tCyc - t0) * ms, (tCtx - tCyc) * ms, (tGuar - tCtx) * ms,
-                (tSum - tGuar) * ms, (tFrame - tSum) * ms,
-                (tBuild - tFrame) * ms, (tEnd - tBuild) * ms, (tEnd - t0) * ms);
+                freshState ? st.msCyc : 0.0, freshState ? st.msCtx : 0.0, freshState ? st.msGuar : 0.0,
+                freshState ? st.msSum : 0.0, freshState ? st.msFrame : 0.0,
+                (tBuild - tFrame) * ms, (tEnd - tBuild) * ms,
+                (freshState ? (st.msCyc + st.msCtx + st.msGuar + st.msSum + st.msFrame) : 0.0)
+                        + (tEnd - tFrame) * ms, !freshState);
         }
-        return new Result(its, entryByMethod, guaranteedEntryByMethod);
+        Result r = new Result(its, entryByMethod, guaranteedEntryByMethod);
+        r.state = st;
+        return r;
     }
 
     /**

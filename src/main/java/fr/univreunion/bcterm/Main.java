@@ -1180,6 +1180,13 @@ public final class Main {
                     !droppable.isEmpty(), parallel);
         }
         if (droppable.isEmpty()) return its;
+        // Reuse the drop-independent state already built for `its` (cyclicity, contexts,
+        // guaranteed, and crucially the ReturnSummaries fixpoint — ~57% of export wall-clock
+        // at whole-jar scale). The drop only suppresses divergent edges in the buildLoop, so
+        // this is byte-identical to a fresh export(program, droppable, null) but skips the
+        // second fixpoint. Fall back to a full export if the state is absent (e.g. an `its`
+        // deserialized from the fork, which never reaches this in-process path anyway).
+        if (its.state != null) return ItsExporter.buildFrom(its.state, droppable, null, false);
         return ItsExporter.export(program, droppable, null);
     }
 
