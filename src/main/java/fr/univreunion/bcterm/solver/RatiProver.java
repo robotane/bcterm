@@ -173,7 +173,19 @@ public final class RatiProver {
      */
     public TerminationResult prove(File koatFile, int capSeconds) {
         if (!jar().isFile()) return TerminationResult.NOT_AVAILABLE;
-        switch (runRati(koatFile, capSeconds)) {
+        // Race the §8 stack-projection cap ahead of the exact run as a short probe: it
+        // is sub-second when it succeeds, so a projected TERMINATES is a fast, sound win
+        // (e.g. SolveDP 9.4s->0.5s, BubbleSort.sort timeout->0.5s). Anything less than
+        // TERMINATES (UNKNOWN, a downgraded spurious non-termination, or a probe-cap
+        // timeout) falls through to the exact run, which keeps every proof projection
+        // would lose (a stack-carried iterator/sign-split decrease). The probe never
+        // returns a non-TERMINATES verdict of its own — it can only shortcut a win.
+        if (projectRace()) {
+            int probe = projectProbeSeconds();
+            int probeCap = capSeconds > 0 ? Math.min(capSeconds, probe) : probe;
+            if (runRati(koatFile, probeCap, true) == 0) return TerminationResult.TERMINATES;
+        }
+        switch (runRati(koatFile, capSeconds, false)) {
             case 0:  return TerminationResult.TERMINATES;
             case 1:  return TerminationResult.UNKNOWN;
             // 3 = NONTERMINATES of the ITS. The path-length front-end
@@ -197,22 +209,52 @@ public final class RatiProver {
      * Infrastructure failures ({@link #RC_ERROR}) and un-hashable inputs bypass the
      * cache and always re-run.
      */
-    private int runRati(File koatFile, int capSeconds) {
+    private int runRati(File koatFile, int capSeconds, boolean project) {
         int dflt = timeoutSeconds();
         int budget = (capSeconds > 0) ? Math.min(capSeconds, dflt) : dflt;
         // A timeout reached under a reduced cap is budget-limited, not definitive — a
         // later call with more remaining budget may prove the same ITS, so it must not
         // be cached. Only a full-budget timeout (or a real verdict) is cacheable.
         boolean cacheTimeout = budget >= dflt;
-        String key = CACHE_ENABLED ? contentKey(koatFile) : null;
+        // The projected and unprojected runs are different analyses of the same ITS and
+        // can yield different exit codes, so they must not share a cache slot.
+        String base = CACHE_ENABLED ? contentKey(koatFile) : null;
+        String key = base == null ? null : (project ? "P:" : "U:") + base;
         if (key != null) {
             Integer hit = EXIT_CACHE.get(key);
             if (hit != null) return hit;
         }
-        int rc = spawn(koatFile, budget);
+        int rc = spawn(koatFile, budget, project);
         boolean cacheable = rc != RC_ERROR && (rc != RC_TIMEOUT || cacheTimeout);
         if (key != null && cacheable) EXIT_CACHE.put(key, rc);
         return rc;
+    }
+
+    /**
+     * Whether a termination proof <em>also</em> races a §8 stack-projection run against
+     * the exact one. The cap composes a method's basic-block graph and projects the
+     * operand stack out of the state, sidestepping the bignum blow-up that made a few
+     * systems grind for tens of seconds. It is a sound over-approximation (never invents
+     * a TERMINATES) but can lose precision (a stack-carried decrease — e.g. a JDK
+     * iterator summary or a sign-split |x| — becomes UNKNOWN), so it must never
+     * <em>replace</em> the exact run, only race alongside it: the first TERMINATES wins,
+     * preserving every exact proof while capturing the projected speed-up and the few
+     * proofs only projection finds. Default on; disable with
+     * {@code -Dbcterm.ratiProjectRace=false}.
+     */
+    private static boolean projectRace() {
+        return Boolean.parseBoolean(System.getProperty("bcterm.ratiProjectRace", "true"));
+    }
+
+    /**
+     * CPU-second cap of the projected probe (default 8). Projection is fast by design —
+     * a proof it can find lands well under a second — so a small cap captures its wins
+     * while bounding the overhead it adds to methods only the exact run can prove.
+     * Override with {@code -Dbcterm.ratiProjectProbeSeconds}.
+     */
+    private static int projectProbeSeconds() {
+        try { return Math.max(1, Integer.getInteger("bcterm.ratiProjectProbeSeconds", 8)); }
+        catch (RuntimeException e) { return 8; }
     }
 
     /** SHA-256 of the KoAT file's bytes (hex), or {@code null} if it cannot be read. */
@@ -234,7 +276,7 @@ public final class RatiProver {
      * parallel GC/JIT threads. A wall-clock {@code waitFor} is kept only as a backstop
      * for a child that hangs without consuming CPU.
      */
-    private int spawn(File koatFile, int budgetSeconds) {
+    private int spawn(File koatFile, int budgetSeconds, boolean project) {
         File jar = jar(), lib = libDir();
         if (!jar.isFile()) return RC_ERROR;
         String java = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
@@ -248,8 +290,15 @@ public final class RatiProver {
         // Forward any -Drati.* LP-tuning knob (pricing, exactArith, …) to the child:
         // RaTI reads them via System.getProperty in its own JVM, so without this they
         // never reach it. Lets a bcterm run select the solver's pivot/arith strategy.
+        // rati.projectStack is managed per call (see below), not forwarded blindly.
         for (String k : System.getProperties().stringPropertyNames())
-            if (k.startsWith("rati.")) jcmd.add("-D" + k + "=" + System.getProperty(k));
+            if (k.startsWith("rati.") && !k.equals("rati.projectStack"))
+                jcmd.add("-D" + k + "=" + System.getProperty(k));
+        // The §8 stack-projection cap is a property of the question: prove() asks for it
+        // (it only speeds up / occasionally strengthens a termination proof), while the
+        // non-termination cross-check must NOT project (projection over-approximates, so
+        // a recurrent set on the projected ITS could be spurious).
+        jcmd.add("-Drati.projectStack=" + project);
         jcmd.add("-Djava.library.path=" + lib.getAbsolutePath());
         jcmd.add("--enable-native-access=ALL-UNNAMED");
         jcmd.add("-jar");
@@ -336,8 +385,9 @@ public final class RatiProver {
      */
     public boolean provesNonTermination(File koatFile) {
         if (!jar().isFile()) return false;
-        // Same command, same memoized exit code as prove() — exit 3 = NONTERMINATES.
-        // When the cross-check asks both questions of one ITS, only one JVM spawns.
-        return runRati(koatFile, 0) == 3;
+        // The cross-check needs the unprojected ITS: stack projection over-approximates,
+        // so a recurrent set found on the projected system could be spurious. exit 3 =
+        // NONTERMINATES. (prove() uses the projected run, cached under a separate key.)
+        return runRati(koatFile, 0, false) == 3;
     }
 }
