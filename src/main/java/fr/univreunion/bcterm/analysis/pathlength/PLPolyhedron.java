@@ -383,22 +383,22 @@ public final class PLPolyhedron {
             Abstract1 a2 = otherInFrom.length > 0
                     ? other.abs.renameCopy(mgr(), otherInFrom, otherInTo) : new Abstract1(mgr(), other.abs);
 
-            // Build joint environment: {li*, si*, tl*, ts*, lo*, so*}
-            List<String> jointVars = new ArrayList<String>();
-            for (int k = 0; k < li;       k++) jointVars.add("li" + k);
-            for (int k = 0; k < si;       k++) jointVars.add("si" + k);
-            for (int k = 0; k < lo;       k++) jointVars.add("tl" + k);  // lo == other.li
-            for (int k = 0; k < so;       k++) jointVars.add("ts" + k);  // so == other.si
-            for (int k = 0; k < other.lo; k++) jointVars.add("lo" + k);
-            for (int k = 0; k < other.so; k++) jointVars.add("so" + k);
-            Environment jointEnv = new Environment(new String[0],
-                    jointVars.toArray(new String[0]));
+            // Build the joint environment {li*, si*, tl*, ts*, lo*, so*}. Its variable
+            // set depends only on the six dimension counts, and seqCompose is the hottest
+            // path of the whole-program fixpoint — the same few signatures recur millions
+            // of times. Constructing one sorts the StringVar names (the dominant Apron leaf
+            // in the export profile), so memoise by the packed signature exactly as
+            // buildEnv does: a hit skips both the name allocation and the sort.
+            Environment jointEnv = jointEnv(li, si, lo, so, other.lo, other.so);
 
-            if (DIM_PROBE && jointVars.size() > MAX_DIM_SEEN) {
-                MAX_DIM_SEEN = jointVars.size();
-                System.err.println("[dimProbe] new max joint dim = " + MAX_DIM_SEEN
-                        + " (li=" + li + " si=" + si + " lo=" + lo + " so=" + so
-                        + " other.lo=" + other.lo + " other.so=" + other.so + ")");
+            if (DIM_PROBE) {
+                int jdim = li + si + lo + so + other.lo + other.so;
+                if (jdim > MAX_DIM_SEEN) {
+                    MAX_DIM_SEEN = jdim;
+                    System.err.println("[dimProbe] new max joint dim = " + MAX_DIM_SEEN
+                            + " (li=" + li + " si=" + si + " lo=" + lo + " so=" + so
+                            + " other.lo=" + other.lo + " other.so=" + other.so + ")");
+                }
             }
 
             a1.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a1 to joint env
@@ -587,6 +587,35 @@ public final class PLPolyhedron {
         for (int k = 0; k < so; k++) vars.add("so" + k);
         Environment env = new Environment(new String[0], vars.toArray(new String[0]));
         ENV_CACHE.putIfAbsent(key, env);
+        return env;
+    }
+
+    /**
+     * Cache of seqCompose joint-environment signatures → {@link Environment}. The joint
+     * environment {@code {li*, si*, tl*, ts*, lo*, so*}} of a composition depends only on
+     * the six dimension counts {@code (li, si, lo, so, other.lo, other.so)}; since the same
+     * shapes recur throughout the fixpoint, memoising removes the per-compose name allocation
+     * and StringVar sort. Separate from {@link #ENV_CACHE} because the joint shape carries
+     * the {@code tl*}/{@code ts*} temporaries that a plain {@code (li,si,lo,so)} env never has.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Environment> JOINT_ENV_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<Long, Environment>();
+
+    /** Joint environment for {@code this(li,si,lo,so) ;^PL other(lo,so→other.lo,other.so)}, memoised. */
+    static Environment jointEnv(int li, int si, int lo, int so, int oLo, int oSo) throws ApronException {
+        long key = (li & 0x3FFL) | ((si & 0x3FFL) << 10) | ((lo & 0x3FFL) << 20)
+                | ((so & 0x3FFL) << 30) | ((long)(oLo & 0x3FFL) << 40) | ((long)(oSo & 0x3FFL) << 50);
+        Environment cached = JOINT_ENV_CACHE.get(key);
+        if (cached != null) return cached;
+        List<String> jointVars = new ArrayList<String>();
+        for (int k = 0; k < li;  k++) jointVars.add("li" + k);
+        for (int k = 0; k < si;  k++) jointVars.add("si" + k);
+        for (int k = 0; k < lo;  k++) jointVars.add("tl" + k);  // lo == other.li
+        for (int k = 0; k < so;  k++) jointVars.add("ts" + k);  // so == other.si
+        for (int k = 0; k < oLo; k++) jointVars.add("lo" + k);
+        for (int k = 0; k < oSo; k++) jointVars.add("so" + k);
+        Environment env = new Environment(new String[0], jointVars.toArray(new String[0]));
+        JOINT_ENV_CACHE.putIfAbsent(key, env);
         return env;
     }
 
