@@ -1,9 +1,12 @@
 package fr.univreunion.bcterm.its;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -71,16 +74,27 @@ public final class KoatPrinter {
 
     /** Location names reachable from {@code start} by following transitions. */
     private static Set<String> reachableFrom(IntegerTransitionSystem its, String start) {
+        // Index transitions by source name ONCE (O(E)) so the BFS is O(V+E) instead
+        // of O(V*E): the previous version rescanned every transition for each dequeued
+        // location, which on a large ITS (hundreds of locations, >1000 transitions)
+        // dominated the whole-jar export with String.hashCode/equals over location
+        // names. The reachable set is unchanged.
+        Map<String, List<ItsTransition>> bySource = new HashMap<String, List<ItsTransition>>();
+        for (ItsTransition t : its.transitions()) {
+            List<ItsTransition> out = bySource.get(t.source().name());
+            if (out == null) { out = new ArrayList<ItsTransition>(); bySource.put(t.source().name(), out); }
+            out.add(t);
+        }
         Set<String> seen = new LinkedHashSet<String>();
         Deque<String> q = new ArrayDeque<String>();
         seen.add(start);
         q.add(start);
         while (!q.isEmpty()) {
             String cur = q.poll();
-            for (ItsTransition t : its.transitions()) {
-                if (t.source().name().equals(cur) && seen.add(t.target().name())) {
-                    q.add(t.target().name());
-                }
+            List<ItsTransition> out = bySource.get(cur);
+            if (out == null) continue;
+            for (ItsTransition t : out) {
+                if (seen.add(t.target().name())) q.add(t.target().name());
             }
         }
         return seen;
