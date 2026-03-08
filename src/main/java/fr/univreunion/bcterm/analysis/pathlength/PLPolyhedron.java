@@ -63,6 +63,38 @@ public final class PLPolyhedron {
     private static long COMPOSES = 0;
 
     /**
+     * Diagnostic profile of seqCompose (-Dbcterm.composeProfile). Splits the hot path into the
+     * name-resolution ops an Abstract0 (int-dimension) rewrite would remove — {@code rename} and
+     * {@code lift} (changeEnvironment add-dims, a pure name diff) — versus the intrinsic polyhedral
+     * math it cannot help: {@code meet} and {@code project} (removing temporaries = double-description
+     * work). If rename+lift is a small fraction of the total, the risky Abstract0 rewrite of the
+     * sound numeric core buys almost nothing. Reported once at JVM shutdown.
+     */
+    private static final boolean COMPOSE_PROFILE = Boolean.getBoolean("bcterm.composeProfile");
+    private static final java.util.concurrent.atomic.AtomicLong PROF_CALLS = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROF_RENAME = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROF_LIFT = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROF_MEET = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROF_PROJECT = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROF_CAP = new java.util.concurrent.atomic.AtomicLong();
+    static {
+        if (COMPOSE_PROFILE) {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                long calls = PROF_CALLS.get();
+                if (calls == 0) return;
+                long rn = PROF_RENAME.get(), lf = PROF_LIFT.get(), mt = PROF_MEET.get(),
+                     pj = PROF_PROJECT.get(), cp = PROF_CAP.get();
+                long tot = rn + lf + mt + pj + cp;
+                long nameOps = rn + lf;   // exactly what an Abstract0 dim-index rewrite removes
+                System.err.printf("[composeProfile] %d calls; rename=%.1fs lift=%.1fs meet=%.1fs project=%.1fs cap=%.1fs%n",
+                        calls, rn/1e9, lf/1e9, mt/1e9, pj/1e9, cp/1e9);
+                System.err.printf("[composeProfile] name-resolution ops (rename+lift) = %.1fs / %.1fs total = %.1f%% (Abstract0 ceiling)%n",
+                        nameOps/1e9, tot/1e9, tot == 0 ? 0.0 : 100.0 * nameOps / tot);
+            }, "composeProfile-report"));
+        }
+    }
+
+    /**
      * Worst-case dimensionality cap (Spoto-Mesnard-Payet TOPLAS 2010, §8, impl. note 4):
      * <blockquote>"When the complexity of the operations over the polyhedra explodes (for
      * instance because of a high number of local variables) a worst-case assumption is made,
@@ -378,10 +410,12 @@ public final class PLPolyhedron {
             // shared fields {@code abs}/{@code other.abs} are immutable and MUST NOT be
             // mutated — a1/a2 are always fresh copies (renameCopy, or an explicit copy
             // constructor when no rename is needed) before any in-place op touches them.
+            long _t0 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             Abstract1 a1 = thisOutFrom.length > 0
                     ? abs.renameCopy(mgr(), thisOutFrom, thisOutTo) : new Abstract1(mgr(), abs);
             Abstract1 a2 = otherInFrom.length > 0
                     ? other.abs.renameCopy(mgr(), otherInFrom, otherInTo) : new Abstract1(mgr(), other.abs);
+            if (COMPOSE_PROFILE) { PROF_RENAME.addAndGet(System.nanoTime() - _t0); }
 
             // Build the joint environment {li*, si*, tl*, ts*, lo*, so*}. Its variable
             // set depends only on the six dimension counts, and seqCompose is the hottest
@@ -401,10 +435,13 @@ public final class PLPolyhedron {
                 }
             }
 
+            long _t1 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             a1.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a1 to joint env
             a2.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a2 to joint env
+            long _t2 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             a1.meet(mgr(), a2);                             // in-place: a1 := a1 ⊓ a2 (a2 spent)
             a2.dispose();   // free a2's native polyhedron now (spent) instead of awaiting GC's Cleaner
+            if (COMPOSE_PROFILE) { PROF_LIFT.addAndGet(_t2 - _t1); PROF_MEET.addAndGet(System.nanoTime() - _t2); }
 
             // Optional native-memory pacing inside a single method's summary fixpoint: one
             // heavy method composes thousands of states, each leaving a now-unreachable
@@ -416,12 +453,19 @@ public final class PLPolyhedron {
 
             // Project away temporaries by switching to result environment (in-place).
             Environment resultEnv = buildEnv(li, si, other.lo, other.so);
+            long _t3 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             a1.changeEnvironment(mgr(), resultEnv, true);
+            long _t4 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
 
             // TOPLAS §8 worst-case cap: drop the highest local slots so the relation stays
             // sparse (see LOCALS_TRACKED). seqCompose is the single chokepoint through which
             // every per-method state evolves, so capping here bounds the whole fixpoint.
             capLocalsInPlace(a1, li, other.lo);
+            if (COMPOSE_PROFILE) {
+                PROF_PROJECT.addAndGet(_t4 - _t3);
+                PROF_CAP.addAndGet(System.nanoTime() - _t4);
+                PROF_CALLS.incrementAndGet();
+            }
 
             return new PLPolyhedron(li, si, other.lo, other.so, a1);
         } catch (ApronException e) { throw new RuntimeException(e); }
