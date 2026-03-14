@@ -63,6 +63,21 @@ public final class PLPolyhedron {
     private static long COMPOSES = 0;
 
     /**
+     * Meet over the §8-capped frame instead of the full one (-Dbcterm.thinMeet). The cap forgets
+     * high-index locals but Apron's {@code forget} keeps their (now ⊤) dimensions, so the hottest
+     * op — {@code meet} — runs over the full wide frame; the profile attributes 93% of meet time to
+     * joint envs ≥49 dims that are mostly such topped locals. Dropping them <em>before</em> the meet
+     * (they are ⊤ on at least one operand, so the projection yields the same low-dim consequences as
+     * the cap's later forget) shrinks the meet to the small capped env, then the result is re-expanded
+     * to the full frame with the high locals re-added as ⊤. Byte-identical to the forget-after path on
+     * the corpus; off by default until that is verified at whole-jar scale. See {@link #seqCompose}.
+     *
+     * <p>Non-final and package-visible so the equivalence test can A/B both paths in one JVM
+     * (the property sets the default; production reads it once and never flips it).
+     */
+    static boolean THIN_MEET = Boolean.getBoolean("bcterm.thinMeet");
+
+    /**
      * Diagnostic profile of seqCompose (-Dbcterm.composeProfile). Splits the hot path into the
      * name-resolution ops an Abstract0 (int-dimension) rewrite would remove — {@code rename} and
      * {@code lift} (changeEnvironment add-dims, a pure name diff) — versus the intrinsic polyhedral
@@ -77,6 +92,19 @@ public final class PLPolyhedron {
     private static final java.util.concurrent.atomic.AtomicLong PROF_MEET = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong PROF_PROJECT = new java.util.concurrent.atomic.AtomicLong();
     private static final java.util.concurrent.atomic.AtomicLong PROF_CAP = new java.util.concurrent.atomic.AtomicLong();
+    /** meet time and call count bucketed by joint-env width band, to see if meet cost lives in wide frames. */
+    private static final int[] PROF_BANDS = {8, 12, 16, 24, 32, 48, 64, Integer.MAX_VALUE};
+    private static final java.util.concurrent.atomic.AtomicLong[] PROF_MEET_BY_DIM = newBandArray();
+    private static final java.util.concurrent.atomic.AtomicLong[] PROF_CALLS_BY_DIM = newBandArray();
+    private static java.util.concurrent.atomic.AtomicLong[] newBandArray() {
+        java.util.concurrent.atomic.AtomicLong[] a = new java.util.concurrent.atomic.AtomicLong[PROF_BANDS.length];
+        for (int i = 0; i < a.length; i++) a[i] = new java.util.concurrent.atomic.AtomicLong();
+        return a;
+    }
+    private static int profBand(int jdim) {
+        for (int i = 0; i < PROF_BANDS.length; i++) if (jdim <= PROF_BANDS[i]) return i;
+        return PROF_BANDS.length - 1;
+    }
     static {
         if (COMPOSE_PROFILE) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -90,6 +118,16 @@ public final class PLPolyhedron {
                         calls, rn/1e9, lf/1e9, mt/1e9, pj/1e9, cp/1e9);
                 System.err.printf("[composeProfile] name-resolution ops (rename+lift) = %.1fs / %.1fs total = %.1f%% (Abstract0 ceiling)%n",
                         nameOps/1e9, tot/1e9, tot == 0 ? 0.0 : 100.0 * nameOps / tot);
+                System.err.println("[composeProfile] meet time by joint-env width (maxLocalsTracked="
+                        + Integer.getInteger("bcterm.maxLocalsTracked", 8) + "):");
+                int prev = 0;
+                for (int i = 0; i < PROF_BANDS.length; i++) {
+                    long ms = PROF_MEET_BY_DIM[i].get(), c = PROF_CALLS_BY_DIM[i].get();
+                    String hi = PROF_BANDS[i] == Integer.MAX_VALUE ? "+" : String.valueOf(PROF_BANDS[i]);
+                    System.err.printf("    dim %3d..%-3s : meet=%6.1fs  calls=%-8d  (%.1f%% of meet)%n",
+                            prev + 1, hi, ms/1e9, c, mt == 0 ? 0.0 : 100.0 * ms / mt);
+                    prev = PROF_BANDS[i] == Integer.MAX_VALUE ? prev : PROF_BANDS[i];
+                }
             }, "composeProfile-report"));
         }
     }
@@ -417,13 +455,33 @@ public final class PLPolyhedron {
                     ? other.abs.renameCopy(mgr(), otherInFrom, otherInTo) : new Abstract1(mgr(), other.abs);
             if (COMPOSE_PROFILE) { PROF_RENAME.addAndGet(System.nanoTime() - _t0); }
 
-            // Build the joint environment {li*, si*, tl*, ts*, lo*, so*}. Its variable
-            // set depends only on the six dimension counts, and seqCompose is the hottest
-            // path of the whole-program fixpoint — the same few signatures recur millions
-            // of times. Constructing one sorts the StringVar names (the dominant Apron leaf
-            // in the export profile), so memoise by the packed signature exactly as
-            // buildEnv does: a hit skips both the name allocation and the sort.
-            Environment jointEnv = jointEnv(li, si, lo, so, other.lo, other.so);
+            // THIN MEET (-Dbcterm.thinMeet): meet over the *capped* frame, not the full one.
+            //
+            // The §8 cap forgets every local of index ≥ K (LOCALS_TRACKED) but Apron's forget
+            // KEEPS the dimension (sets it ⊤), so a wide-frame method still meets over all its
+            // local dims — and the profile shows 93% of meet time is spent on joint envs ≥49
+            // dims that are mostly such topped (⊤) locals. Those high dims carry no information:
+            // `this` is always a capped fixpoint state (entryRelation and every seqCompose result
+            // are capped, so its li≥K / lo≥K are ⊤), and after renaming both operands' high
+            // locals (li≥K of a1, the tl≥K shared frame, lo≥K of a2's output) are ⊤ on at least
+            // one side. Projecting them out *before* the meet therefore derives exactly the same
+            // low-dim consequences as the cap's forget does *after* (forget = project + re-add
+            // free; removal here = the same projection), while the meet runs over the small
+            // capped joint env instead of the full one. We then re-expand the result to the full
+            // (li, other.lo) frame with the high locals as ⊤ — byte-identical to forget-after,
+            // but cheap. Guarded by the byte-id corpus harness; falls back to the exact path off.
+            final int K = LOCALS_TRACKED;
+            final boolean thin = THIN_MEET && K > 0;
+            final int jli  = thin ? Math.min(li, K)       : li;        // capped input locals
+            final int jlo  = thin ? Math.min(lo, K)       : lo;        // capped tl temporaries (this.lo == other.li)
+            final int jolo = thin ? Math.min(other.lo, K) : other.lo;  // capped output locals
+
+            // Build the (full) joint environment {li*, si*, tl*, ts*, lo*, so*}. Its variable set
+            // depends only on the six dimension counts, and seqCompose is the hottest path of the
+            // whole-program fixpoint — the same few signatures recur millions of times. Constructing
+            // one sorts the StringVar names (the dominant Apron leaf in the export profile), so
+            // memoise by the packed signature exactly as buildEnv does.
+            Environment fullJoint = jointEnv(li, si, lo, so, other.lo, other.so);
 
             if (DIM_PROBE) {
                 int jdim = li + si + lo + so + other.lo + other.so;
@@ -436,12 +494,30 @@ public final class PLPolyhedron {
             }
 
             long _t1 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
-            a1.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a1 to joint env
-            a2.changeEnvironment(mgr(), jointEnv, false);   // in-place: lift a2 to joint env
+            // Lift both operands to the joint env as ⊤ (add-only ⇒ project=false; with project=true
+            // Apron would set the ADDED dims to 0, not ⊤). Then, in thin mode, PROJECT the high
+            // local dims out of both operands (remove-only on the reduced joint ⇒ project=true) so
+            // the meet runs over the small capped frame. Projecting a high dim derives exactly the
+            // same low-dim consequences the §8 cap's forget would derive after the meet, so the
+            // result is the forget-after relation — but the meet never materialises the wide frame.
+            a1.changeEnvironment(mgr(), fullJoint, false);  // in-place: lift a1 to joint env (⊤)
+            a2.changeEnvironment(mgr(), fullJoint, false);  // in-place: lift a2 to joint env (⊤)
+            if (thin && (jli < li || jlo < lo || jolo < other.lo)) {
+                Environment redJoint = jointEnv(jli, si, jlo, so, jolo, other.so);
+                a1.changeEnvironment(mgr(), redJoint, true);   // project a1's high local dims out
+                a2.changeEnvironment(mgr(), redJoint, true);   // project a2's high local dims out
+            }
             long _t2 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             a1.meet(mgr(), a2);                             // in-place: a1 := a1 ⊓ a2 (a2 spent)
             a2.dispose();   // free a2's native polyhedron now (spent) instead of awaiting GC's Cleaner
-            if (COMPOSE_PROFILE) { PROF_LIFT.addAndGet(_t2 - _t1); PROF_MEET.addAndGet(System.nanoTime() - _t2); }
+            if (COMPOSE_PROFILE) {
+                long meetNs = System.nanoTime() - _t2;
+                PROF_LIFT.addAndGet(_t2 - _t1);
+                PROF_MEET.addAndGet(meetNs);
+                int band = profBand(jli + si + jlo + so + jolo + other.so);
+                PROF_MEET_BY_DIM[band].addAndGet(meetNs);
+                PROF_CALLS_BY_DIM[band].incrementAndGet();
+            }
 
             // Optional native-memory pacing inside a single method's summary fixpoint: one
             // heavy method composes thousands of states, each leaving a now-unreachable
@@ -451,16 +527,25 @@ public final class PLPolyhedron {
             // default (0); set -Dbcterm.gcEveryComposes=N for whole-jar export.
             if (GC_EVERY_COMPOSES > 0 && (++COMPOSES % GC_EVERY_COMPOSES) == 0) System.gc();
 
-            // Project away temporaries by switching to result environment (in-place).
-            Environment resultEnv = buildEnv(li, si, other.lo, other.so);
+            // Project away temporaries by switching to the (capped) result environment (in-place).
+            Environment resultEnv = buildEnv(jli, si, jolo, other.so);
             long _t3 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
             a1.changeEnvironment(mgr(), resultEnv, true);
             long _t4 = COMPOSE_PROFILE ? System.nanoTime() : 0L;
 
-            // TOPLAS §8 worst-case cap: drop the highest local slots so the relation stays
-            // sparse (see LOCALS_TRACKED). seqCompose is the single chokepoint through which
-            // every per-method state evolves, so capping here bounds the whole fixpoint.
-            capLocalsInPlace(a1, li, other.lo);
+            if (thin) {
+                // Re-expand to the full (li, other.lo) frame, the high locals re-added as ⊤
+                // — exactly the state the cap's forget would have left, but never materialised
+                // during the meet. The reduced project above already played the cap's role.
+                if (jli < li || jolo < other.lo) {
+                    a1.changeEnvironment(mgr(), buildEnv(li, si, other.lo, other.so), false);
+                }
+            } else {
+                // TOPLAS §8 worst-case cap: drop the highest local slots so the relation stays
+                // sparse (see LOCALS_TRACKED). seqCompose is the single chokepoint through which
+                // every per-method state evolves, so capping here bounds the whole fixpoint.
+                capLocalsInPlace(a1, li, other.lo);
+            }
             if (COMPOSE_PROFILE) {
                 PROF_PROJECT.addAndGet(_t4 - _t3);
                 PROF_CAP.addAndGet(System.nanoTime() - _t4);
