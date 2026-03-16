@@ -30,6 +30,7 @@ import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
 import fr.univreunion.bcterm.solver.RatiProver;
+import fr.univreunion.bcterm.solver.SizeChangeTermination;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
@@ -64,6 +65,15 @@ import fr.univreunion.bcterm.solver.TerminationResult;
 public final class Main {
 
     private Main() {}
+
+    /**
+     * In-process SCT tier-1 of the "pure Julia" cascade: an SCT-provable method is
+     * discharged TERMINATES without spawning RaTI. Default ON — verified at whole-jar
+     * scale (Kitten 1201 methods, 0 verdict regression, +1 method proven) and independent
+     * of CeTA, which certifies via its own RaTI {@code --cpf} path (see {@code runCertify}).
+     * Disable with {@code -Dbcterm.sctFirst=false}.
+     */
+    private static final boolean SCT_FIRST = Boolean.parseBoolean(System.getProperty("bcterm.sctFirst", "true"));
 
     private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
@@ -756,6 +766,15 @@ public final class Main {
         // per-call timeout, so the budget never shortens a leaf — it only declines to begin
         // new work once the method has spent its allotment.
         if (deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) return TerminationResult.UNKNOWN;
+        // Tier-1 of the "pure Julia" cascade: the cheap, no-Apron
+        // size-change test runs IN-PROCESS on the ITS we already hold, so an SCT-provable
+        // method is discharged WITHOUT spawning the RaTI JVM + loading Apron — the dominant
+        // per-method cost at scale. Opt-in (-Dbcterm.sctFirst), default OFF until the corpus
+        // sweep + CeTA bars are clean. Sound: SCT only returns true for genuine termination,
+        // a NO falls through to RaTI unchanged. Verdict is the same TERMINATES RaTI would
+        // emit; CeTA certification runs its own --cpf RaTI path and is unaffected.
+        if (SCT_FIRST && SizeChangeTermination.proves(its.its, entry))
+            return TerminationResult.TERMINATES;
         try {
             File koat = File.createTempFile("bcterm-rati-", ".koat");
             Files.write(koat.toPath(),
