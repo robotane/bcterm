@@ -325,6 +325,20 @@ public final class Main {
         // child JVMs. Methods are ranked sequentially, so peak concurrency is one method's
         // tasks; daemon threads let the JVM exit even while a cancelled child is torn down.
         boolean rankParallelEnabled = !"false".equals(System.getProperty("bcterm.rankParallel"));
+        // The parallel cascade runs a method's tiers as concurrent tasks. That overlapped the
+        // *forked* RaTI JVMs (each in its own address space, so Apron's native state could not
+        // race). With the in-process object handoff every tier now drives Apron in THIS process,
+        // and the native polyhedra layer is not safe under concurrent calls — running the cascade
+        // in parallel corrupts the native heap on whole-jar inputs ("corrupted size vs prev_size").
+        // In-process proofs are warm (no fork, no JVM cold start), so the parallel cascade's reason
+        // to exist (hiding fork latency) is gone; the sequential cascade is at least as fast and is
+        // crash-free. Force it whenever the in-process path is live (the default).
+        boolean ratiInProcess = !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiInProcess", "true"));
+        if (ratiInProcess && rankParallelEnabled) {
+            rankParallelEnabled = false;
+            if (Boolean.getBoolean("bcterm.ratiDebug"))
+                System.err.println("[Main] in-process RaTI: forcing sequential cascade (native Apron is not concurrent-safe)");
+        }
         int rankThreads = Integer.getInteger("bcterm.rankThreads",
                 Math.max(3, Runtime.getRuntime().availableProcessors()));
         // Per-method wall-clock budget (seconds): the aggregate cap over a single method's
@@ -1177,7 +1191,12 @@ public final class Main {
         }
         java.util.Set<String> droppable = new java.util.LinkedHashSet<String>();
         long __tcp = System.nanoTime();
+        // As in the ranking cascade, parallel drop-proofs are safe only while each RaTI call is
+        // a separate process. With the in-process handoff they share this JVM's native Apron,
+        // which is not concurrent-safe, so serialise them when in-process is live (the default).
+        boolean inProc = !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiInProcess", "true"));
         boolean parallel = !"false".equals(System.getProperty("bcterm.rankParallel"))
+                && !inProc
                 && toProve.size() > 1;
         if (parallel) {
             // Each callee proof is an independent RaTI sub-process reading the (read-only)
