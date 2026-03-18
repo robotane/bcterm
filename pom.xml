@@ -98,6 +98,18 @@
       <version>9.7</version>
     </dependency>
 
+    <!-- RaTI ranking engine (solvers/rati), the in-process termination backend. Pinned
+         to the rati git submodule and installed to the local repo (mvn install in
+         solvers/rati). The dependency exists so the proof phase can hand RaTI an ITS as a
+         typed object — RankMain.proveExitCode(IntegerTransitionSystem, String) — instead of
+         serialising it to KoAT text and forking a JVM per method. The direction stays
+         one-way (bcterm -> rati): RaTI never sees bcterm and is still publishable alone. -->
+    <dependency>
+      <groupId>fr.univreunion</groupId>
+      <artifactId>rati</artifactId>
+      <version>1.0-SNAPSHOT</version>
+    </dependency>
+
     <!-- Phase 4 — Apron polyhedra library (JNI). Built from source; native libs in lib/.
          Runtime: -Djava.library.path=lib (see README). -->
     <dependency>

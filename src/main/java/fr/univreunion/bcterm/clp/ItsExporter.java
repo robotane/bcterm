@@ -121,6 +121,28 @@ public final class ItsExporter {
         }
     }
 
+    // Julia Fig.16-style phase split (diagnostics only, populated under -Dbcterm.timeExport
+    // / -Dbcterm.timeMethods). PA = the preliminary analyses (sharing + cyclicity + aliasing
+    // + typing); PL = the path-length ITS build (addMethodToIts). Accumulated as summed
+    // per-method WORK (nanos added from every worker thread), so on a parallel build the sum
+    // exceeds wall-clock but matches Julia's sequential single-thread phase time. Populated
+    // only by the in-process build (a forked export accumulates in the child JVM).
+    private static final java.util.concurrent.atomic.LongAdder paNanos =
+            new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder plNanos =
+            new java.util.concurrent.atomic.LongAdder();
+    /** Global pre-pass phase times of the last {@link #buildFrom} (ms): cyclicity / return summaries. */
+    private static volatile double lastGlobalPaMs, lastGlobalPlMs;
+
+    /** Preliminary-analysis work (sharing+cyclicity+aliasing+typing), summed over methods, ms. */
+    public static double paLocalMillis() { return paNanos.sum() * 1e-6; }
+    /** Path-length ITS-build work (addMethodToIts), summed over methods, ms. */
+    public static double plLocalMillis() { return plNanos.sum() * 1e-6; }
+    /** Julia PA = global cyclicity fixpoint + per-method preliminary analyses (ms). */
+    public static double paMillis() { return lastGlobalPaMs + paLocalMillis(); }
+    /** Julia PL = global return-summary fixpoint + per-method path-length build (ms). */
+    public static double plMillis() { return lastGlobalPlMs + plLocalMillis(); }
+
     /** Compute the drop-independent pre-buildLoop {@link BuildState} (see its javadoc). */
     public static BuildState computeState(Program program) {
         long t0 = System.nanoTime();
@@ -188,6 +210,11 @@ public final class ItsExporter {
     public static Result buildFrom(BuildState st, Set<String> droppableCallees,
             Set<String> candidateSink, boolean freshState) {
         final boolean TIME = Boolean.getBoolean("bcterm.timeExport");
+        // Reset the per-method PA/PL accumulators for this build and record the global
+        // pre-pass phases (cyclicity -> PA, return summaries -> PL) of the state being used.
+        paNanos.reset(); plNanos.reset();
+        lastGlobalPaMs = freshState ? st.msCyc : 0.0;
+        lastGlobalPlMs = freshState ? st.msSum : 0.0;
         final Program program = st.program;
         final Map<Method, Integer> initLocals = st.initLocals;
         final int frameLocals = st.frameLocals, frameStack = st.frameStack;
@@ -298,11 +325,12 @@ public final class ItsExporter {
             double ms = 1e-6;
             System.err.printf(
                 "[timeExport] threads=%d methods=%d | cycEffects=%.0f contexts=%.0f guaranteed=%.0f "
-                + "returnSummaries=%.0f frames=%.0f | buildLoop=%.0f merge=%.0f | TOTAL=%.0f ms reused=%b%n",
+                + "returnSummaries=%.0f frames=%.0f | buildLoop=%.0f (PA=%.0f PL=%.0f work) merge=%.0f "
+                + "| TOTAL=%.0f ms reused=%b%n",
                 threads, work.size(),
                 freshState ? st.msCyc : 0.0, freshState ? st.msCtx : 0.0, freshState ? st.msGuar : 0.0,
                 freshState ? st.msSum : 0.0, freshState ? st.msFrame : 0.0,
-                (tBuild - tFrame) * ms, (tEnd - tBuild) * ms,
+                (tBuild - tFrame) * ms, paLocalMillis(), plLocalMillis(), (tEnd - tBuild) * ms,
                 (freshState ? (st.msCyc + st.msCtx + st.msGuar + st.msSum + st.msFrame) : 0.0)
                         + (tEnd - tFrame) * ms, !freshState);
         }
@@ -348,6 +376,7 @@ public final class ItsExporter {
         Collections.sort(ordered);
         try {
             for (ClpPlContext ctx : ordered) {
+                long _tPa = System.nanoTime();
                 BytecodeSharingAnalysis.Result sharing =
                         SharingCyclicityMemo.sharing(method, locals, ctx, cycEffects);
                 Set<Integer> ncInputs = ctx.nonCyclicInputs();
@@ -361,10 +390,13 @@ public final class ItsExporter {
                         BytecodeAliasingAnalysis.analyze(method, locals);
                 BytecodeTypeAnalysis.Result typing =
                         BytecodeTypeAnalysis.analyze(method, locals);
+                paNanos.add(System.nanoTime() - _tPa);
 
+                long _tPl = System.nanoTime();
                 PolyClpRelationBuilder.addMethodToIts(frag.its, method, locals, frameLocals, frameStack,
                         cyclicity, sharing, aliasing, typing, ctx, resolver, program,
                         cycEffects, returnSummaries, droppableCallees, frag.sink);
+                plNanos.add(System.nanoTime() - _tPl);
             }
         } catch (RuntimeException ex) {
             // Second-line fail-safe (see ClpPlExporter): a body the opcode check

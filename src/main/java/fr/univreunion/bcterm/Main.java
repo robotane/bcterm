@@ -127,8 +127,8 @@ public final class Main {
         boolean timePhases = Boolean.getBoolean("bcterm.timeMethods");
         long __tLoad0 = System.nanoTime();
         Program program = ClassFileImporter.fromFile(classFile);
-        if (timePhases) System.err.printf("[timePhase] %.0f load%n",
-                (System.nanoTime() - __tLoad0) / 1e6);
+        double __msLoad = (System.nanoTime() - __tLoad0) / 1e6;
+        if (timePhases) System.err.printf("[timePhase] %.0f load%n", __msLoad);
 
         // --- ITS-export subprocess (internal) ---------------------------------
         // The whole-program ITS build (ReturnSummaries' Def 50/51 fixpoint) is the only
@@ -140,6 +140,7 @@ public final class Main {
         // ITS and never touches Apron. The produced Result is identical to an in-process
         // export, so this changes RAM/locality only, never a verdict.
         if (forkOut != null) {
+            long __tChildExp0 = System.nanoTime();
             ItsExporter.Result r;
             if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
                 // Collect drop candidates DURING the initial export (sink threaded in),
@@ -157,6 +158,17 @@ public final class Main {
             try (java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(
                     new java.io.BufferedOutputStream(new java.io.FileOutputStream(forkOut)))) {
                 oos.writeObject(new ExportPayload(r, unsupported));
+            }
+            if (timePhases) {
+                // Fig.17-comparable export-side split, printed from the child where the
+                // PA (cyclicity/preliminary) and PL (return-summary/path-length) fixpoints
+                // actually run — the parent's forked path only deserialises and so reports 0.
+                double __paC = fr.univreunion.bcterm.clp.ItsExporter.paMillis();
+                double __plC = fr.univreunion.bcterm.clp.ItsExporter.plMillis();
+                double __expC = (System.nanoTime() - __tChildExp0) / 1e6;
+                System.err.printf(
+                    "[timeJulia-export] PR=%.0f PA=%.0f PL=%.0f export-other=%.0f export-total=%.0f ms%n",
+                    __msLoad, __paC, __plC, Math.max(0.0, __expC - __paC - __plC), __expC);
             }
             return;   // child done — JVM exit reclaims every native polyhedron
         }
@@ -220,8 +232,8 @@ public final class Main {
                 its = ItsExporter.export(program);
             }
         }
-        if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n",
-                (System.nanoTime() - __tIts0) / 1e6);
+        double __msIts = (System.nanoTime() - __tIts0) / 1e6;
+        if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n", __msIts);
         if (dumpKoat && its != null) {
             File koatDir = siblingFile(classFile, ".koat.d");
             koatDir.mkdirs();
@@ -459,8 +471,23 @@ public final class Main {
             cascadePool.shutdownNow();
         }
 
-        if (timePhases) System.err.printf("[timePhase] %.0f verdictLoop%n",
-                (System.nanoTime() - __tLoop0) / 1e6);
+        if (timePhases) {
+            double __msProof = (System.nanoTime() - __tLoop0) / 1e6;
+            System.err.printf("[timePhase] %.0f verdictLoop%n", __msProof);
+            // Julia Fig.16-comparable split. PR = class loading; PA = preliminary analyses
+            // (sharing+cyclicity+aliasing+typing, incl. the global cyclicity fixpoint); PL =
+            // path-length ITS build (incl. the global return-summary fixpoint); proof = the
+            // RaTI verdict loop. PA/PL are summed per-method WORK from the IN-PROCESS export
+            // (a forked whole-jar export accumulates in the child, leaving these at 0).
+            // export-other = the rest of itsExport that Julia has no equivalent for: the
+            // context-sensitivity scaffolding (call contexts, guaranteed contexts, frame
+            // sizing, fragment merge) AND the in-export RaTI clause-(6) divergent-drop
+            // certification (which runs proofs DURING export, not in the verdict loop).
+            double __paJ = fr.univreunion.bcterm.clp.ItsExporter.paMillis();
+            double __plJ = fr.univreunion.bcterm.clp.ItsExporter.plMillis();
+            System.err.printf("[timeJulia] PR=%.0f PA=%.0f PL=%.0f export-other=%.0f proof=%.0f ms%n",
+                    __msLoad, __paJ, __plJ, Math.max(0.0, __msIts - __paJ - __plJ), __msProof);
+        }
         if (!anyResult) {
             System.err.println("No methods matched"
                     + (methodFilter != null ? " '" + methodFilter + "'" : ""));
@@ -775,16 +802,11 @@ public final class Main {
         // emit; CeTA certification runs its own --cpf RaTI path and is unaffected.
         if (SCT_FIRST && SizeChangeTermination.proves(its.its, entry))
             return TerminationResult.TERMINATES;
-        try {
-            File koat = File.createTempFile("bcterm-rati-", ".koat");
-            Files.write(koat.toPath(),
-                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-            TerminationResult r = rati.prove(koat);
-            koat.delete();
-            return r;
-        } catch (IOException e) {
-            return TerminationResult.ERROR;
-        }
+        // Object handoff: hand RaTI the ITS we already hold as a typed object (no KoAT
+        // text, no forked JVM by default). Verdict-identical to the fork; falls back to
+        // forking the KoAT file on any in-process infrastructure failure (see
+        // RatiProver#prove(IntegerTransitionSystem, String, int)).
+        return rati.prove(its.its, entry, 0);
     }
 
     /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */

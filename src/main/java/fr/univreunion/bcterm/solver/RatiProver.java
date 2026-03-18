@@ -14,6 +14,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.its.KoatPrinter;
+
 /**
  * Termination prover backed by <b>RaTI</b> (Ranking-based Termination Inference,
  * <a href="https://github.com/robotane/rati">github.com/robotane/rati</a>), the
@@ -98,6 +101,9 @@ public final class RatiProver {
     private static final boolean CACHE_ENABLED =
             !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiCache", "true"));
     private static final Map<String, Integer> EXIT_CACHE = new ConcurrentHashMap<>();
+    // One-shot marker (under -Dbcterm.ratiDebug) confirming the in-process path engaged.
+    private static final java.util.concurrent.atomic.AtomicBoolean IN_PROC_SEEN =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final int RC_TIMEOUT = -1;   // process killed at the cap (→ UNKNOWN / not NT)
     private static final int RC_ERROR   = -2;   // infrastructure failure (never cached)
 
@@ -199,6 +205,98 @@ public final class RatiProver {
             case RC_TIMEOUT: return TerminationResult.UNKNOWN;
             default:         return TerminationResult.ERROR;   // RC_ERROR / unexpected exit
         }
+    }
+
+    /**
+     * Object-handoff prove: ranks the method reachable from {@code entry} in the
+     * BCTerm ITS {@code bcIts} <em>without serialising it to KoAT text or forking a
+     * JVM</em>. It translates the system to RaTI's ITS model ({@link RatiItsBridge})
+     * and calls {@link fr.univreunion.rati.rank.RankMain#proveExitCode(
+     * fr.univreunion.rati.its.IntegerTransitionSystem, String)} in this JVM — warm
+     * JIT, Apron loaded once — which is the dominant per-method cost the old fork paid
+     * on every one of the hundreds of methods.
+     *
+     * <p>Verdict-neutral by construction: the in-process call runs the identical
+     * {@code RankMain} cascade the forked CLI runs, on an ITS built to be the exact
+     * object {@code KoatParser.parse(KoatPrinter.print(bcIts, entry))} yields (see
+     * {@link RatiItsBridge}). Any infrastructure failure (rati/Apron not loadable, an
+     * unexpected throw) falls back to forking the KoAT file, so a verdict is never lost
+     * to an in-process glitch.
+     *
+     * <p>Bounding shifts from the fork's {@code RLIMIT_CPU} (which cannot apply to a
+     * thread) to RaTI's deterministic internal work budgets. The §8 stack-projection
+     * race ({@link #projectRace()}) is a fork-only booster and is bypassed here; a run
+     * that wants it sets {@code -Dbcterm.ratiInProcess=false} to take the forked path.
+     *
+     * @param bcIts the whole-program BCTerm ITS (the analyser already holds it)
+     * @param entry the method's start functor in {@code bcIts}
+     * @param capSeconds per-call CPU cap for the fork fallback ({@code <=0} = default)
+     */
+    public TerminationResult prove(IntegerTransitionSystem bcIts, String entry, int capSeconds) {
+        if (bcIts == null || entry == null) return TerminationResult.UNKNOWN;
+        if (inProcess()) {
+            Integer rc = tryInProcess(bcIts, entry);
+            if (rc != null) return mapVerdict(rc);
+            // fall through to the fork (an infrastructure failure, not a verdict)
+        }
+        if (!jar().isFile()) return TerminationResult.NOT_AVAILABLE;
+        try {
+            File koat = File.createTempFile("bcterm-rati-", ".koat");
+            Files.write(koat.toPath(),
+                    KoatPrinter.print(bcIts, entry).getBytes(StandardCharsets.UTF_8));
+            TerminationResult r = prove(koat, capSeconds);
+            koat.delete();
+            return r;
+        } catch (IOException e) {
+            return TerminationResult.ERROR;
+        }
+    }
+
+    /**
+     * Runs RaTI in this JVM on the object-translated ITS, returning its raw exit code,
+     * or {@code null} on an infrastructure fault so the caller forks instead.
+     * {@code RankMain.proveExitCode} is written to never throw (it maps Apron/prover
+     * failures to exit codes), so a throw — or a missing rati/Apron class at runtime —
+     * is a genuine infrastructure fault, not an analysis outcome.
+     */
+    private Integer tryInProcess(IntegerTransitionSystem bcIts, String entry) {
+        try {
+            fr.univreunion.rati.its.IntegerTransitionSystem rIts =
+                    RatiItsBridge.toRati(bcIts, entry);
+            if (Boolean.getBoolean("bcterm.ratiDebug") && IN_PROC_SEEN.compareAndSet(false, true))
+                System.err.println("[RaTI] in-process object handoff ENGAGED");
+            return fr.univreunion.rati.rank.RankMain.proveExitCode(rIts, RatiItsBridge.INIT);
+        } catch (LinkageError e) {
+            return null;   // rati/Apron not loadable in-process → fork
+        } catch (RuntimeException e) {
+            return null;   // unexpected throw → fork (sound: never a wrong verdict)
+        }
+    }
+
+    /** Maps a raw RaTI exit code to a verdict (see {@link #prove(File, int)}'s switch). */
+    private static TerminationResult mapVerdict(int rc) {
+        switch (rc) {
+            case 0:          return TerminationResult.TERMINATES;
+            case 1:          return TerminationResult.UNKNOWN;
+            // 3 = NONTERMINATES of the ITS: the path-length front-end over-approximates,
+            // so a non-terminating ITS does not imply the program diverges → UNKNOWN.
+            case 3:          return TerminationResult.UNKNOWN;
+            case RC_TIMEOUT: return TerminationResult.UNKNOWN;
+            default:         return TerminationResult.ERROR;
+        }
+    }
+
+    /**
+     * Whether RaTI runs <em>in this JVM</em> (default) on a typed ITS object rather than
+     * as a forked process per method. In-process removes the dominant per-call overhead
+     * (cold JIT + a fresh Apron native load on every one of the hundreds of methods) and
+     * the KoAT text serialise/parse round-trip, and is verdict-identical to the fork (same
+     * {@code RankMain} cascade, an ITS object built to equal the parsed one). Kill-switch
+     * {@code -Dbcterm.ratiInProcess=false} restores forking (also the automatic fallback
+     * if the in-process engine cannot run).
+     */
+    private static boolean inProcess() {
+        return !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiInProcess", "true"));
     }
 
     /**
