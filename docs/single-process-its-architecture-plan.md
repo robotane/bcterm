@@ -87,22 +87,37 @@ Objet : invariants portés une fois.
 de preuve dominant : handoff objet typé zéro-texte (`RatiItsBridge` → `RankMain.proveExitCode(Its,start)`),
 verdict-neutre par construction (test de fidélité + `mvn test` 218/0/0).
 
-**Crash résolu** : le handoff in-process + **cascade parallèle** corrompt le tas natif
-Apron (`corrupted size vs prev_size`, scrabbly = 0 verdict). La cascade parallèle était
-pensée pour des JVM **forkées** (Apron isolé par processus) ; in-process les appels Apron
-natifs concurrents se court-circuitent. Fix committé (`2bb203b`) : sérialiser la cascade
-quand in-process est actif (les preuves in-process sont chaudes, le parallélisme ne servait
-qu'à masquer la latence du fork). scrabbly in-proc-seq = exit 0, 203/203, 0 UNKNOWN.
+**Crash résolu (cause exacte NON isolée)** : OBSERVÉ — handoff in-process + **cascade
+parallèle** ⟹ corruption du tas glibc (`corrupted size vs prev_size`, scrabbly = 0
+verdict) ; séquentiel ⟹ OK. HYPOTHÈSE (non prouvée) : ce n'est probablement PAS « Apron
+pas thread-safe » (NewPolka est réentrant avec un `Manager` par thread, et rati utilise
+bien `ThreadLocal` Polka). Cause n°1 suspectée = **interruption d'un thread en plein appel
+JNI** (la cascade // annule les tiers perdants via `Future.cancel(true)`/`shutdownNow` →
+`Thread.interrupt`, ce qui peut corrompre le natif en cours). Autres pistes : état GMP
+global, manager réellement partagé. Fix committé (`2bb203b`), correct quelle que soit la
+cause : sérialiser la cascade quand in-process est actif (preuves chaudes, le // ne masquait
+que la latence du fork). scrabbly in-proc-seq = exit 0, 203/203, 0 UNKNOWN.
+→ À TESTER : in-process + parallèle SANS annulation interruptive ; si le crash disparaît,
+c'est l'interruption (pas Apron) et on peut récupérer le parallélisme (Étape 1 « parallèle »).
 
-**RAM — objectif 2 Go NON atteint, mur architectural (mesuré sur scrabbly, §8 cap=8) :**
+**Mesure** : `benchmarks/measure.sh` (non-tracké) — scope cgroup-v2 transitoire,
+lit `memory.peak` (pic agrégé noyau de TOUT l'arbre : parent + forks + natif Apron/GMP,
+zéro échantillonnage). L'ancien échantillonnage `ps`/`VmHWM` à 1 s sous-comptait le
+multi-process fork de ~3 Go (ratait les enfants nés/morts entre deux tics) ; le VmHWM
+mono-process, lui, était fiable.
 
-| Config | RAM pic | wall | verdicts |
+**RAM — objectif 2 Go NON atteint, mur architectural (cgroup, scrabbly, §8 cap=8) :**
+
+| Config | RAM pic (cgroup) | wall | verdicts |
 |---|---|---|---|
-| fork parallèle (ancien défaut) | 11 809 Mo (arbre) | 367 s | 203/0 |
-| fork séquentiel | 3 821 Mo (arbre) | 528 s | 203/0 |
-| **in-proc séq (nouveau défaut)** | 5 358 Mo | 305 s | 203/0 |
+| fork parallèle (ancien défaut) | **14 716 Mo** | 350 s | 203/0 |
+| **in-proc séq (nouveau défaut)** | **5 272 Mo** | 290 s | 203/0 |
 | in-proc séq `-Xmx768m` | 1 307 Mo | — | **OOM tas Java** |
 | in-proc séq `-Xmx1536m` | 2 122 Mo | — | **OOM tas Java** |
+
+⟹ le nouveau défaut in-process est **2,8× plus léger ET plus rapide** que l'ancien
+fork-parallèle. (Anciens chiffres `ps` erronés retirés : fork// 11809→14716, fork-séq
+3821 non re-mesuré.)
 
 Le 2 Go est bloqué par **deux murs indépendants**, ni l'un ni l'autre côté backend
 (donc ELINA ne peut pas l'atteindre non plus) :
