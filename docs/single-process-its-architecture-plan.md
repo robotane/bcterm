@@ -87,18 +87,30 @@ Objet : invariants portés une fois.
 de preuve dominant : handoff objet typé zéro-texte (`RatiItsBridge` → `RankMain.proveExitCode(Its,start)`),
 verdict-neutre par construction (test de fidélité + `mvn test` 218/0/0).
 
-**Crash résolu (cause exacte NON isolée)** : OBSERVÉ — handoff in-process + **cascade
-parallèle** ⟹ corruption du tas glibc (`corrupted size vs prev_size`, scrabbly = 0
-verdict) ; séquentiel ⟹ OK. HYPOTHÈSE (non prouvée) : ce n'est probablement PAS « Apron
-pas thread-safe » (NewPolka est réentrant avec un `Manager` par thread, et rati utilise
-bien `ThreadLocal` Polka). Cause n°1 suspectée = **interruption d'un thread en plein appel
-JNI** (la cascade // annule les tiers perdants via `Future.cancel(true)`/`shutdownNow` →
-`Thread.interrupt`, ce qui peut corrompre le natif en cours). Autres pistes : état GMP
-global, manager réellement partagé. Fix committé (`2bb203b`), correct quelle que soit la
-cause : sérialiser la cascade quand in-process est actif (preuves chaudes, le // ne masquait
-que la latence du fork). scrabbly in-proc-seq = exit 0, 203/203, 0 UNKNOWN.
-→ À TESTER : in-process + parallèle SANS annulation interruptive ; si le crash disparaît,
-c'est l'interruption (pas Apron) et on peut récupérer le parallélisme (Étape 1 « parallèle »).
+**Crash : cause EXACTE isolée (2026-06-26, `0df46a3`)** = l'**annulation interruptive**,
+PAS la concurrence Apron. Sonde scrabbly (n=3 chacun, verdicts byte-identiques quand pas de
+crash) :
+
+| Config (in-process + cascade parallèle) | crash |
+|---|---|
+| `Future.cancel(true)` (interruptif) | **1 / 3** (SIGABRT, `corrupted size vs prev_size`) |
+| `Future.cancel(false)` (non-interruptif) | **0 / 3** |
+
+Preuve logique en bonus : `cancel(false)` laisse les tiers perdants tourner **jusqu'au bout**
+⟹ **plus** de concurrence Apron soutenue que la config qui crashe, et pourtant zéro crash.
+Donc les appels natifs concurrents NE sont PAS le danger (mon ancien « Apron pas thread-safe »
+est réfuté : NewPolka réentrant, `ThreadLocal` Polka). Le danger = `Thread.interrupt` (issu de
+`cancel(true)`) qui tombe sur un worker **en plein appel JNI**. Le crash n'était d'ailleurs
+atteignable **que par le flag de sonde** : en code livré, `rankParallel` n'est jamais exécuté
+en in-process (forcé séquentiel dès que in-process actif, `2bb203b`). Donc le défaut expédié
+est déjà sain ; `0df46a3` ne corrige que le commentaire trompeur (aucun changement de comportement,
+`cancel(true)` conservé pour le parallèle FORK où les espaces d'adressage séparés le rendent sûr).
+scrabbly in-proc-seq = exit 0, 203/203 (189 TE / 14 UNK).
+
+**Parallélisme in-process = abandonné (pas un manque, un non-besoin)** : la cascade // existait
+pour masquer la latence du **fork** ; en in-process les preuves sont **chaudes**, il n'y a pas de
+latence à masquer ⟹ le // n'apporte **aucun gain mesuré**. Récupérable plus tard via `cancel(false)`
+SI un gain temps est un jour mesuré, mais non poursuivi.
 
 **Mesure** : `benchmarks/measure.sh` (non-tracké) — scope cgroup-v2 transitoire,
 lit `memory.peak` (pic agrégé noyau de TOUT l'arbre : parent + forks + natif Apron/GMP,
