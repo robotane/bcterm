@@ -131,23 +131,108 @@ mono-process, lui, était fiable.
 fork-parallèle. (Anciens chiffres `ps` erronés retirés : fork// 11809→14716, fork-séq
 3821 non re-mesuré.)
 
-Le 2 Go est bloqué par **deux murs indépendants**, ni l'un ni l'autre côté backend
-(donc ELINA ne peut pas l'atteindre non plus) :
-1. **Rétention native de la phase d'export** ≈ 1,9 Go (= `parentHWM` du fork, la preuve
-   étant dans les enfants). C'est `MEM-01` : Apron natif non disposé pendant la
-   construction de l'ITS. Levier = dispose côté export bcterm OU cap §8 plus serré.
-2. **Construction LP d'UNE méthode grinder** > 1,5 Go de **tas Java** (lignes Rational,
-   cf. `proof_phase_lp_blowup_literature`). Sous heap-cap le natif EST récupéré par GC
-   (les objets de preuve sont morts dès le retour `int` de `proveExitCode`), mais ce
-   grinder fait OOM le tas. Le borner = cap structurel §8 → **change le verdict** (non
-   verdict-neutre). Le fork le contourne car le gros LP est bâti dans un enfant qui
-   meurt et libère.
+Le 2 Go est bloqué par **un seul mur** (les « deux murs indépendants » de la version
+précédente sont RÉFUTÉS par mesure — voir ci-dessous), côté ni backend (donc ELINA ne
+l'atteint pas non plus) ni natif :
 
-Conclusion : in-proc-séq = **plus rapide** (305 s) et crash-free, mais **5,4 Go** ; le
-2 Go verdict-neutre demande de disposer la phase d'export ET de réduire la construction
-LP du grinder (dette « build gras »), pas un flag ni un swap backend.
+**Décomposition mesurée 2026-06-26** (`measure.sh`, isolation export-only via
+`--acyclic-stats` qui `return` avant la preuve, `-Dbcterm.forkExport=never`, scrabbly) :
+
+| Sonde | RAM pic | note |
+|---|---|---|
+| export seul (tas défaut) | **5184 Mo** | = tout le pic du run complet (5272), la preuve n'ajoute que +88 Mo |
+| export seul `-Xmx1g` | 1535 Mo | **OOM tas Java** `FarkasRanking$Builder.dense:1019` |
+| `current` à la sortie | ~5 Mo | le natif Apron est **déjà disposé** (ApronScope + `unitSummary:426`) |
+
+⟹ le pic d'export est **≈ 4,5 Go de TAS Java** (la LP Farkas d'UN grinder densifiée en
+`Rational[next]`) **+ ~0,5 Go natif** (pas 1,9 Go). La rétention native est CLOSE par le
+travail dispose committé. La cause : la **clause-(6) « divergent-drop » lance des
+sous-preuves RaTI in-process PENDANT l'export** (`Main:230 → refineWithDivergentDrop →
+FarkasRanking.prove`), et l'une tombe sur un grinder dont `Builder.dense` gonfle chaque
+ligne creuse `Map<Integer,Rational>` en `Rational[next]` (next énorme) ⟹ OOM tas.
+
+Conclusion corrigée : **le « dispose côté export » est un levier MORT** (plafond ~0,5 Go
+natif, déjà géré par GC). Le mur RAM réel = la **LP dense Rational d'UN grinder sur le
+tas Java**, qui surgit dans l'export (via divergent-drop) ET dans la boucle de preuve —
+c'est le MÊME mur que la dette « build gras » (`proof_phase_lp_blowup_literature`).
+
+**Localisation finale (mesurée 2026-06-26, scrabbly) :**
+- export sans divergent-drop = **1421 Mo** ; run complet sans divergent-drop = **5225 Mo**
+  ⟹ le grinder est dans la **boucle de preuve principale**, pas seulement le divergent-drop
+  ⟹ **forker le seul divergent-drop ne réduit PAS le pic** (la boucle le rejoue in-process).
+- `-Dbcterm.timeMethods` : les méthodes les plus lourdes sont prouvées **TERMINATES**
+  (Board.moveSelectedPieceTo 18,6 s, BaseActor.loadAnimationFromFiles 16,8 s,
+  getValidMovesFromOff 9,4 s) ⟹ **les borner par budget COÛTE des verdicts** (pas verdict-neutre).
+- Le fork **ne réduit pas le pic** : la LP de 4,5 Go est celle d'**une seule** méthode dure ;
+  in-process le pic = base 0,7 Go + 4,5 ; fork-séq le pic = parent tenant l'ITS 1,4 Go +
+  enfant 4,5 ⟹ ≥ in-process (d'où fork// mesuré à 14,7 Go, pire). Le fork évite l'OOM-**tas**
+  (chaque enfant son tas, l'OS récupère), pas le **pic** whole-tree.
+
+⟹ **STOP sur la cible 2 Go.** Aucun levier verdict-neutre à faible risque ne l'atteint :
+le pic est la LP exacte-rationnelle dense d'une méthode légitimement dure et **prouvée
+TERMINATES**. Le seul angle verdict-neutre résiduel est une **LP creuse** (consommer la
+`Map<Integer,Rational>` sans densifier — même programme linéaire, mêmes verdicts, RAM ET
+temps ↓), mais c'est un **refactor du simplexe rationnel exact correctness-critical**
+(byte-identité CeTA dépend de la séquence de pivots ; fill-in de Bareiss peut redensifier)
+⟹ **travail différé à entreprendre délibérément, PAS en autonomie**. Plancher livré =
+in-proc-séq **290 s / 5,2 Go**, crash-free, 2,8× plus léger ET plus rapide que l'ancien
+fork// — c'est la config par défaut expédiée.
+
+### Étape 2 — NO-GO mesuré (2026-06-26)
+
+Avant de coder le seed, on a mesuré son **plafond absolu** : Kitten FORK, invariants
+forcés OFF (`-Drati.invariantMaxLocations=1`) vs ON (défaut), A/B back-to-back même machine.
+
+| Config | wall | TERMINATES | UNKNOWN | RAM pic (cgroup) |
+|---|---|---|---|---|
+| invariants **OFF** | **1493,9 s** | 693 | 84 | 10 899 Mo |
+| invariants **ON** | **1629,5 s** | 693 | 84 | 10 724 Mo |
+
+Deux faits, tous deux contre l'étape 2 :
+1. **Δverdict = 0 sur Kitten** : les invariants n'achètent **aucune** preuve (693/84
+   identiques). Les 2 verdicts qu'ils gagnent (`KnapsackDP.consoleDisplay`, `Nested.main`,
+   mesurés par sonde corpus) sont hors-Kitten.
+2. **Δwall = +135,6 s pour ON** (un coût, pas un gain) = coût TOTAL de la passe
+   recalculée from-scratch sur Kitten ≈ **9 %** du wall (pas les 53 % d'un autre contexte).
+
+Le seed ne peut récupérer qu'une **fraction** de ces 136 s (il supprime le résidu
+déjà-couvert, pas le calcul du résidu), il **ajoute** un coût d'export (matérialiser les
+états forward `in` de `ReturnSummaries.unitSummary`, jetés aujourd'hui), et il porte le
+**risque de fausse prémisse Farkas (lying YES)** : un invariant bcterm faux mappé sur les
+formels rati = verdict non-sound. Échanger ce risque contre une fraction de 9 % pour
+**zéro verdict** sur la cible ⟹ **STOP, on garde le fallback recompute** (conforme à la
+règle « toute dérive ⇒ STOP »). Localisation technique conservée pour mémoire : la
+duplication n'est PAS `PLPolyhedron` (relations de transition Def 29) mais le point-fixe
+forward par-méthode `ReturnSummaries.unitSummary` (`Map<BasicBlock,PLPolyhedron> in`,
+widening aux têtes de boucle) qui calcule puis **jette** les états forward par-bloc — seul
+candidat mappable sainement (projeter sur sorties + renommer `lo_k→LI_k`/`so_k→SI_k`).
+
+### Jambe A (mono-process) — GAIN KITTEN MESURÉ (2026-06-26)
+
+Validation directe de la thèse du doc : FORK vs INPROC back-to-back même machine,
+même régime de charge (absolus gonflés ~2× par la contention système → ratio seul lisible).
+
+| Config | wall | RAM pic (cgroup) | TERMINATES | UNKNOWN |
+|---|---|---|---|---|
+| FORK | 1615 s | 10 418 Mo | 693 | 83 |
+| **INPROC** | **1155 s** | **5 867 Mo** | 693 | 83 |
+| **Δ** | **−28,5 %** | **−44 %** | **=** | **=** |
+
+Le mono-process (deltas 1+2, livrés) **n'est PAS neutre** : −28,5 % temps ET −44 % RAM,
+**byte-identique**. Acquis. Mais 1155 s ≫ ~240 s Julia : le résidu est le **travail de
+preuve** (le monolithe LP Farkas dense, `FarkasRanking:1007` / `LinearProgram:252`,
+~850×1600). ⚠️ Absolus contaminés par la charge — réétalonner **au repos** avant toute
+conclusion chiffrée vs Julia (le 796 s doc = ce même ordinateur au repos, pas « machine lente »).
+
+**Prochain levier = décomposition SCC / rank-and-remove** (forme KoAT/Julia : ranker un
+sous-ensemble, retirer les transitions strictement orientées, récurser ; chaque LP reste
+petite → taille temps ET RAM résiduelle, verdict-neutre, garde-fou byte-id CeTA). Détail
+des 4 jambes (A acquise, B=#1 décomposition, C variables-libres-sans-split = risque byte-id,
+D dispose-in-rati) dans le handoff de la branche `julia-shape-proof`.
 
 ## Comment démarrer la nouvelle discussion
-> « Reprends le plan `docs/single-process-its-architecture-plan.md`. Commence par
-> l'Étape 0 (retour baseline FORK), puis l'Étape 1 (handoff objet typé, zéro texte,
-> worker-pool + dispose). Gate verdict-neutre avant toute mesure. »
+> « Reprends le plan `docs/single-process-its-architecture-plan.md`. Jambe A
+> (mono-process) acquise et mesurée. Crée la branche `julia-shape-proof` depuis
+> `single-process-its` et attaque la jambe B (décomposition SCC) : commence par
+> l'étape 0 lecture-seule (localiser où la LP monolithique se forme dans la cascade
+> rati), propose le design AVANT de coder, gate byte-id CeTA avant toute mesure. »
