@@ -63,7 +63,27 @@ public final class RatiItsBridge {
      */
     public static fr.univreunion.rati.its.IntegerTransitionSystem toRati(
             IntegerTransitionSystem bc, String startFunctor) {
-        Set<String> reachable = reachableFrom(bc, startFunctor);
+        return toRati(bc, startFunctor, java.util.Collections.<String>emptySet());
+    }
+
+    /**
+     * As {@link #toRati(IntegerTransitionSystem, String)}, but stops the reachable-set
+     * traversal at the entry functors in {@code cutEntries} — the entries of callees
+     * already proved <em>unconditionally</em> terminating (the bottom-up summary order,
+     * {@code -Dbcterm.bottomUpSummary}). The call edge into such a callee is kept (its
+     * entry becomes a dangling target-only sink, trivially terminating), but the callee's
+     * body — its locations and loops — is excluded, exactly as cTI's clause-(6) divergent
+     * drop excludes a universally-terminating callee's divergent subsystem. Sound: a
+     * proven-terminating callee can never cause the caller to diverge, so its body
+     * contributes only rankable sub-SCCs the caller does not need re-ranked, and removing
+     * them cannot turn a TERMINATES into UNKNOWN (it only shrinks the SCC set). This is the
+     * relational-summary cut of TOPLAS2010 §7.3 applied at proof time: the caller already
+     * carries the callee's input→output summary on its continuation edge (Def 51), so the
+     * inlined body is redundant for the caller's own termination.
+     */
+    public static fr.univreunion.rati.its.IntegerTransitionSystem toRati(
+            IntegerTransitionSystem bc, String startFunctor, Set<String> cutEntries) {
+        Set<String> reachable = reachableFrom(bc, startFunctor, cutEntries);
         List<String> stateVars = stateVariables(bc, startFunctor);
 
         // The reachable transitions in printed order = the order KoatParser reads them.
@@ -165,6 +185,17 @@ public final class RatiItsBridge {
 
     /** Location names reachable from {@code start} by following transitions (cf. KoatPrinter). */
     private static Set<String> reachableFrom(IntegerTransitionSystem its, String start) {
+        return reachableFrom(its, start, java.util.Collections.<String>emptySet());
+    }
+
+    /**
+     * As {@link #reachableFrom(IntegerTransitionSystem, String)}, but does not traverse
+     * <em>into</em> any functor in {@code cut}: a transition to a cut functor is followed
+     * no further (the cut functor is added so it remains a sized target-only sink, but its
+     * own outgoing edges — the callee body — are never explored). With an empty cut this is
+     * identical to the unparameterised form, hence byte-identical on the default path.
+     */
+    private static Set<String> reachableFrom(IntegerTransitionSystem its, String start, Set<String> cut) {
         Map<String, List<ItsTransition>> bySource = new LinkedHashMap<String, List<ItsTransition>>();
         for (ItsTransition t : its.transitions()) {
             List<ItsTransition> out = bySource.get(t.source().name());
@@ -176,7 +207,9 @@ public final class RatiItsBridge {
         seen.add(start);
         q.add(start);
         while (!q.isEmpty()) {
-            List<ItsTransition> out = bySource.get(q.poll());
+            String cur = q.poll();
+            if (cut.contains(cur) && !cur.equals(start)) continue;   // sink: do not enter the callee body
+            List<ItsTransition> out = bySource.get(cur);
             if (out == null) continue;
             for (ItsTransition t : out) if (seen.add(t.target().name())) q.add(t.target().name());
         }

@@ -59,6 +59,15 @@ public final class ItsExporter {
          */
         public transient BuildState state;
 
+        /**
+         * Location functor → owning method {@code presentationName()}, across ALL contexts
+         * (every fragment claims the locations it emits). Authoritative ownership — not
+         * derivable by parsing the functor, whose method-name segment can itself contain
+         * underscores. Used by the bottom-up summary order ({@code -Dbcterm.bottomUpSummary})
+         * to build the method call graph and the per-method cut set. Inert otherwise.
+         */
+        public Map<String, String> methodByLocation = Collections.emptyMap();
+
         Result(IntegerTransitionSystem its, Map<String, String> entryByMethod,
                 Map<String, String> guaranteedEntryByMethod) {
             this.its = its;
@@ -309,9 +318,13 @@ public final class ItsExporter {
         long tBuild = System.nanoTime();
         // Deterministic merge in method iteration order — reproduces the sequential
         // insertion order of every location and transition, hence byte-identical output.
+        Map<String, String> methodByLocation = new LinkedHashMap<String, String>();
         for (Fragment f : fragments) {
             if (f == null || f.failed) continue;
-            for (fr.univreunion.bcterm.its.ItsLocation l : f.its.locations()) its.addLocation(l);
+            for (fr.univreunion.bcterm.its.ItsLocation l : f.its.locations()) {
+                its.addLocation(l);
+                if (f.methodName != null) methodByLocation.put(l.name(), f.methodName);
+            }
             for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions()) its.addTransition(t);
             if (f.sink != null && candidateSink != null) candidateSink.addAll(f.sink);
             if (f.entryKey != null) entryByMethod.put(f.entryKey, f.entryFunctor);
@@ -335,6 +348,7 @@ public final class ItsExporter {
                         + (tEnd - tFrame) * ms, !freshState);
         }
         Result r = new Result(its, entryByMethod, guaranteedEntryByMethod);
+        r.methodByLocation = methodByLocation;
         r.state = st;
         return r;
     }
@@ -359,6 +373,7 @@ public final class ItsExporter {
         final Set<String> sink;
         boolean failed;
         String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
+        String methodName;   // owning method presentationName (for methodByLocation)
         Fragment(boolean collectingSink) {
             this.sink = collectingSink ? new LinkedHashSet<String>() : null;
         }
@@ -372,6 +387,7 @@ public final class ItsExporter {
             Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries,
             Set<String> droppableCallees, boolean collectingSink) {
         Fragment frag = new Fragment(collectingSink);
+        frag.methodName = method.presentationName();
         List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
         Collections.sort(ordered);
         try {

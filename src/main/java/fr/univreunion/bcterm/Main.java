@@ -13,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import fr.univreunion.bcterm.clp.BottomUpCallOrder;
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ExportOptions;
 import fr.univreunion.bcterm.clp.ItsExporter;
@@ -120,6 +121,22 @@ public final class Main {
             System.exit(66);
         }
 
+        // The bottom-up summary cut (proof-time, applied in RatiItsBridge) removes a
+        // terminating callee's whole body from every caller's reachable ITS, which
+        // subsumes the clause-(6) divergent drop for the in-process proof. So when the
+        // cut is active and nothing consumes the *exported* ITS directly, the drop's
+        // O(callees) certification proofs are pure waste and are skipped — measured
+        // -207s / -1.1 GB on Kitten with byte-identical verdicts (693/83). The drop is
+        // kept whenever the exported ITS is itself a consumer (koat dump / certify /
+        // cross-check / complexity): there the cut does not apply, so CeTA stays
+        // byte-identical. Computed here (before the export-fork branch) so the parent,
+        // the in-process path, and the forked child all agree. Default OFF: with
+        // bottom-up disabled this equals divergentDrop, i.e. unchanged behaviour.
+        final boolean bottomUp = (backend == Backend.RANKING || backend == Backend.PORTFOLIO)
+                && Boolean.getBoolean("bcterm.bottomUpSummary");
+        final boolean dropAtExport = PolyClpRelationBuilder.divergentDrop
+                && !(bottomUp && !dumpKoat && !certify && !crossCheck && !complexity && !acyclicStats);
+
         // -Dbcterm.timeMethods also reports coarse PHASE wall-clock (load / ITS
         // export / verdict loop) to stderr — the per-method ranking timing alone
         // misses the dominant cost, which at whole-jar scale is the ReturnSummaries
@@ -142,7 +159,7 @@ public final class Main {
         if (forkOut != null) {
             long __tChildExp0 = System.nanoTime();
             ItsExporter.Result r;
-            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+            if (dropAtExport && RatiProver.isAvailable()) {
                 // Collect drop candidates DURING the initial export (sink threaded in),
                 // so the refinement reuses them instead of re-running the fixpoint.
                 java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
@@ -220,8 +237,8 @@ public final class Main {
             // terminating never diverges, so its divergent edge is infeasible and removed,
             // letting a straight-line caller (Diff.main) rank — runs inside whichever path.
             if (shouldForkExport(program)) {
-                its = forkItsExport(args, program);
-            } else if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+                its = forkItsExport(args, program, dropAtExport);
+            } else if (dropAtExport && RatiProver.isAvailable()) {
                 // Harvest drop candidates in the same export that builds the ITS (sink
                 // threaded in), so refineWithDivergentDrop reuses them rather than running
                 // a second full ReturnSummaries fixpoint just to collect the set.
@@ -360,8 +377,36 @@ public final class Main {
             t.setDaemon(true);
             return t;
         });
+        // Bottom-up relational-summary cut (-Dbcterm.bottomUpSummary, default OFF): prove
+        // methods callees-first and, once a method is UNCONDITIONALLY proved terminating,
+        // exclude its body from every later caller's reachable ITS (its input→output summary
+        // already rides the caller's continuation edge; the inlined body only re-ranks loops
+        // already shown to terminate). Eliminates the O(methods × program) invariant/SCC
+        // redundancy of whole-program inlining (cf. BottomUpCallOrder). The cut set grows as
+        // the loop descends; it is shared (live) with the RatiProver, set once below.
+        // (bottomUp is computed once just after argument parsing — see dropAtExport.)
+        java.util.Set<String> cutEntries = bottomUp ? new java.util.HashSet<String>() : null;
+        BottomUpCallOrder order = null;
+        java.util.List<Method> proofOrder;
+        if (bottomUp) {
+            order = BottomUpCallOrder.from(its.its, its.methodByLocation);
+            java.util.Map<String, Method> byName = new java.util.LinkedHashMap<String, Method>();
+            for (Method m : program.getMethods().values()) byName.put(m.presentationName(), m);
+            proofOrder = new java.util.ArrayList<Method>(byName.size());
+            java.util.Set<Method> placed = new java.util.HashSet<Method>();
+            for (String name : order.order()) {
+                Method m = byName.get(name);
+                if (m != null && placed.add(m)) proofOrder.add(m);
+            }
+            for (Method m : program.getMethods().values()) if (placed.add(m)) proofOrder.add(m);
+            rati.setCutEntries(cutEntries);
+            if (Boolean.getBoolean("bcterm.ratiDebug"))
+                System.err.println("[Main] bottom-up summary cut ENGAGED: " + proofOrder.size() + " methods");
+        } else {
+            proofOrder = new java.util.ArrayList<Method>(program.getMethods().values());
+        }
         try {
-        for (Method m : program.getMethods().values()) {
+        for (Method m : proofOrder) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
             anyResult = true;
 
@@ -483,9 +528,19 @@ public final class Main {
                 System.err.printf("[timeMethod] %.1f %s %s%n",
                         (System.nanoTime() - __t0) / 1e6, result, m.displayName());
             }
+            // Once UNCONDITIONALLY proved terminating, this method's body may be cut from
+            // every later caller's reachable ITS. Only the unconditional verdict qualifies:
+            // a conditional (acyclic-input) proof does not hold at a possibly-cyclic call
+            // site, so cutting it there would be unsound. The set is mutated in place and
+            // read live by RatiProver (already handed it above); the bottom-up order
+            // guarantees a callee is added before any of its callers is proved.
+            if (bottomUp && result == TerminationResult.TERMINATES && !conditional) {
+                cutEntries.addAll(order.entryFunctors(m.presentationName()));
+            }
         }
         } finally {
             cascadePool.shutdownNow();
+            if (bottomUp) rati.setCutEntries(null);   // do not leak the cut into post-loop proofs
         }
 
         if (timePhases) {
@@ -1294,7 +1349,7 @@ public final class Main {
      * benefit). A modest child heap (-Dbcterm.forkExportXmx) can be set to make GC — and
      * thus Apron's Cleaner — keep pace with allocation.
      */
-    private static ItsExporter.Result forkItsExport(String[] args, Program program) {
+    private static ItsExporter.Result forkItsExport(String[] args, Program program, boolean dropAtExport) {
         File tmp = null;
         try {
             tmp = File.createTempFile("bcterm-its", ".ser");
@@ -1352,7 +1407,7 @@ public final class Main {
         } catch (Exception ex) {
             System.err.println("[BCTerm] ITS-export subprocess failed (" + ex
                     + ") — falling back to in-process export");
-            if (PolyClpRelationBuilder.divergentDrop && RatiProver.isAvailable()) {
+            if (dropAtExport && RatiProver.isAvailable()) {
                 java.util.Set<String> candidates = new java.util.LinkedHashSet<String>();
                 ItsExporter.Result r =
                         ItsExporter.export(program, java.util.Collections.<String>emptySet(), candidates);

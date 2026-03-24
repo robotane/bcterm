@@ -107,6 +107,36 @@ public final class RatiProver {
     private static final int RC_TIMEOUT = -1;   // process killed at the cap (→ UNKNOWN / not NT)
     private static final int RC_ERROR   = -2;   // infrastructure failure (never cached)
 
+    // Bottom-up summary cut (-Dbcterm.bottomUpSummary): the entry functors of callees
+    // already proved UNCONDITIONALLY terminating, whose bodies the in-process bridge may
+    // exclude from this method's reachable ITS (see RatiItsBridge#toRati). Set per method
+    // by Main's bottom-up verdict loop before each prove; empty = no cut (byte-identical).
+    // The verdict loop is sequential over methods (only a single method's ranking tiers run
+    // in parallel, all sharing this same cut), so a volatile field is race-free here.
+    private volatile java.util.Set<String> cutEntries = java.util.Collections.emptySet();
+
+    /** Sets the bottom-up summary cut for the next method's proofs (null = none). */
+    public void setCutEntries(java.util.Set<String> c) {
+        this.cutEntries = (c == null) ? java.util.Collections.<String>emptySet() : c;
+    }
+
+    // -Dbcterm.proofSplit: split the per-method in-process proof wall into the bcterm→rati
+    // bridge (toRati: ITS translation + reachable BFS) vs the rati engine (proveExitCode:
+    // invariants + ranking tiers). Locates the ~253s that tier timing leaves unaccounted.
+    private static final boolean PROOF_SPLIT = Boolean.getBoolean("bcterm.proofSplit");
+    private static final java.util.concurrent.atomic.AtomicLong BRIDGE_NS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong ENGINE_NS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong PROOF_N =
+            new java.util.concurrent.atomic.AtomicLong();
+    static {
+        if (PROOF_SPLIT) Runtime.getRuntime().addShutdownHook(new Thread(() ->
+                System.err.println(String.format(
+                        "[proofSplit] bridge(toRati)=%.1fs engine(proveExitCode)=%.1fs n=%d",
+                        BRIDGE_NS.get() / 1e9, ENGINE_NS.get() / 1e9, PROOF_N.get()))));
+    }
+
     public String name() { return "RaTI"; }
 
     /** The RaTI jar ({@code solvers/rati/target/rati.jar}, overridable via {@code -Dbcterm.ratiJar}). */
@@ -261,8 +291,20 @@ public final class RatiProver {
      */
     private Integer tryInProcess(IntegerTransitionSystem bcIts, String entry) {
         try {
+            if (PROOF_SPLIT) {
+                long t0 = System.nanoTime();
+                fr.univreunion.rati.its.IntegerTransitionSystem rIts =
+                        RatiItsBridge.toRati(bcIts, entry, cutEntries);
+                long t1 = System.nanoTime();
+                Integer rc = fr.univreunion.rati.rank.RankMain.proveExitCode(rIts, RatiItsBridge.INIT);
+                long t2 = System.nanoTime();
+                BRIDGE_NS.addAndGet(t1 - t0);
+                ENGINE_NS.addAndGet(t2 - t1);
+                PROOF_N.incrementAndGet();
+                return rc;
+            }
             fr.univreunion.rati.its.IntegerTransitionSystem rIts =
-                    RatiItsBridge.toRati(bcIts, entry);
+                    RatiItsBridge.toRati(bcIts, entry, cutEntries);
             if (Boolean.getBoolean("bcterm.ratiDebug") && IN_PROC_SEEN.compareAndSet(false, true))
                 System.err.println("[RaTI] in-process object handoff ENGAGED");
             return fr.univreunion.rati.rank.RankMain.proveExitCode(rIts, RatiItsBridge.INIT);
