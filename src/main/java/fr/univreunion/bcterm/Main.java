@@ -137,6 +137,20 @@ public final class Main {
         final boolean dropAtExport = PolyClpRelationBuilder.divergentDrop
                 && !(bottomUp && !dumpKoat && !certify && !crossCheck && !complexity && !acyclicStats);
 
+        // Lazy supporting invariants (RaTI): the bottom-up cut leaves a residue of
+        // genuinely hard SCCs, so computing the Apron invariant fixpoint eagerly for
+        // every method's reachable graph wastes it on the easy mass — measured 92.7s
+        // over 198 fixpoints of which a proof actually needed only 28. RaTI's lazy path
+        // ranks once without invariants and pays the fixpoint only for an SCC left
+        // unranked. Coupled to the bottom-up opt-in (validated together: Kitten engine
+        // -78s byte-identical 693/83, 0 corpus divergence). CeTA is unaffected: the
+        // certificate comes from the forked `rati.jar --cpf` child (CetaProver), a
+        // separate process that does not inherit this property and keeps the eager,
+        // byte-stable path. Set on the parent JVM, before any in-process proof loads
+        // FarkasRanking; an explicit -Drati.lazyInvariants=false still overrides.
+        if (bottomUp && System.getProperty("rati.lazyInvariants") == null)
+            System.setProperty("rati.lazyInvariants", "true");
+
         // -Dbcterm.timeMethods also reports coarse PHASE wall-clock (load / ITS
         // export / verdict loop) to stderr — the per-method ranking timing alone
         // misses the dominant cost, which at whole-jar scale is the ReturnSummaries
