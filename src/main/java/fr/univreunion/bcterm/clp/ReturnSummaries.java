@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -216,19 +217,58 @@ public final class ReturnSummaries {
         Map<String, Unit> unitByFunctor = new LinkedHashMap<String, Unit>();
         for (Unit unit : units) unitByFunctor.put(unit.functor, unit);
         Map<String, Set<String>> dependents = new HashMap<String, Set<String>>();
+        // forward.get(f) = the intra-table callee units f reads — the reverse of dependents.
+        // Kept to seed the worklist in reverse-topological (callees-first) order below.
+        Map<String, Set<String>> forward = new LinkedHashMap<String, Set<String>>();
         Set<String> universalDependents = new LinkedHashSet<String>();   // re-run on ANY change (dep scan failed)
         for (Unit unit : units) {
             Set<String> deps = collectDeps(unit, resolver);
             if (deps == null) { universalDependents.add(unit.functor); continue; }
+            Set<String> fwd = new LinkedHashSet<String>();
             for (String dep : deps) {
-                if (unitByFunctor.containsKey(dep))   // only intra-table edges propagate change
+                if (unitByFunctor.containsKey(dep)) {  // only intra-table edges propagate change
                     dependents.computeIfAbsent(dep, k -> new LinkedHashSet<String>()).add(unit.functor);
+                    fwd.add(dep);
+                }
+            }
+            forward.put(unit.functor, fwd);
+        }
+
+        // Reverse-topological seed order: process a unit's callees before the unit, so each
+        // acyclic unit settles in one pass instead of being re-woken each time a callee rises
+        // from bottom. Computed as an iterative DFS post-order over the forward graph (a node
+        // is appended after all its callees), which lists callees first; iterative to stay safe
+        // on deep call chains. Cycles are entered once and the worklist resolves the remaining
+        // intra-SCC ascent. Units whose dep scan failed read every summary, so they are seeded
+        // last. This reorders ONLY the initial seed — chaotic iteration with widening converges
+        // to the SAME least fixpoint regardless of visit order, so every summary, the exported
+        // ITS, and every verdict are byte-identical; this trades re-evaluations for nothing else.
+        List<String> seedOrder = new ArrayList<String>(units.size());
+        Set<String> visited = new HashSet<String>();
+        for (Unit unit : units) {
+            String root = unit.functor;
+            if (!forward.containsKey(root) || !visited.add(root)) continue;
+            Deque<String> stack = new ArrayDeque<String>();
+            Deque<Iterator<String>> iters = new ArrayDeque<Iterator<String>>();
+            stack.push(root); iters.push(forward.get(root).iterator());
+            while (!stack.isEmpty()) {
+                Iterator<String> it = iters.peek();
+                boolean descended = false;
+                while (it.hasNext()) {
+                    String w = it.next();
+                    if (forward.containsKey(w) && visited.add(w)) {
+                        stack.push(w); iters.push(forward.get(w).iterator());
+                        descended = true; break;
+                    }
+                }
+                if (!descended) { seedOrder.add(stack.pop()); iters.pop(); }
             }
         }
+        seedOrder.addAll(universalDependents);   // depend on everything → seed after the rest
 
         Deque<String> work = new ArrayDeque<String>();
         Set<String> inWork = new LinkedHashSet<String>();
-        for (Unit unit : units) { work.add(unit.functor); inWork.add(unit.functor); }
+        for (String f : seedOrder) { work.add(f); inWork.add(f); }
         boolean converged = true;
         long budget = (long) MAX_OUTER * Math.max(1, units.size());   // same worst-case bound as round-robin
         // Optional native-memory pacing. Each unitSummary allocates many transient Apron
