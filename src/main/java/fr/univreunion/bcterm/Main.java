@@ -879,20 +879,25 @@ public final class Main {
         // per-call timeout, so the budget never shortens a leaf — it only declines to begin
         // new work once the method has spent its allotment.
         if (deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) return TerminationResult.UNKNOWN;
-        // Tier-1 of the "pure Julia" cascade: the cheap, no-Apron
-        // size-change test runs IN-PROCESS on the ITS we already hold, so an SCT-provable
-        // method is discharged WITHOUT spawning the RaTI JVM + loading Apron — the dominant
-        // per-method cost at scale. Opt-in (-Dbcterm.sctFirst), default OFF until the corpus
-        // sweep + CeTA bars are clean. Sound: SCT only returns true for genuine termination,
-        // a NO falls through to RaTI unchanged. Verdict is the same TERMINATES RaTI would
-        // emit; CeTA certification runs its own --cpf RaTI path and is unaffected.
-        if (SCT_FIRST && SizeChangeTermination.proves(its.its, entry))
-            return TerminationResult.TERMINATES;
         // Object handoff: hand RaTI the ITS we already hold as a typed object (no KoAT
         // text, no forked JVM by default). Verdict-identical to the fork; falls back to
         // forking the KoAT file on any in-process infrastructure failure (see
         // RatiProver#prove(IntegerTransitionSystem, String, int)).
-        return rati.prove(its.its, entry, 0);
+        TerminationResult r = rati.prove(its.its, entry, 0);
+        // Size-change termination as a LAST-RESORT FALLBACK (was a pre-filter; -Dbcterm.sctFirst,
+        // default on). The no-Apron disjunctive SCT test is occasionally more precise than RaTI's
+        // polyhedral envelope, so it recovers a method the engine leaves UNKNOWN (verdict-identical
+        // coverage to running it first — the union of proved methods is the same either way). It is
+        // a FALLBACK, not a pre-filter, because under the in-process engine the per-method cost SCT
+        // was meant to avoid (forking a RaTI JVM + loading Apron) no longer exists, while SCT's own
+        // size-change closure is PSPACE on a dense SCC — so pre-filtering EVERY method paid that
+        // closure on the whole easy mass to recover one hard verdict (measured: Kitten −129s wall as
+        // a fallback, with 693/83 unchanged). Running it only on the engine's UNKNOWNs keeps the
+        // coverage and drops the cost. Sound: SCT only ever returns true for genuine termination.
+        if (r != TerminationResult.TERMINATES && SCT_FIRST
+                && SizeChangeTermination.proves(its.its, entry))
+            return TerminationResult.TERMINATES;
+        return r;
     }
 
     /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */

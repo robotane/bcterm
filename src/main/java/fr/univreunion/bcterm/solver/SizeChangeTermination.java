@@ -86,23 +86,34 @@ public final class SizeChangeTermination {
 
     // ------------------------------------------------------------- SCG model
 
-    /** A size-change graph for a call {@code src(x⃗) -> tgt(y⃗)}: arcs x_i ⇒ y_j. */
+    /**
+     * A size-change graph for a call {@code src(x⃗) -> tgt(y⃗)}: arcs x_i ⇒ y_j.
+     *
+     * <p>Identity is the content (src, tgt, matrix): the closure dedups graphs by this.
+     * Hash/equals are computed directly over the byte matrix — no per-graph {@code String}
+     * key — which was the dominant closure cost (the {@code StringBuilder.append} hot spot).
+     * The dedup SET is byte-identical to the old string-keyed map, so verdicts are unchanged.
+     */
     private static final class Scg {
         final String src, tgt;
         final byte[][] m;
         final int ni, nj;
-        private String key;
+        final int hash;
         Scg(String src, String tgt, byte[][] m) {
             this.src = src; this.tgt = tgt; this.m = m;
             this.ni = m.length; this.nj = ni == 0 ? 0 : m[0].length;
+            int h = src.hashCode();
+            h = 31 * h + tgt.hashCode();
+            for (byte[] row : m) for (byte v : row) h = 31 * h + v;
+            this.hash = h;
         }
-        String key() {
-            if (key == null) {
-                StringBuilder sb = new StringBuilder(src).append('|').append(tgt).append('|');
-                for (byte[] row : m) for (byte v : row) sb.append((char) ('0' + v));
-                key = sb.toString();
-            }
-            return key;
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Scg)) return false;
+            Scg b = (Scg) o;
+            return hash == b.hash && ni == b.ni && nj == b.nj
+                    && src.equals(b.src) && tgt.equals(b.tgt) && sameMatrix(this, b);
         }
     }
 
@@ -143,11 +154,11 @@ public final class SizeChangeTermination {
      * (sound punt).
      */
     private static boolean decide(List<Scg> base) {
-        Map<String, Scg> all = new LinkedHashMap<String, Scg>();
+        Set<Scg> all = new HashSet<Scg>();
         Map<String, List<Scg>> bySrc = new HashMap<String, List<Scg>>();
         Map<String, List<Scg>> byTgt = new HashMap<String, List<Scg>>();
         Deque<Scg> work = new ArrayDeque<Scg>();
-        for (Scg g : base) if (all.putIfAbsent(g.key(), g) == null) { index(g, bySrc, byTgt); work.add(g); }
+        for (Scg g : base) if (all.add(g)) { index(g, bySrc, byTgt); work.add(g); }
 
         long start = System.currentTimeMillis();
         while (!work.isEmpty()) {
@@ -162,7 +173,7 @@ public final class SizeChangeTermination {
             for (Scg h : postA) add(compose(g, h), all, bySrc, byTgt, work);
         }
 
-        for (Scg g : all.values()) {
+        for (Scg g : all) {
             if (!g.src.equals(g.tgt)) continue;
             if (!sameMatrix(g, compose(g, g))) continue;   // idempotent only
             boolean strictThread = false;
@@ -173,9 +184,9 @@ public final class SizeChangeTermination {
         return true;
     }
 
-    private static void add(Scg g, Map<String, Scg> all, Map<String, List<Scg>> bySrc,
+    private static void add(Scg g, Set<Scg> all, Map<String, List<Scg>> bySrc,
             Map<String, List<Scg>> byTgt, Deque<Scg> work) {
-        if (all.putIfAbsent(g.key(), g) == null) { index(g, bySrc, byTgt); work.add(g); }
+        if (all.add(g)) { index(g, bySrc, byTgt); work.add(g); }
     }
 
     private static void index(Scg g, Map<String, List<Scg>> bySrc, Map<String, List<Scg>> byTgt) {
