@@ -31,6 +31,7 @@ import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
 import fr.univreunion.bcterm.solver.RatiProver;
+import fr.univreunion.bcterm.solver.TerminationReport;
 import fr.univreunion.bcterm.solver.SizeChangeTermination;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
@@ -349,6 +350,23 @@ public final class Main {
                 ? ItsReachability.locationsReachingCycle(its.its)
                 : java.util.Collections.<String>emptySet();
 
+        // Grouped end-of-run termination report (-Dbcterm.report=true): an opt-in, generic
+        // presentation of the same per-method verdicts, sorted into the four ProofKind
+        // buckets. Accumulated as the verdict loop runs; printed after it. The per-method
+        // [BCTerm] lines are untouched, so nothing the gate scripts parse changes.
+        boolean report = Boolean.getBoolean("bcterm.report");
+        java.util.List<ReportFact> reportFacts =
+                report ? new java.util.ArrayList<ReportFact>() : null;
+        // The set of method functor bases that OWN an on-cycle location. Ownership is the
+        // location's own block functor base (longest-match, like TerminationReporter), NOT
+        // ItsExporter.methodByLocation: a callee specialised for a call site (e.g.
+        // b_gcd_1__nc…) is attributed there to the CALLER, which would wrongly credit the
+        // caller (main) with the callee's (gcd's) loop. The functor base b_gcd_… names the
+        // real owner regardless of the call-site specialisation tag.
+        Set<String> cycleOwnerBases = report
+                ? cycleOwnerBases(ItsReachability.locationsOnCycle(its.its), program)
+                : java.util.Collections.<String>emptySet();
+
         boolean anyResult = false;
         long __tLoop0 = System.nanoTime();
         // Pool for the parallel ranking cascade (rankParallel): tier 1, tier 2 and every
@@ -431,6 +449,8 @@ public final class Main {
                 System.out.printf("[BCTerm] %s : %s  (%s)%n",
                         m.displayName(),
                         TerminationResult.UNKNOWN, m.getUnsupportedReason());
+                if (report) reportFacts.add(new ReportFact(
+                        m, TerminationReport.Bucket.MIGHT_NOT, "unmodelled opcode"));
                 continue;
             }
 
@@ -440,6 +460,8 @@ public final class Main {
                 if (entryLoc != null && !reachesCycle.contains(entryLoc)) {
                     System.out.printf("[BCTerm] %s : %s  (via acyclic)%n",
                             m.displayName(), TerminationResult.TERMINATES);
+                    if (report) reportFacts.add(new ReportFact(
+                            m, TerminationReport.Bucket.ALWAYS, null));
                     continue;
                 }
             }
@@ -453,18 +475,21 @@ public final class Main {
             long __t0 = System.nanoTime();
             TerminationResult result;
             String via;
-            // When only an acyclic-input specialisation of the method proves
-            // terminating (the default, possibly-cyclic context does not), the
-            // verdict is CONDITIONAL — the method terminates for acyclic inputs,
-            // the program's data structures being acyclic at the real call sites
-            // (the article's whole-program result). Surfaced as "(acyclic inputs)".
-            boolean conditional = false;
+            // The verdict's assumption (see ProofKind): UNCONDITIONAL (open-world, any
+            // input), CLOSED_WORLD (only because the in-program callers satisfy the
+            // call-site meet — gcd(48,36), iter on an acyclic receiver), or ACYCLIC_INPUTS
+            // (a speculative acyclic-input specialisation). Surfaced in the verdict line so
+            // an exposed entry point is never read as unconditionally terminating.
+            ProofKind kind = ProofKind.UNCONDITIONAL;
+            // For a conditional (acyclic-input) win, the ITS start functor that proved — its
+            // ClpPlContext suffix names the precondition for the report (null otherwise).
+            String proofDetail = null;
             switch (backend) {
                 case CTI:
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
                     if (result != TerminationResult.TERMINATES
                             && proveAcyclicContext(cti, plFile, m)) {
-                        result = TerminationResult.TERMINATES; conditional = true;
+                        result = TerminationResult.TERMINATES; kind = ProofKind.ACYCLIC_INPUTS;
                     }
                     break;
                 case IRANKFINDER:
@@ -481,7 +506,8 @@ public final class Main {
                             ? rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
                             : rankSequential(rati, its, m.presentationName(), __deadline);
                     result = __o.result;
-                    conditional = __o.conditional;
+                    kind = __o.kind;
+                    proofDetail = __o.detail;
                     break;
                 }
                 default: { // PORTFOLIO — in-house provers first (RaTI, then iRF), then cTI.
@@ -500,7 +526,7 @@ public final class Main {
                     // result for a method only a possibly-cyclic input kept UNKNOWN).
                     if (result != TerminationResult.TERMINATES) {
                         TerminationResult g = proveGuaranteedRanking(rati, its, m.presentationName());
-                        if (g == TerminationResult.TERMINATES) { result = g; via = "RaTI"; }
+                        if (g == TerminationResult.TERMINATES) { result = g; via = "RaTI"; kind = ProofKind.CLOSED_WORLD; }
                     }
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
                         TerminationResult r = proveIrf(irf, its, m.presentationName(), true);
@@ -518,12 +544,12 @@ public final class Main {
                     }
                     // Conditional (acyclic-input) tier — in-house ranker first, then cTI.
                     if (result != TerminationResult.TERMINATES) {
-                        TerminationResult r = proveAcyclicRanking(rati, its, m.presentationName());
-                        if (r == TerminationResult.TERMINATES) { result = r; via = "RaTI"; conditional = true; }
+                        String w = proveAcyclicRankingWhich(rati, its, m.presentationName(), 0L);
+                        if (w != null) { result = TerminationResult.TERMINATES; via = "RaTI"; kind = ProofKind.ACYCLIC_INPUTS; proofDetail = w; }
                     }
                     if (result != TerminationResult.TERMINATES && !outsideAffineDomain
                             && proveAcyclicContext(cti, plFile, m)) {
-                        result = TerminationResult.TERMINATES; via = "cTI"; conditional = true;
+                        result = TerminationResult.TERMINATES; via = "cTI"; kind = ProofKind.ACYCLIC_INPUTS;
                     }
                 }
             }
@@ -535,10 +561,31 @@ public final class Main {
             if (result == TerminationResult.UNKNOWN) {
                 reason = ExternalCallAdvisor.scan(m, program).unknownReason();
             }
-            System.out.printf("[BCTerm] %s : %s  (%svia %s%s)%n",
-                    m.displayName(), result,
-                    conditional ? "acyclic inputs, " : "", via,
-                    reason != null ? "; " + reason : "");
+            String qualifier = "";
+            if (result == TerminationResult.TERMINATES) {
+                if (kind == ProofKind.CLOSED_WORLD) qualifier = "closed-world, ";
+                else if (kind == ProofKind.ACYCLIC_INPUTS) qualifier = "acyclic inputs, ";
+            }
+            // Under -Dbcterm.report, probe a still-UNKNOWN method for proven non-termination
+            // (RaTI recurrent set, exit 3) ONCE: it feeds both the visible verdict line and
+            // the grouped report's NEVER bucket. UNKNOWN = "no ranking found" (termination
+            // unproved); the probe answers the DISTINCT question "is non-termination proved?"
+            // — so the suffix is not a contradiction. Gated by `report`, so the default
+            // [BCTerm] line the gate parses is byte-identical.
+            boolean nonTerm = report && result == TerminationResult.UNKNOWN
+                    && provesNonTerm(rati, its, m.presentationName());
+            if (nonTerm) {
+                // RaTI proved a recurrent set: show the verdict as NONTERMINATES outright,
+                // not "UNKNOWN … ; proven" — the word UNKNOWN alone reads as "no result".
+                System.out.printf("[BCTerm] %s : NONTERMINATES  (proven via RaTI recurrent set)%n",
+                        m.displayName());
+            } else {
+                System.out.printf("[BCTerm] %s : %s  (%svia %s%s)%n",
+                        m.displayName(), result,
+                        qualifier, via,
+                        reason != null ? "; " + reason : "");
+            }
+            if (report) reportFacts.add(classifyForReport(m, result, kind, nonTerm, its, proofDetail));
             if (Boolean.getBoolean("bcterm.timeMethods")) {
                 System.err.printf("[timeMethod] %.1f %s %s%n",
                         (System.nanoTime() - __t0) / 1e6, result, m.displayName());
@@ -549,13 +596,25 @@ public final class Main {
             // site, so cutting it there would be unsound. The set is mutated in place and
             // read live by RatiProver (already handed it above); the bottom-up order
             // guarantees a callee is added before any of its callers is proved.
-            if (bottomUp && result == TerminationResult.TERMINATES && !conditional) {
+            // A CLOSED_WORLD proof still holds at every ACTUAL in-program call site (it IS
+            // the call-site meet), so cutting the callee from its callers stays whole-program
+            // sound — only the speculative ACYCLIC_INPUTS tier does not generalise to a
+            // possibly-cyclic call site and must not be cut.
+            if (bottomUp && result == TerminationResult.TERMINATES && kind != ProofKind.ACYCLIC_INPUTS) {
                 cutEntries.addAll(order.entryFunctors(m.presentationName()));
             }
         }
         } finally {
             cascadePool.shutdownNow();
             if (bottomUp) rati.setCutEntries(null);   // do not leak the cut into post-loop proofs
+        }
+
+        if (report) {
+            System.out.println();   // separate from the [BCTerm] per-method lines above
+            java.util.List<TerminationReport.Entry> reportEntries =
+                    buildReportEntries(reportFacts, cycleOwnerBases, its, program);
+            System.out.print(TerminationReport.format(
+                    program.getName(), reportFacts.size(), reportEntries));
         }
 
         if (timePhases) {
@@ -604,7 +663,12 @@ public final class Main {
         }
 
         // --- Article-style report (cTI-based), per main-style entry method ---
-        if (backend != Backend.IRANKFINDER && !complexity) {
+        // Suppressed when the grouped RaTI report (-Dbcterm.report) is active: the cTI
+        // engine is intra-procedural here and does not follow a call into a divergent
+        // constructor / class initialiser (e.g. Init.n's `A.f = 13` triggers A.<clinit>'s
+        // infinite loop), so it would print an unsound "All calls … terminate" directly
+        // contradicting the sound grouped report. The grouped report supersedes it.
+        if (backend != Backend.IRANKFINDER && !complexity && !report) {
             for (Method m : program.getMethods().values()) {
                 if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
                 if (methodFilter == null && !isEntryMethod(m)) continue;
@@ -686,17 +750,43 @@ public final class Main {
      * returning TERMINATES as soon as one proves — the conditional (acyclic-inputs)
      * whole-program result.
      */
-    /** The verdict and conditionality returned by the parallel ranking cascade. */
+    /**
+     * Under what assumption a TERMINATES verdict holds — the three tiers answer DIFFERENT
+     * questions, and merging them into a bare TERMINATES is a soundness hazard for an
+     * exposed entry point (cf. closed_world_reporting_semantics):
+     * <ul>
+     *   <li>{@code UNCONDITIONAL} — tier 1, the default (worst-case) entry: terminates for
+     *       EVERY input, safe to expose as an endpoint.</li>
+     *   <li>{@code CLOSED_WORLD} — tier 2, the call-site-meet guaranteed context: terminates
+     *       only because the in-program callers satisfy the meet (e.g. {@code gcd(48,36)}
+     *       passes positive args). It is the whole-program result, NOT a guarantee for an
+     *       arbitrary caller — a method whose open-world behaviour diverges (gcd on a
+     *       negative arg, iter on a cyclic list) lands here. Reported "closed-world".</li>
+     *   <li>{@code ACYCLIC_INPUTS} — tier 3, an acyclic-input specialisation: a speculative
+     *       refinement, valid only where the data structure is acyclic. Reported
+     *       "acyclic inputs".</li>
+     * </ul>
+     */
+    enum ProofKind { UNCONDITIONAL, CLOSED_WORLD, ACYCLIC_INPUTS }
+
+    /** The verdict, the assumption under which it holds (see {@link ProofKind}), and — for a
+     *  conditional (acyclic-input) win — the ITS start functor that proved, whose
+     *  {@link ClpPlContext} suffix names the precondition (which arguments must be acyclic /
+     *  disjoint). {@code detail} is null for the unconditional and closed-world tiers (the
+     *  closed-world precondition is read from {@code guaranteedEntryByMethod} in the report). */
     private static final class CascadeOutcome {
         final TerminationResult result;
-        final boolean conditional;
-        private CascadeOutcome(TerminationResult result, boolean conditional) {
+        final ProofKind kind;
+        final String detail;
+        private CascadeOutcome(TerminationResult result, ProofKind kind, String detail) {
             this.result = result;
-            this.conditional = conditional;
+            this.kind = kind;
+            this.detail = detail;
         }
-        static CascadeOutcome unconditional() { return new CascadeOutcome(TerminationResult.TERMINATES, false); }
-        static CascadeOutcome conditional()   { return new CascadeOutcome(TerminationResult.TERMINATES, true); }
-        static CascadeOutcome unknown()       { return new CascadeOutcome(TerminationResult.UNKNOWN, false); }
+        static CascadeOutcome unconditional() { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.UNCONDITIONAL, null); }
+        static CascadeOutcome closedWorld()   { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.CLOSED_WORLD, null); }
+        static CascadeOutcome conditional(String winningEntry) { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.ACYCLIC_INPUTS, winningEntry); }
+        static CascadeOutcome unknown()       { return new CascadeOutcome(TerminationResult.UNKNOWN, ProofKind.UNCONDITIONAL, null); }
     }
 
     /**
@@ -730,13 +820,15 @@ public final class Main {
             // lower tiers will be cheap too, and spawning concurrent RaTI children for them only
             // adds fork overhead that doubles a sub-second proof. Run them SEQUENTIALLY — the
             // adaptive rule parallelises only methods proven hard (tier 1 still running below).
-            if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-            if (proveAcyclicRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
+            String wseq = proveAcyclicRankingWhich(rati, its, name, deadlineNanos);
+            if (wseq != null) return CascadeOutcome.conditional(wseq);
             return CascadeOutcome.unknown();
         }
 
         // Tier 1 is still running past the grace ⇒ a hard method. Fan out the lower tiers to run
-        // CONCURRENTLY with it. Tier 2 (closed-world guaranteed context) is unconditional; tier 3
+        // CONCURRENTLY with it. Tier 2 is the closed-world guaranteed context (whole-program, not
+        // open-world unconditional — see ProofKind.CLOSED_WORLD); tier 3
         // is the search over the acyclic-input specialisations — sequentially the worst blow-up
         // (N locations x ratiTimeout, e.g. 120s), so every specialisation is its own concurrent
         // task on the SAME pool. No nested-pool wait (the verdict-loop thread blocks on futures
@@ -744,16 +836,20 @@ public final class Main {
         // iff SOME specialisation ranks, exactly "any f3 wins" here.
         Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name, deadlineNanos));
         java.util.List<Future<TerminationResult>> f3 = new java.util.ArrayList<Future<TerminationResult>>();
+        java.util.List<String> f3specs = new java.util.ArrayList<String>();
         for (final String spec : acyclicSpecEntries(its, name)) {
             f3.add(pool.submit(() -> proveRatiFrom(rati, its, spec, deadlineNanos)));
+            f3specs.add(spec);
         }
         try {
             if (await(f1) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-            if (await(f2) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
+            if (await(f2) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
             // A conditional (tier-3) verdict is valid only now that both unconditional tiers
-            // have concluded UNKNOWN — preserving the sequential precedence exactly.
-            for (Future<TerminationResult> f : f3) {
-                if (await(f) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+            // have concluded UNKNOWN — preserving the sequential precedence exactly. The
+            // winning specialisation's functor names the precondition for the report.
+            for (int i = 0; i < f3.size(); i++) {
+                if (await(f3.get(i)) == TerminationResult.TERMINATES)
+                    return CascadeOutcome.conditional(f3specs.get(i));
             }
             return CascadeOutcome.unknown();
         } finally {
@@ -768,13 +864,14 @@ public final class Main {
     private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its,
             String name, long deadlineNanos) {
         if (proveRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-        if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-        if (proveAcyclicRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.conditional();
+        if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
+        String w = proveAcyclicRankingWhich(rati, its, name, deadlineNanos);
+        if (w != null) return CascadeOutcome.conditional(w);
         return CascadeOutcome.unknown();
     }
 
     /** The acyclic-input specialisation entry locations of {@code method} ({@code entry__*}),
-     *  each a candidate tier-3 sub-proof (see rankParallel / proveAcyclicRanking). */
+     *  each a candidate tier-3 sub-proof (see rankParallel / proveAcyclicRankingWhich). */
     private static java.util.List<String> acyclicSpecEntries(ItsExporter.Result its, String method) {
         java.util.List<String> out = new java.util.ArrayList<String>();
         if (its == null) return out;
@@ -785,6 +882,318 @@ public final class Main {
             if (l.name().startsWith(prefix)) out.add(l.name());
         }
         return out;
+    }
+
+    // =========================================================================
+    // Grouped termination report (-Dbcterm.report) — see TerminationReport
+    // =========================================================================
+
+    /** One method's report-relevant verdict, collected DURING the verdict loop. The note
+     *  for the ALWAYS / CLOSED_WORLD / unsupported cases is final here; the NEVER and
+     *  MIGHT_NOT notes are resolved AFTER the loop ({@link #buildReportEntries}), because
+     *  "inherits from X" needs the whole-program call graph and every method's verdict,
+     *  which are not all known while the loop is still running (the proof order is not
+     *  guaranteed callees-first when {@code -Dbcterm.bottomUpSummary} is off). */
+    private static final class ReportFact {
+        final Method method;
+        final TerminationReport.Bucket bucket;
+        final String note;   // final note, or null when resolved post-loop (NEVER / MIGHT_NOT)
+        ReportFact(Method method, TerminationReport.Bucket bucket, String note) {
+            this.method = method; this.bucket = bucket; this.note = note;
+        }
+    }
+
+    /** Sorts one method's verdict into a report bucket. A TERMINATES verdict is bucketed
+     *  by its {@link ProofKind}; an UNKNOWN one is probed for proven non-termination
+     *  (NEVER) versus merely-unproven (MIGHT_NOT). The NEVER/MIGHT_NOT note is left null
+     *  here and filled in by {@link #buildReportEntries}. Pure presentation — it changes
+     *  no verdict and runs only under {@code -Dbcterm.report}. */
+    private static ReportFact classifyForReport(Method m, TerminationResult result,
+            ProofKind kind, boolean nonTerm, ItsExporter.Result its, String proofDetail) {
+        if (result == TerminationResult.TERMINATES) {
+            if (kind == ProofKind.CLOSED_WORLD) {
+                // The closed-world precondition is the guaranteed context's ClpPlContext
+                // suffix (which arguments the in-program callers keep acyclic / disjoint),
+                // read off the guaranteed start functor. Falls back to the generic phrasing
+                // when the context carries no structural refinement (e.g. a numeric-only meet).
+                String pre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
+                return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
+                        pre != null ? "bounded by callers: " + pre : "bounded by callers");
+            }
+            if (kind == ProofKind.ACYCLIC_INPUTS) {
+                String pre = structuralPrecondition(proofDetail, m);
+                return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
+                        pre != null ? "requires " + pre : "acyclic inputs");
+            }
+            return new ReportFact(m, TerminationReport.Bucket.ALWAYS, null);
+        }
+        return new ReportFact(m,
+                nonTerm ? TerminationReport.Bucket.NEVER : TerminationReport.Bucket.MIGHT_NOT, null);
+    }
+
+    /** Decodes the {@link ClpPlContext} suffix baked into an ITS start functor
+     *  ({@code …__nc_l0__sj_0_1}) into a human-readable precondition: which argument locals
+     *  the proof assumed acyclic and which pairs disjoint, rendered via {@link #argLabel}
+     *  ({@code this} for an instance method's receiver, {@code arg0…} for the formals).
+     *  Returns e.g. {@code "this acyclic; this,arg0 disjoint"}, or null when the functor
+     *  carries no such suffix (an unconditional / unrefined context). */
+    private static String structuralPrecondition(String functor, Method m) {
+        if (functor == null) return null;
+        int nc = functor.indexOf("__nc");
+        int sj = functor.indexOf("__sj");
+        int start = nc < 0 ? sj : (sj < 0 ? nc : Math.min(nc, sj));
+        if (start < 0) return null;
+        boolean instance = m.getAccessFlags() >= 0 && !m.isStatic();
+        java.util.List<String> parts = new java.util.ArrayList<String>();
+        for (String seg : functor.substring(start).split("__")) {
+            if (seg.startsWith("nc")) {
+                java.util.List<String> args = new java.util.ArrayList<String>();
+                for (String tok : seg.substring(2).split("_l"))
+                    if (!tok.isEmpty()) args.add(argLabel(Integer.parseInt(tok), instance));
+                if (!args.isEmpty()) parts.add(String.join(", ", args) + " acyclic");
+            } else if (seg.startsWith("sj")) {
+                String[] nums = seg.substring(2).split("_");
+                java.util.List<String> idx = new java.util.ArrayList<String>();
+                for (String n : nums) if (!n.isEmpty()) idx.add(n);
+                for (int i = 0; i + 1 < idx.size(); i += 2)
+                    parts.add(argLabel(Integer.parseInt(idx.get(i)), instance) + ","
+                            + argLabel(Integer.parseInt(idx.get(i + 1)), instance) + " disjoint");
+            }
+        }
+        return parts.isEmpty() ? null : String.join("; ", parts);
+    }
+
+    /** Labels argument local {@code i} of a method for the report. The receiver (local 0 of an
+     *  instance method) is {@code this}; its remaining locals are the formal parameters, numbered
+     *  from {@code arg0}. A static method — or one whose access flags are unknown, so we cannot
+     *  tell — has no receiver, so local {@code i} is simply {@code arg<i>} (positional by slot). */
+    private static String argLabel(int local, boolean instanceMethod) {
+        if (!instanceMethod) return "arg" + local;
+        return local == 0 ? "this" : "arg" + (local - 1);
+    }
+
+    /** Second pass: turns the collected {@link ReportFact}s into rendered report entries,
+     *  resolving the cause note for the NEVER and MIGHT_NOT buckets now that every method's
+     *  verdict is known. A NEVER method that OWNS an on-cycle location {@code [introduces]}
+     *  the divergence; otherwise it {@code [inherits from X]} the nearest non-terminating
+     *  callee X (named by its display signature). MIGHT_NOT keeps the coarser "own loop" /
+     *  "calls a method that might not terminate" cause. */
+    private static java.util.List<TerminationReport.Entry> buildReportEntries(
+            java.util.List<ReportFact> facts, Set<String> cycleOwnerBases,
+            ItsExporter.Result its, Program program) {
+        Map<String, Set<String>> callees = directCallees(its, program);
+        Set<String> neverMethods = new java.util.HashSet<String>();
+        Set<String> mightNotMethods = new java.util.HashSet<String>();
+        for (ReportFact f : facts) {
+            if (f.bucket == TerminationReport.Bucket.NEVER)
+                neverMethods.add(f.method.presentationName());
+            else if (f.bucket == TerminationReport.Bucket.MIGHT_NOT)
+                mightNotMethods.add(f.method.presentationName());
+        }
+        Map<String, Method> byName = new java.util.HashMap<String, Method>();
+        for (Method m : program.getMethods().values()) byName.put(m.presentationName(), m);
+
+        // Stable presentation order WITHIN each bucket: declaring class, then method name,
+        // then signature — so a reader scans by class, independent of the proof order.
+        java.util.List<ReportFact> ordered = new java.util.ArrayList<ReportFact>(facts);
+        ordered.sort(java.util.Comparator
+                .comparing((ReportFact f) -> f.method.getDeclaringClass())
+                .thenComparing(f -> f.method.getName())
+                .thenComparing(f -> f.method.getSignature()));
+
+        java.util.List<TerminationReport.Entry> out =
+                new java.util.ArrayList<TerminationReport.Entry>(facts.size());
+        for (ReportFact f : ordered) {
+            String note = f.note;
+            if (f.bucket == TerminationReport.Bucket.NEVER) {
+                note = cycleOwnerBases.contains(f.method.functorBase())
+                        ? "introduces"
+                        : inheritedFrom(f.method, callees, neverMethods, byName);
+            } else if (f.bucket == TerminationReport.Bucket.MIGHT_NOT && note == null) {
+                note = cycleOwnerBases.contains(f.method.functorBase())
+                        ? "own loop"
+                        : mightNotCause(f.method, callees, neverMethods, mightNotMethods, byName);
+            }
+            out.add(new TerminationReport.Entry(reportSignature(f.method), f.bucket, note));
+        }
+        return out;
+    }
+
+    /** A method's report signature: {@code visibility [static] Class.name(params):ret}
+     *  (e.g. {@code public static Init.main(String[]):void}), so a non-terminating line is
+     *  attributable to a concrete declaration. */
+    private static String reportSignature(Method m) {
+        StringBuilder sb = new StringBuilder();
+        String vis = m.visibility();
+        if (!vis.isEmpty()) sb.append(vis).append(' ');
+        if (m.isStatic()) sb.append("static ");
+        return sb.append(displaySig(m)).toString();
+    }
+
+    /** A method's display signature, dropping the redundant {@code :void} return type on a
+     *  constructor or static initialiser ({@code A.<init>()}, {@code A.<clinit>()}), which
+     *  has no return type in Java source. Every other method keeps its return type. */
+    private static String displaySig(Method m) {
+        String d = m.displayName();
+        String n = m.getName();
+        if (("<init>".equals(n) || "<clinit>".equals(n)) && d.endsWith(":void"))
+            d = d.substring(0, d.length() - ":void".length());
+        return d;
+    }
+
+    /** Names the nearest non-terminating callee a NEVER method inherits its divergence from,
+     *  as {@code "inherits from <displaySignature>"}. A breadth-first walk of the call graph
+     *  returns the closest method in {@code neverMethods} (the direct callee when there is
+     *  one), so {@code main} reports the loop-free callee it actually calls, not the deep
+     *  loop owner. Among equally-near non-terminating callees an EXPLICIT call is preferred
+     *  over a {@code <clinit>} class-initialiser (which the JVM triggers implicitly on first
+     *  use rather than the method invoking it), so {@code m} that does {@code new A()} is
+     *  reported as inheriting from {@code A.<init>}, not the static initialiser its
+     *  construction happens to trigger. Falls back to a generic phrasing if no
+     *  non-terminating callee is reachable. */
+    private static String inheritedFrom(Method m, Map<String, Set<String>> callees,
+            Set<String> neverMethods, Map<String, Method> byName) {
+        String hit = nearestCallee(m, callees, neverMethods, byName);
+        if (hit == null) return "inherits from a non-terminating callee";
+        Method cm = byName.get(hit);
+        return "inherits from " + (cm != null ? displaySig(cm) : hit);
+    }
+
+    /** Names the offending callee that makes an (own-loop-free) MIGHT_NOT method unproven:
+     *  the nearest callee that is itself NEVER ({@code "calls non-terminating X"}, a proven
+     *  divergence) or MIGHT_NOT ({@code "calls X, which might not terminate"}, merely
+     *  unproven). Falls back to the generic phrasing when no such callee is reachable. */
+    private static String mightNotCause(Method m, Map<String, Set<String>> callees,
+            Set<String> neverMethods, Set<String> mightNotMethods, Map<String, Method> byName) {
+        Set<String> suspects = new java.util.HashSet<String>(neverMethods);
+        suspects.addAll(mightNotMethods);
+        suspects.remove(m.presentationName());
+        String hit = nearestCallee(m, callees, suspects, byName);
+        if (hit == null) return "calls a method that might not terminate";
+        Method cm = byName.get(hit);
+        String label = cm != null ? displaySig(cm) : hit;
+        return neverMethods.contains(hit)
+                ? "calls non-terminating " + label
+                : "calls " + label + ", which might not terminate";
+    }
+
+    /** Breadth-first walk of the call graph from {@code m}'s callees, returning the nearest
+     *  callee (by {@code presentationName}) contained in {@code target}, or null if none is
+     *  reachable. Among equally-near hits an EXPLICIT call is preferred over an implicitly
+     *  triggered {@code <clinit>} class-initialiser — so a method that does {@code new A()}
+     *  is attributed to {@code A.<init>}, not the static initialiser its construction triggers. */
+    private static String nearestCallee(Method m, Map<String, Set<String>> callees,
+            Set<String> target, Map<String, Method> byName) {
+        java.util.Deque<String> queue = new java.util.ArrayDeque<String>();
+        Set<String> seen = new java.util.HashSet<String>();
+        String self = m.presentationName();
+        queue.add(self); seen.add(self);
+        while (!queue.isEmpty()) {
+            String cur = queue.poll();
+            String clinitFallback = null;
+            for (String callee : callees.getOrDefault(cur, java.util.Collections.<String>emptySet())) {
+                if (target.contains(callee)) {
+                    Method cm = byName.get(callee);
+                    if (cm != null && "<clinit>".equals(cm.getName())) {
+                        if (clinitFallback == null) clinitFallback = callee;  // implicit trigger: defer
+                    } else {
+                        return callee;                                        // explicit call: prefer
+                    }
+                }
+            }
+            if (clinitFallback != null) return clinitFallback;
+            for (String callee : callees.getOrDefault(cur, java.util.Collections.<String>emptySet()))
+                if (seen.add(callee)) queue.add(callee);
+        }
+        return null;
+    }
+
+    /** Direct caller→callee map (by {@code presentationName}) read off the whole-program
+     *  ITS: a transition whose endpoints belong to different methods is a call edge. Unlike
+     *  {@code BottomUpCallOrder}, ownership is the location's own block-functor base
+     *  (longest-match, via {@link #ownerByLocation}), NOT {@code ItsExporter.methodByLocation}
+     *  — the latter attributes a call-site-specialised callee block (e.g. {@code b_A_init_…__nc})
+     *  to the CALLER it was inlined into, which would collapse every call edge onto whichever
+     *  callee block carries no specialisation tag (the same hazard the cycle-owner set avoids).
+     *  The functor base names the real owner regardless of the inlining site. */
+    private static Map<String, Set<String>> directCallees(ItsExporter.Result its, Program program) {
+        Map<String, String> owner = ownerByLocation(its, program);
+        Map<String, Set<String>> succ = new java.util.HashMap<String, Set<String>>();
+        for (fr.univreunion.bcterm.its.ItsTransition t : its.its.transitions()) {
+            String caller = owner.get(t.source().name());
+            String callee = owner.get(t.target().name());
+            if (caller == null || callee == null || caller.equals(callee)) continue;
+            succ.computeIfAbsent(caller, k -> new java.util.LinkedHashSet<String>()).add(callee);
+        }
+        return succ;
+    }
+
+    /** Maps each ITS location to the {@code presentationName} of the method whose block
+     *  functor base owns it (longest match, like {@link #cycleOwnerBases}) — the call-site
+     *  specialisation tag is ignored, so an inlined callee block resolves to the callee, not
+     *  the caller it was inlined into. */
+    private static Map<String, String> ownerByLocation(ItsExporter.Result its, Program program) {
+        java.util.List<Method> methods = new java.util.ArrayList<Method>(program.getMethods().values());
+        Map<String, String> owner = new java.util.HashMap<String, String>();
+        for (ItsLocation l : its.its.locations()) {
+            String loc = l.name();
+            Method best = null;
+            for (Method m : methods) {
+                String base = m.functorBase();
+                if ((best == null || base.length() > best.functorBase().length())
+                        && locationBelongsTo(loc, base))
+                    best = m;
+            }
+            if (best != null) owner.put(loc, best.presentationName());
+        }
+        return owner;
+    }
+
+    /** Method functor bases that OWN an on-cycle location. For each such location, the owning
+     *  base is the longest method functor base it {@code b_<base>_…}/{@code m_<base>}-matches
+     *  (longest wins, disambiguating e.g. {@code main} vs {@code main_term}) — the location's
+     *  intrinsic owner, independent of any call-site specialisation tag. */
+    private static Set<String> cycleOwnerBases(Set<String> onCycle, Program program) {
+        java.util.List<String> bases = new java.util.ArrayList<String>();
+        for (Method m : program.getMethods().values()) bases.add(m.functorBase());
+        Set<String> owners = new java.util.HashSet<String>();
+        for (String loc : onCycle) {
+            String best = null;
+            for (String base : bases) {
+                if ((best == null || base.length() > best.length()) && locationBelongsTo(loc, base))
+                    best = base;
+            }
+            if (best != null) owners.add(best);
+        }
+        return owners;
+    }
+
+    /** Whether ITS location {@code loc} is a block/entry of the method whose functor base is
+     *  {@code base} (mirrors {@code TerminationReporter.belongsTo}). */
+    private static boolean locationBelongsTo(String loc, String base) {
+        return loc.equals("m_" + base)
+                || loc.startsWith("m_" + base + "__")
+                || loc.startsWith("b_" + base + "_");
+    }
+
+    /** Asks RaTI to PROVE the method's open-world ITS non-terminating (recurrent set, exit
+     *  3). Used only to split the report's NEVER bucket from MIGHT_NOT; never changes the
+     *  emitted verdict. Best-effort: any failure returns false (stay in MIGHT_NOT). */
+    private static boolean provesNonTerm(RatiProver rati, ItsExporter.Result its, String name) {
+        try {
+            String entry = its.entryByMethod.get(name);
+            if (entry == null) return false;
+            File tmp = File.createTempFile("bcterm_nt_", ".koat");
+            try {
+                Files.write(tmp.toPath(),
+                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+                return rati.provesNonTermination(tmp);
+            } finally {
+                tmp.delete();
+            }
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Waits at most {@code ms} for a tier's verdict: the result if it completes in time,
@@ -819,23 +1228,23 @@ public final class Main {
         }
     }
 
-    private static TerminationResult proveAcyclicRanking(RatiProver rati,
-            ItsExporter.Result its, String method) {
-        return proveAcyclicRanking(rati, its, method, 0L);
-    }
-
-    private static TerminationResult proveAcyclicRanking(RatiProver rati,
+    /** Probes the method's acyclic-input specialisation entries ({@code <entry>__nc…__sj…})
+     *  in turn and returns the FIRST that RaTI proves terminating, or {@code null} if none
+     *  does — the conditional (acyclic-inputs) tier. The winning entry's
+     *  {@link ClpPlContext} suffix names which arguments the proof assumed acyclic/disjoint,
+     *  so the report can render the precondition. */
+    private static String proveAcyclicRankingWhich(RatiProver rati,
             ItsExporter.Result its, String method, long deadlineNanos) {
-        if (its == null) return TerminationResult.UNKNOWN;
+        if (its == null) return null;
         String defaultEntry = its.entryByMethod.get(method);
-        if (defaultEntry == null) return TerminationResult.UNKNOWN;
+        if (defaultEntry == null) return null;
         String prefix = defaultEntry + "__";
         for (ItsLocation l : its.its.locations()) {
             if (l.name().startsWith(prefix)
                     && proveRatiFrom(rati, its, l.name(), deadlineNanos) == TerminationResult.TERMINATES)
-                return TerminationResult.TERMINATES;
+                return l.name();
         }
-        return TerminationResult.UNKNOWN;
+        return null;
     }
 
     /**
@@ -843,7 +1252,7 @@ public final class Main {
      * whose input context is the meet over the method's in-program call sites
      * ({@link ItsExporter.Result#guaranteedEntryByMethod}). Every actual entry satisfies
      * that meet, so a TERMINATES here is an UNCONDITIONAL whole-program proof (unlike the
-     * speculative {@link #proveAcyclicRanking}). UNKNOWN when the method has no such
+     * speculative {@link #proveAcyclicRankingWhich}). UNKNOWN when the method has no such
      * refinement (its guaranteed context is just DEFAULT).
      */
     private static TerminationResult proveGuaranteedRanking(RatiProver rati,

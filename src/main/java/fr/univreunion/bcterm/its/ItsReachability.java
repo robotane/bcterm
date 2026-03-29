@@ -75,6 +75,28 @@ public final class ItsReachability {
         return reaches;
     }
 
+    /**
+     * Location names that lie ON a control cycle (a self-loop, a node of a non-trivial
+     * SCC) or carry an unsupported step. Distinct from {@link #locationsReachingCycle}:
+     * that set is the reverse-reachability closure of THIS one. Used by the termination
+     * report to attribute a possibly-diverging method to its OWN loop (one of its
+     * locations is on a cycle) versus an inherited one (it only reaches a callee's cycle).
+     */
+    public static Set<String> locationsOnCycle(IntegerTransitionSystem its) {
+        Map<String, List<String>> succ = new HashMap<String, List<String>>();
+        for (ItsLocation l : its.locations()) succ.put(l.name(), new ArrayList<String>());
+        Set<String> seed = new HashSet<String>();
+        for (ItsTransition t : its.transitions()) {
+            String s = t.source().name();
+            String d = t.target().name();
+            succ.computeIfAbsent(s, k -> new ArrayList<String>()).add(d);
+            if (s.equals(d)) seed.add(s);
+            if (!t.isSupported()) seed.add(s);
+        }
+        markNonTrivialSccs(succ, seed);
+        return seed;
+    }
+
     /** Add to {@code seed} every node that belongs to a strongly connected component
      * of size &gt; 1 (i.e. lies on a multi-node control cycle). */
     private static void markNonTrivialSccs(Map<String, List<String>> succ, Set<String> seed) {

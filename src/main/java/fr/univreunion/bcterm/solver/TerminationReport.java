@@ -1,0 +1,102 @@
+package fr.univreunion.bcterm.solver;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Grouped, human-readable termination report. A generic presentation of the per-method
+ * verdicts the tool already prints on its {@code [BCTerm] … : …} lines, sorted into four
+ * buckets that answer DIFFERENT questions (see {@link Bucket}). Opt-in
+ * ({@code -Dbcterm.report=true}); the per-method lines are unchanged so the gate scripts
+ * that parse them are unaffected.
+ *
+ * <p>Reporting fidelity: this layer prints only COMPUTED facts. It never fabricates a
+ * non-termination witness (the tool returns UNKNOWN open-world for e.g. {@code gcd} and
+ * produces no concrete diverging input), and it names a method by its bytecode descriptor
+ * — source parameter names are only available when the class carries a {@code -g}
+ * LocalVariableTable, so a precondition is rendered positionally ({@code arg0}, …) when it
+ * is not.
+ */
+public final class TerminationReport {
+
+    /**
+     * The assumption under which a method's verdict holds — the report's top-level grouping.
+     * <ul>
+     *   <li>{@code ALWAYS} — terminates for every input (the open-world, unconditional proof);</li>
+     *   <li>{@code CLOSED_WORLD} — terminates only as the program actually calls it (the
+     *       call-site meet); not a guarantee for an arbitrary caller;</li>
+     *   <li>{@code MIGHT_NOT} — not proven to terminate (UNKNOWN: no ranking found, sound
+     *       over-approximation);</li>
+     *   <li>{@code NEVER} — proven to HAVE a non-terminating run (RaTI exit-3, a verified
+     *       recurrent set). This proves the method <em>can</em> diverge for some input — NOT
+     *       that it diverges for every input — so the honest header is "has a non-terminating
+     *       run", not "never terminates".</li>
+     * </ul>
+     */
+    public enum Bucket {
+        ALWAYS("terminates"),
+        CLOSED_WORLD("terminates only as called here"),
+        MIGHT_NOT("might not terminate, unproven"),
+        NEVER("non-terminating, proven");
+
+        final String header;
+        Bucket(String header) { this.header = header; }
+    }
+
+    /** One reported method: its rendered signature, its bucket, and an optional note
+     *  (a closed-world precondition, or the cause of a possible divergence). */
+    public static final class Entry {
+        final String signature;
+        final Bucket bucket;
+        final String note;
+        public Entry(String signature, Bucket bucket, String note) {
+            this.signature = signature;
+            this.bucket = bucket;
+            this.note = note;
+        }
+    }
+
+    private TerminationReport() {}
+
+    /** Renders the grouped report: a title, then one section per non-empty bucket (in
+     *  {@link Bucket} declaration order) listing its methods, with each method's optional
+     *  note rendered as a bracketed tag {@code [note]} aligned to a common column. Empty
+     *  buckets are omitted entirely. */
+    public static String format(String programName, int totalMethods, List<Entry> entries) {
+        Map<Bucket, List<Entry>> byBucket = new EnumMap<Bucket, List<Entry>>(Bucket.class);
+        for (Bucket b : Bucket.values()) byBucket.put(b, new ArrayList<Entry>());
+        for (Entry e : entries) byBucket.get(e.bucket).add(e);
+
+        // Align every "[note]" tag to one column: two spaces past the longest annotated
+        // signature, so the brackets line up across all buckets (as in the report mock).
+        int sigCol = 0;
+        for (Entry e : entries)
+            if (e.note != null && !e.note.isEmpty())
+                sigCol = Math.max(sigCol, e.signature.length());
+        sigCol += 2;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Termination report — ").append(programName)
+          .append(" (").append(totalMethods)
+          .append(totalMethods == 1 ? " method)" : " methods)")
+          .append('\n');
+
+        for (Bucket b : Bucket.values()) {
+            List<Entry> es = byBucket.get(b);
+            if (es.isEmpty()) continue;
+            sb.append('\n').append("  ").append(b.header)
+              .append(" (").append(es.size()).append(")").append('\n');
+            for (Entry e : es) {
+                sb.append("    ").append(e.signature);
+                if (e.note != null && !e.note.isEmpty()) {
+                    for (int i = e.signature.length(); i < sigCol; i++) sb.append(' ');
+                    sb.append('[').append(e.note).append(']');
+                }
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
+    }
+}
