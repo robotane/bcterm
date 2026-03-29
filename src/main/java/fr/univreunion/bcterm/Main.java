@@ -943,21 +943,20 @@ public final class Main {
         int sj = functor.indexOf("__sj");
         int start = nc < 0 ? sj : (sj < 0 ? nc : Math.min(nc, sj));
         if (start < 0) return null;
-        boolean instance = m.getAccessFlags() >= 0 && !m.isStatic();
         java.util.List<String> parts = new java.util.ArrayList<String>();
         for (String seg : functor.substring(start).split("__")) {
             if (seg.startsWith("nc")) {
                 java.util.List<String> args = new java.util.ArrayList<String>();
                 for (String tok : seg.substring(2).split("_l"))
-                    if (!tok.isEmpty()) args.add(argLabel(Integer.parseInt(tok), instance));
+                    if (!tok.isEmpty()) args.add(argLabel(m, Integer.parseInt(tok)));
                 if (!args.isEmpty()) parts.add(String.join(", ", args) + " acyclic");
             } else if (seg.startsWith("sj")) {
                 String[] nums = seg.substring(2).split("_");
                 java.util.List<String> idx = new java.util.ArrayList<String>();
                 for (String n : nums) if (!n.isEmpty()) idx.add(n);
                 for (int i = 0; i + 1 < idx.size(); i += 2)
-                    parts.add(argLabel(Integer.parseInt(idx.get(i)), instance) + ","
-                            + argLabel(Integer.parseInt(idx.get(i + 1)), instance) + " disjoint");
+                    parts.add(argLabel(m, Integer.parseInt(idx.get(i))) + ","
+                            + argLabel(m, Integer.parseInt(idx.get(i + 1))) + " disjoint");
             }
         }
         return parts.isEmpty() ? null : String.join("; ", parts);
@@ -970,6 +969,17 @@ public final class Main {
     private static String argLabel(int local, boolean instanceMethod) {
         if (!instanceMethod) return "arg" + local;
         return local == 0 ? "this" : "arg" + (local - 1);
+    }
+
+    /** As {@link #argLabel(int, boolean)}, but prefers the method's SOURCE parameter name
+     *  when one is available (a {@code -g}/{@code -parameters} class read under
+     *  {@code -Dbcterm.report}) — so a precondition reads {@code n >= 1} rather than the
+     *  positional {@code arg0 >= 1}. Falls back to the positional label otherwise. */
+    private static String argLabel(Method m, int local) {
+        String src = m.paramName(local);
+        if (src != null) return src;
+        boolean instance = m.getAccessFlags() >= 0 && !m.isStatic();
+        return argLabel(local, instance);
     }
 
     /** Second pass: turns the collected {@link ReportFact}s into rendered report entries,

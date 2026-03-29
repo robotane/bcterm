@@ -82,6 +82,7 @@ public final class TerminationReport {
           .append(" (").append(totalMethods)
           .append(totalMethods == 1 ? " method)" : " methods)")
           .append('\n');
+        sb.append("  ").append(programVerdict(byBucket, totalMethods)).append('\n');
 
         for (Bucket b : Bucket.values()) {
             List<Entry> es = byBucket.get(b);
@@ -98,5 +99,34 @@ public final class TerminationReport {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * The one-line whole-program verdict — the headline the POJA deploy gate reads. It is
+     * the honest CONJUNCTION over every reported method, and it never overstates: a single
+     * proven-diverging method makes the program "has a non-terminating run"; any unproven
+     * method makes it "may not terminate"; and if everything terminates but some methods do
+     * so only as the program actually calls them, the program TERMINATES only closed-world
+     * (never claimed unconditional). Open-world "terminates" is reserved for the case where
+     * every method is proven to terminate for ALL inputs.
+     */
+    private static String programVerdict(Map<Bucket, List<Entry>> byBucket, int total) {
+        int never = byBucket.get(Bucket.NEVER).size();
+        int mightNot = byBucket.get(Bucket.MIGHT_NOT).size();
+        int closed = byBucket.get(Bucket.CLOSED_WORLD).size();
+        if (never > 0) {
+            StringBuilder sb = new StringBuilder("Program: HAS A NON-TERMINATING RUN (")
+                    .append(never).append(" proven non-terminating");
+            if (mightNot > 0) sb.append(", ").append(mightNot).append(" unproven");
+            return sb.append(")").toString();
+        }
+        if (mightNot > 0)
+            return "Program: MAY NOT TERMINATE (" + mightNot
+                    + (mightNot == 1 ? " method unproven)" : " methods unproven)");
+        if (closed > 0)
+            return "Program: TERMINATES (closed-world — " + closed
+                    + (closed == 1 ? " method" : " methods") + " only as called here)";
+        return "Program: TERMINATES (all " + total
+                + (total == 1 ? " method, " : " methods, ") + "open-world)";
     }
 }

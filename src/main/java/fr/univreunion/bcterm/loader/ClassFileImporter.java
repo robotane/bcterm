@@ -29,7 +29,9 @@ import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.LineNumberNode;
+import org.objectweb.asm.tree.LocalVariableNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
+import org.objectweb.asm.tree.ParameterNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -191,11 +193,26 @@ public final class ClassFileImporter {
         return program;
     }
 
-    /** Parses a {@code .class} file into an ASM {@link ClassNode} (debug/frames skipped). */
+    /**
+     * ASM parsing flags. Frames are always recomputed locally (we never trust stored
+     * frames). Debug info ({@code LocalVariableTable}, line numbers) is normally skipped
+     * for speed/footprint; it is kept ONLY when the human-readable report is requested
+     * ({@code -Dbcterm.report}), so the report can render source parameter names. The
+     * default path is unchanged — same flags, same verdicts. {@code buildCFG} already
+     * skips the debug pseudo-nodes (line 493: {@code LineNumberNode}/{@code FrameNode}),
+     * so keeping them changes nothing but the parameter-name availability.
+     */
+    private static int parseFlags() {
+        return Boolean.getBoolean("bcterm.report")
+                ? ClassReader.SKIP_FRAMES
+                : ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES;
+    }
+
+    /** Parses a {@code .class} file into an ASM {@link ClassNode} (see {@link #parseFlags}). */
     private static ClassNode readClassNode(File classFile) throws IOException {
         try (InputStream is = new FileInputStream(classFile)) {
             ClassNode cn = new ClassNode();
-            new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            new ClassReader(is).accept(cn, parseFlags());
             return cn;
         }
     }
@@ -293,7 +310,7 @@ public final class ClassFileImporter {
 
     public static Program fromStream(String programName, InputStream is) throws IOException {
         ClassNode cn = new ClassNode();
-        new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        new ClassReader(is).accept(cn, parseFlags());
 
         String simpleName = simpleClassName(cn.name);
         String name = (programName == null || programName.isEmpty()) ? simpleName : programName;
@@ -331,7 +348,7 @@ public final class ClassFileImporter {
                 if (entry.isDirectory() || !entry.getName().endsWith(".class")) continue;
                 try (InputStream is = jar.getInputStream(entry)) {
                     ClassNode cn = new ClassNode();
-                    new ClassReader(is).accept(cn, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                    new ClassReader(is).accept(cn, parseFlags());
                     addClass(program, cn);
                 } catch (Exception e) {
                     logger.warning("Skipping class " + entry.getName() + " — " + e.getMessage());
@@ -394,6 +411,8 @@ public final class ClassFileImporter {
                 Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
                 method.setAccessFlags(mn.access);
                 method.setDeclaringClass(declaringClass);
+                if (Boolean.getBoolean("bcterm.report"))
+                    method.setParamNamesBySlot(parameterNames(mn));
                 if (!unsupportedOps.isEmpty()) {
                     method.markUnsupported("unmodelled opcodes: " + String.join(", ", unsupportedOps));
                     logger.fine("Method " + mn.name + mn.desc
@@ -426,6 +445,52 @@ public final class ClassFileImporter {
                 logger.warning("Could not register failed-import method " + mn.name + mn.desc);
             }
         }
+    }
+
+    /**
+     * Source-level names of the formal parameters, indexed by JVM local slot (so
+     * {@code this} sits at slot 0 of an instance method, matching the report's
+     * {@code argLabel} convention). Read from the {@code LocalVariableTable} ({@code -g})
+     * first — among the several locals that may reuse a slot, the parameter is the entry
+     * live from the method's first instruction (smallest {@code start}) — then filled from
+     * the {@code MethodParameters} attribute ({@code -parameters}) for any slot the table
+     * missed. The receiver of an instance method is named {@code this} as a last resort.
+     * Returns {@code null} when no debug name is available (positional fallback). Called
+     * only under {@code -Dbcterm.report}, where {@link #parseFlags} keeps the debug info.
+     */
+    private static String[] parameterNames(MethodNode mn) {
+        boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
+        int paramSlots = (Type.getArgumentsAndReturnSizes(mn.desc) >> 2) - (isStatic ? 1 : 0);
+        if (paramSlots <= 0) return null;
+        String[] names = new String[paramSlots];
+        boolean any = false;
+        if (mn.localVariables != null) {
+            Map<Integer, Integer> chosenStart = new java.util.HashMap<>();
+            for (LocalVariableNode lv : mn.localVariables) {
+                if (lv.index < 0 || lv.index >= paramSlots || lv.name == null) continue;
+                int start = mn.instructions.indexOf(lv.start);
+                Integer prev = chosenStart.get(lv.index);
+                if (prev == null || start < prev) {
+                    chosenStart.put(lv.index, start);
+                    names[lv.index] = lv.name;
+                    any = true;
+                }
+            }
+        }
+        if (mn.parameters != null && !mn.parameters.isEmpty()) {
+            Type[] args = Type.getArgumentTypes(mn.desc);
+            int slot = isStatic ? 0 : 1;
+            for (int i = 0; i < args.length && i < mn.parameters.size(); i++) {
+                ParameterNode p = mn.parameters.get(i);
+                if (slot < paramSlots && names[slot] == null && p.name != null && !p.name.isEmpty()) {
+                    names[slot] = p.name;
+                    any = true;
+                }
+                slot += args[i].getSize();
+            }
+        }
+        if (!isStatic && names[0] == null) { names[0] = "this"; any = true; }
+        return any ? names : null;
     }
 
     // -------------------------------------------------------------------------

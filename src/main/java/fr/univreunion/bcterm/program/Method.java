@@ -35,6 +35,15 @@ public final class Method {
     /** JVM access flags ({@link java.lang.reflect.Modifier}); -1 when unknown. */
     private int accessFlags = -1;
     /**
+     * Source-level names of the formal parameters, indexed by JVM local slot
+     * ({@code this} at slot 0 for an instance method). Populated only when the class
+     * carries debug info (a {@code -g} {@code LocalVariableTable} or a {@code -parameters}
+     * {@code MethodParameters} attribute) AND the report is requested
+     * ({@code -Dbcterm.report}); {@code null} otherwise, so the default path is unaffected.
+     * Presentation only — never used as an identity or analysis input.
+     */
+    private String[] paramNamesBySlot;
+    /**
      * Set when the method body contains a bytecode opcode BCTerm cannot model
      * (e.g. arrays, {@code checkcast}). Such a method is NOT analysed: dropping
      * the opcode would corrupt the stack/frame model and yield an unsound verdict
@@ -141,6 +150,24 @@ public final class Method {
 
     public void setAccessFlags(int accessFlags) {
         this.accessFlags = accessFlags;
+    }
+
+    /**
+     * Records the source-level parameter names by JVM local slot (see
+     * {@link #paramNamesBySlot}). Defensive copy; {@code null} or empty clears them.
+     */
+    public void setParamNamesBySlot(String[] names) {
+        this.paramNamesBySlot = (names == null || names.length == 0) ? null : names.clone();
+    }
+
+    /**
+     * The source-level name of the formal at JVM local slot {@code slot}, or {@code null}
+     * when no debug name is available for it (so callers fall back to the positional
+     * {@code this}/{@code arg<i>} label). Always {@code null} on the default path.
+     */
+    public String paramName(int slot) {
+        if (paramNamesBySlot == null || slot < 0 || slot >= paramNamesBySlot.length) return null;
+        return paramNamesBySlot[slot];
     }
 
     /** Whether the body uses an opcode BCTerm cannot model (see {@link #unsupported}). */
