@@ -130,10 +130,11 @@ public final class Main {
         // kept whenever the exported ITS is itself a consumer (koat dump / certify /
         // cross-check / complexity): there the cut does not apply, so CeTA stays
         // byte-identical. Computed here (before the export-fork branch) so the parent,
-        // the in-process path, and the forked child all agree. Default OFF: with
-        // bottom-up disabled this equals divergentDrop, i.e. unchanged behaviour.
+        // the in-process path, and the forked child all agree. On by default
+        // (Kitten 693/83 byte-id); disable with -Dbcterm.bottomUpSummary=false, which
+        // makes this equal divergentDrop, i.e. the pre-cut behaviour.
         final boolean bottomUp = (backend == Backend.RANKING || backend == Backend.PORTFOLIO)
-                && Boolean.getBoolean("bcterm.bottomUpSummary");
+                && Boolean.parseBoolean(System.getProperty("bcterm.bottomUpSummary", "true"));
         final boolean dropAtExport = PolyClpRelationBuilder.divergentDrop
                 && !(bottomUp && !dumpKoat && !certify && !crossCheck && !complexity && !acyclicStats);
 
