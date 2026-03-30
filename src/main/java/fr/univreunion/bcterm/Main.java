@@ -366,6 +366,11 @@ public final class Main {
         Set<String> cycleOwnerBases = report
                 ? cycleOwnerBases(ItsReachability.locationsOnCycle(its.its), program)
                 : java.util.Collections.<String>emptySet();
+        // Optional complexity annotation: fold KoAT2 worst-case bounds into the report when
+        // --complexity is also requested. Computed per terminating method below; the separate
+        // [KoAT] block is then suppressed (the grouped report subsumes it). Null = no bounds.
+        KoatProver reportKoat = (report && complexity && KoatProver.isAvailable())
+                ? new KoatProver() : null;
 
         boolean anyResult = false;
         long __tLoop0 = System.nanoTime();
@@ -460,8 +465,8 @@ public final class Main {
                 if (entryLoc != null && !reachesCycle.contains(entryLoc)) {
                     System.out.printf("[BCTerm] %s : %s  (via acyclic)%n",
                             m.displayName(), TerminationResult.TERMINATES);
-                    if (report) reportFacts.add(new ReportFact(
-                            m, TerminationReport.Bucket.ALWAYS, null));
+                    if (report) reportFacts.add(new ReportFact(m, TerminationReport.Bucket.ALWAYS,
+                            reportBigO(reportKoat, its, m, ProofKind.UNCONDITIONAL, null)));
                     continue;
                 }
             }
@@ -585,7 +590,7 @@ public final class Main {
                         qualifier, via,
                         reason != null ? "; " + reason : "");
             }
-            if (report) reportFacts.add(classifyForReport(m, result, kind, nonTerm, its, proofDetail));
+            if (report) reportFacts.add(classifyForReport(m, result, kind, nonTerm, its, proofDetail, reportKoat));
             if (Boolean.getBoolean("bcterm.timeMethods")) {
                 System.err.printf("[timeMethod] %.1f %s %s%n",
                         (System.nanoTime() - __t0) / 1e6, result, m.displayName());
@@ -643,7 +648,10 @@ public final class Main {
         printCoverage(program);
 
         // --- Complexity bounds (KoAT) on the same ITS ---
-        if (complexity) {
+        // Suppressed when the grouped report is active: -Dbcterm.report already folds the
+        // per-method bounds into its notes (see reportKoat), so the flat [KoAT] block here
+        // would only duplicate them.
+        if (complexity && !report) {
             System.out.println();
             if (!KoatProver.isAvailable()) {
                 System.err.println("[BCTerm] koat2 not found — fetch it with: solvers/koat/fetch.sh");
@@ -680,14 +688,23 @@ public final class Main {
         }
     }
 
-    /** Prints the method's reachable KoAT ITS, runs KoAT2 for a complexity bound. */
+    /** Prints the method's reachable KoAT ITS (from its open-world entry), runs KoAT2 for a
+     *  complexity bound. */
     private static ComplexityResult complexityOf(KoatProver koat,
             ItsExporter.Result its, String method) {
         if (its == null) return ComplexityResult.UNAVAILABLE;
-        String entry = its.entryByMethod.get(method);
-        if (entry == null) return ComplexityResult.UNAVAILABLE;
+        return complexityForEntry(koat, its, its.entryByMethod.get(method));
+    }
+
+    /** Runs KoAT2 on the sub-ITS reachable from the explicit start functor {@code entry}.
+     *  Unlike {@link #complexityOf}, the caller chooses WHICH entry — the open-world entry
+     *  for an unconditional proof, but the GUARANTEED (closed-world) or acyclic-input entry
+     *  for a conditional one, where the open-world entry would be unbounded ({@code inf}). */
+    private static ComplexityResult complexityForEntry(KoatProver koat,
+            ItsExporter.Result its, String entry) {
+        if (its == null || entry == null) return ComplexityResult.UNAVAILABLE;
         try {
-            File f = File.createTempFile("bcterm-" + method + "-", ".koat");
+            File f = File.createTempFile("bcterm-cx-", ".koat");
             Files.write(f.toPath(),
                     KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             ComplexityResult c = koat.analyse(f);
@@ -696,6 +713,28 @@ public final class Main {
         } catch (IOException e) {
             return ComplexityResult.UNAVAILABLE;
         }
+    }
+
+    /** The asymptotic complexity class ({@code "O(n)"}) for a TERMINATING method, rendered
+     *  into its report note, or null when complexity is off ({@code koat == null}), KoAT
+     *  proves no finite bound, or there is no entry. The entry chosen matches the proof:
+     *  the guaranteed/acyclic start functor for a conditional proof (the one actually
+     *  bounded), the open-world entry otherwise. */
+    private static String reportBigO(KoatProver koat, ItsExporter.Result its,
+            Method m, ProofKind kind, String proofDetail) {
+        if (koat == null) return null;
+        String name = m.presentationName();
+        String entry;
+        if (kind == ProofKind.CLOSED_WORLD) {
+            entry = its.guaranteedEntryByMethod.get(name);
+            if (entry == null) entry = its.entryByMethod.get(name);
+        } else if (kind == ProofKind.ACYCLIC_INPUTS) {
+            entry = proofDetail != null ? proofDetail : its.entryByMethod.get(name);
+        } else {
+            entry = its.entryByMethod.get(name);
+        }
+        ComplexityResult c = complexityForEntry(koat, its, entry);
+        return c.isFinite() ? c.bigO() : null;
     }
 
     /**
@@ -909,8 +948,12 @@ public final class Main {
      *  here and filled in by {@link #buildReportEntries}. Pure presentation — it changes
      *  no verdict and runs only under {@code -Dbcterm.report}. */
     private static ReportFact classifyForReport(Method m, TerminationResult result,
-            ProofKind kind, boolean nonTerm, ItsExporter.Result its, String proofDetail) {
+            ProofKind kind, boolean nonTerm, ItsExporter.Result its, String proofDetail,
+            KoatProver koat) {
         if (result == TerminationResult.TERMINATES) {
+            // Optional worst-case complexity class ("O(n)"), appended to the note when
+            // --complexity accompanies -Dbcterm.report and KoAT proves a finite bound.
+            String bigO = reportBigO(koat, its, m, kind, proofDetail);
             if (kind == ProofKind.CLOSED_WORLD) {
                 // The closed-world precondition is the guaranteed context's ClpPlContext
                 // suffix (which arguments the in-program callers keep acyclic / disjoint),
@@ -918,17 +961,23 @@ public final class Main {
                 // when the context carries no structural refinement (e.g. a numeric-only meet).
                 String pre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
                 return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
-                        pre != null ? "bounded by callers: " + pre : "bounded by callers");
+                        withBigO(pre != null ? "bounded by callers: " + pre : "bounded by callers", bigO));
             }
             if (kind == ProofKind.ACYCLIC_INPUTS) {
                 String pre = structuralPrecondition(proofDetail, m);
                 return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
-                        pre != null ? "requires " + pre : "acyclic inputs");
+                        withBigO(pre != null ? "requires " + pre : "acyclic inputs", bigO));
             }
-            return new ReportFact(m, TerminationReport.Bucket.ALWAYS, null);
+            return new ReportFact(m, TerminationReport.Bucket.ALWAYS, bigO);
         }
         return new ReportFact(m,
                 nonTerm ? TerminationReport.Bucket.NEVER : TerminationReport.Bucket.MIGHT_NOT, null);
+    }
+
+    /** Appends the asymptotic complexity class to a precondition note ({@code "… ; O(n)"}),
+     *  or returns the note unchanged when no bound was proved. */
+    private static String withBigO(String note, String bigO) {
+        return bigO == null ? note : note + "; " + bigO;
     }
 
     /** Decodes the {@link ClpPlContext} suffix baked into an ITS start functor
