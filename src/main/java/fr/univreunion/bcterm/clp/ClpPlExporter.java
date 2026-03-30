@@ -524,7 +524,7 @@ public final class ClpPlExporter {
      * cannot be enumerated — the caller blinds the guarantee (we cannot prove any method
      * is NOT reached through it with an unknown actual, so no discharge is safe).
      */
-    private static Set<Method> resolvedCallees(Program program, Method caller) {
+    static Set<Method> resolvedCallees(Program program, Method caller) {
         Set<Method> callees = new LinkedHashSet<Method>();
         try {
             for (BasicBlock b : caller.getCfg().getBlocks()) {

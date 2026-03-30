@@ -13,7 +13,13 @@ import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
+import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 import fr.univreunion.bcterm.its.IntegerTransitionSystem;
+import fr.univreunion.bcterm.its.ItsLinearConstraint;
+import fr.univreunion.bcterm.its.ItsLinearExpression;
+import fr.univreunion.bcterm.its.ItsLocation;
+import fr.univreunion.bcterm.its.ItsTransition;
+import fr.univreunion.bcterm.its.ItsVars;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
@@ -443,5 +449,91 @@ public final class ItsExporter {
         if (method.getStartBlock() != null) return method.getStartBlock();
         List<BasicBlock> blocks = method.getCfg().getBlocks();
         return blocks.isEmpty() ? null : blocks.get(0);
+    }
+
+    // =========================================================================
+    // Plan A — closed-world numeric preconditions
+    // =========================================================================
+
+    /** A method's numeric closed-world entry: the synthetic start functor whose guard
+     *  restricts entry to the call-site path-length precondition, with the constraints also
+     *  kept in {@code LI*} text form for the report. */
+    public static final class NumericEntry {
+        /** Synthetic ITS start functor ({@code koat_numinit_<base>}) carrying the guard. */
+        public final String functor;
+        /** The precondition rendered over input locals, e.g. {@code ["LI1 >= 0"]}. */
+        public final List<String> liConstraints;
+        NumericEntry(String functor, List<String> liConstraints) {
+            this.functor = functor;
+            this.liConstraints = liConstraints;
+        }
+    }
+
+    /**
+     * Attaches per-method closed-world <em>numeric</em> preconditions (Plan A) to {@code r}'s
+     * ITS. For each method whose in-program call sites impose a non-trivial path-length
+     * precondition on its input locals (the convex hull over the sites, see
+     * {@link NumericCallContexts}), this adds a synthetic start location
+     * <pre>{@code koat_numinit_<base>(args) -> <entry>(args) :|: <precondition over LI*>}</pre>
+     * and returns {@code presentationName -> }{@link NumericEntry}. The new location has NO
+     * other in-edge, so every pre-existing start functor's reachable sub-system — hence every
+     * open-world / guaranteed proof and complexity bound — stays byte-identical; only a fresh,
+     * separately-rooted guarded entry is added. The guarded body is the method's guaranteed
+     * (structural closed-world) sub-system when it has one, else its default sub-system.
+     *
+     * <p>Opt-in: invoked only on the {@code -Dbcterm.report} path, never on the default
+     * verdict/export path.
+     */
+    public static Map<String, NumericEntry> attachNumericPreconditions(Result r) {
+        BuildState st = r.state;
+        if (st == null) return Collections.emptyMap();
+        Map<Method, PLPolyhedron> pre = NumericCallContexts.compute(
+                st.program, st.initLocals, st.cycEffects, st.resolver, st.returnSummaries);
+        Map<String, NumericEntry> out = new LinkedHashMap<String, NumericEntry>();
+        for (Map.Entry<Method, PLPolyhedron> e : pre.entrySet()) {
+            Method m = e.getKey();
+            PLPolyhedron poly = e.getValue();
+            try {
+                String name = m.presentationName();
+                String entryFunctor = r.guaranteedEntryByMethod.get(name);
+                if (entryFunctor == null) entryFunctor = r.entryByMethod.get(name);
+                ItsLocation entryLoc = entryFunctor == null ? null : r.its.location(entryFunctor);
+                if (entryLoc == null) continue;
+                List<ItsLinearConstraint> guard = ItsConstraints.extract(
+                        poly, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
+                if (guard.isEmpty()) continue;   // ⊤ over the inputs: nothing to restrict
+                List<String> liForm = PolyToClp.constraints(
+                        poly, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
+                String functor = "koat_numinit_" + m.functorBase();
+                ItsLocation numinit = new ItsLocation(functor, headArgs(st.frameLocals, st.frameStack));
+                r.its.addLocation(numinit);
+                r.its.addTransition(new ItsTransition(numinit, entryLoc, guard,
+                        identityUpdates(st.frameLocals, st.frameStack)));
+                // Attribute the synthetic location to its method so the bottom-up call order
+                // (which keys off methodByLocation) treats it as an extra entry, not a foreign
+                // location. Defensive against an immutable map on a non-buildFrom Result.
+                try { r.methodByLocation.put(functor, name); } catch (UnsupportedOperationException ignore) {}
+                out.put(name, new NumericEntry(functor, liForm));
+            } finally {
+                poly.dispose();
+            }
+        }
+        return out;
+    }
+
+    /** {@code [LI0…LI_{n-1}, SI0…SI_{m-1}]} — the uniform head argument names. */
+    private static List<String> headArgs(int n, int m) {
+        List<String> a = new ArrayList<String>();
+        for (int i = 0; i < n; i++) a.add(ItsVars.IN_LOC + i);
+        for (int i = 0; i < m; i++) a.add(ItsVars.IN_STK + i);
+        return a;
+    }
+
+    /** Identity updates: pass the input state through unchanged to the guarded entry. */
+    private static List<ItsLinearExpression> identityUpdates(int n, int m) {
+        List<ItsLinearExpression> u = new ArrayList<ItsLinearExpression>();
+        for (int i = 0; i < n; i++) u.add(ItsLinearExpression.variable(ItsVars.IN_LOC + i));
+        for (int i = 0; i < m; i++) u.add(ItsLinearExpression.variable(ItsVars.IN_STK + i));
+        return u;
     }
 }

@@ -49,6 +49,19 @@ public final class KoatProver {
      *         {@code inf}, or {@link ComplexityResult#UNAVAILABLE} on failure.
      */
     public ComplexityResult analyse(File koatFile) {
+        return analyse(koatFile, false);
+    }
+
+    /**
+     * As {@link #analyse(File)}, but optionally enabling KoAT's partial-evaluation
+     * control-flow refinement ({@code --cfr pe}). CFR propagates an entry guard into a
+     * loop as an invariant — exactly what a closed-world numeric precondition needs: a
+     * {@code while(n!=0)n--} restricted to {@code n >= 0} at entry is unbounded without it
+     * (the abstract {@code n <= -1} sign-split branch looks divergent) and {@code O(1)} with
+     * it. CFR is costlier, so it is reserved for the Plan A closed-world tier and never used
+     * on the default bound path.
+     */
+    public ComplexityResult analyse(File koatFile, boolean cfr) {
         File koat = findKoat();
         if (koat == null) {
             System.err.println("[KoAT] koat2 not found. Run: solvers/koat/fetch.sh "
@@ -56,8 +69,11 @@ public final class KoatProver {
             return ComplexityResult.UNAVAILABLE;
         }
         try {
-            ProcessBuilder pb = new ProcessBuilder(koat.getAbsolutePath(),
-                    "analyse", "-i", koatFile.getAbsolutePath());
+            ProcessBuilder pb = cfr
+                    ? new ProcessBuilder(koat.getAbsolutePath(),
+                            "analyse", "--cfr", "pe", "-i", koatFile.getAbsolutePath())
+                    : new ProcessBuilder(koat.getAbsolutePath(),
+                            "analyse", "-i", koatFile.getAbsolutePath());
             pb.redirectErrorStream(true);
             Process p = pb.start();
             if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {

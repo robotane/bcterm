@@ -103,6 +103,18 @@ public final class ReturnSummaries {
     private static final int MAX_INNER = 400;
 
     /**
+     * Hook invoked at every in-body call site with the caller's forward path-length state
+     * <em>before</em> the call is composed (the actuals sit at output-stack slots
+     * {@code so_x … so_{x+argc-1}}). Used by {@link NumericCallContexts} to capture the
+     * numeric precondition each call site imposes on its callee; {@code null} on the hot
+     * summary path, where {@link #applyBlock} skips it entirely (byte-identical).
+     */
+    interface CallObserver {
+        void observe(BasicBlock block, int instrIndex, CallInstruction call,
+                PLPolyhedron stateBeforeCall, int x, int argc);
+    }
+
+    /**
      * Hard frame-size limit (adversarial protection). The fine-grained TOPLAS §8 worst-case
      * cap is the per-variable one in {@link fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron#LOCALS_TRACKED}
      * (it forgets the highest local slots so every polyhedron stays sparse). That keeps the
@@ -371,6 +383,14 @@ public final class ReturnSummaries {
     /** Forward fixpoint over the method body → summary {@code PL_{argc,0→n,so_c}}. */
     private static PLPolyhedron unitSummary(Unit u, Map<String, PLPolyhedron> table,
             CallTargetResolver resolver, CyclicityEffects.Summary cycEffects) {
+        return unitSummary(u, table, resolver, cycEffects, null);
+    }
+
+    /** As {@link #unitSummary(Unit, Map, CallTargetResolver, CyclicityEffects.Summary)}, but
+     *  invokes {@code obs} at each call site (Plan A pre-call capture); {@code obs == null}
+     *  reproduces the hot-path build exactly. */
+    private static PLPolyhedron unitSummary(Unit u, Map<String, PLPolyhedron> table,
+            CallTargetResolver resolver, CyclicityEffects.Summary cycEffects, CallObserver obs) {
         CFG cfg = u.method.getCfg();
         // Disposal invariant: every value held in `in` is a DISTINCT object — no two
         // slots, and not the currently-running block input, share native backing. A slot
@@ -393,7 +413,7 @@ public final class ReturnSummaries {
             // block / early frame bail). `outB == inB` therefore means "still the map's
             // value for b": it must not be freed here (b may be re-polled). A fresh outB
             // is a throwaway we own and free once it has been merged into every successor.
-            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects);
+            PLPolyhedron outB = applyBlock(u, b, inB, table, resolver, cycEffects, obs);
             boolean outBStored = false;   // did outB itself become a slot value?
             boolean inBSuperseded = false; // a self-loop (s == b) replaced slot b's value
             for (BasicBlock s : cfg.successorsOf(b)) {
@@ -467,6 +487,72 @@ public final class ReturnSummaries {
         return summary;
     }
 
+    /**
+     * Plan A — closed-world numeric precondition capture for ONE caller.
+     *
+     * <p>Runs the caller's forward path-length fixpoint in its DEFAULT (worst-case-inputs)
+     * context against the already-converged callee summary {@code table}, recording at each
+     * in-program call site the precondition it imposes on its callee (the actuals' path
+     * lengths, projected onto the callee's input locals via
+     * {@link PLPolyhedron#projectActualsOntoInputs}). The per-block state ascends
+     * monotonically, so JOINing every observation of a callee yields exactly the JOIN of the
+     * <em>converged</em> site states — the convex hull of the values that callee is entered
+     * with from this caller. Returns callee → that hull, or {@code null} if the caller is
+     * unanalysable (its body could pass anything, so the orchestrator must taint, never
+     * discharge). Only callees with single-slot (no {@code long}/{@code double}) parameters
+     * are recorded, so the positional {@code li_j ← actual j} mapping is exact.
+     */
+    static Map<Method, PLPolyhedron> captureCallSitePreconditions(
+            Program program, Method caller, int callerLocals,
+            Map<String, PLPolyhedron> table, CyclicityEffects.Summary cycEffects,
+            CallTargetResolver resolver) {
+        int n = PolyClpRelationBuilder.maxLocals(caller, callerLocals);
+        boolean nonVoid = !"void".equals(caller.getOutputType());
+        String functor = "m_" + caller.functorBase() + ClpPlContext.DEFAULT.suffix();
+        final Unit unit = buildUnit(program, caller, callerLocals, n, nonVoid,
+                ClpPlContext.DEFAULT, cycEffects, functor, resolver);
+        if (unit == null) return null;   // unanalysable caller → orchestrator taints its callees
+
+        final Map<Method, PLPolyhedron> acc = new LinkedHashMap<Method, PLPolyhedron>();
+        CallObserver obs = new CallObserver() {
+            @Override public void observe(BasicBlock block, int instrIndex, CallInstruction call,
+                    PLPolyhedron stateBeforeCall, int x, int argc) {
+                Method callee = program.resolve(call.getImplementationClasses(),
+                        call.getMethodName(), call.getSignature());
+                if (callee == null || callee.isUnsupported()) return;   // external: no koat_init to guard
+                if (argc <= 0 || hasWideParam(callee.getSignature())) return;   // mapping not 1:1 — skip (sound)
+                PLPolyhedron pre = stateBeforeCall.projectActualsOntoInputs(x, argc);
+                PLPolyhedron prev = acc.get(callee);
+                if (prev == null) { acc.put(callee, pre); return; }
+                PLPolyhedron joined = prev.join(pre);
+                acc.put(callee, joined);
+                prev.dispose();
+                pre.dispose();
+            }
+        };
+        try {
+            PLPolyhedron summary = unitSummary(unit, table, resolver, cycEffects, obs);
+            summary.dispose();   // we only want the side-effect capture, not the summary
+        } catch (RuntimeException ex) {
+            for (PLPolyhedron p : acc.values()) p.dispose();
+            return null;   // capture failed → treat caller as unanalysable
+        }
+        return acc;
+    }
+
+    /** Whether {@code signature}'s parameter list contains a {@code long} or {@code double}
+     *  (a two-slot value), for which the positional actual→input-slot mapping is not 1:1. */
+    private static boolean hasWideParam(String signature) {
+        if (signature == null) return false;
+        int open = signature.indexOf('('), close = signature.indexOf(')');
+        if (open < 0 || close <= open + 1) return false;
+        for (String t : signature.substring(open + 1, close).split(",")) {
+            String s = t.trim();
+            if ("long".equals(s) || "double".equals(s)) return true;
+        }
+        return false;
+    }
+
     /** Block transfer: compose denotations and {@code extend^PL} calls onto {@code state}. */
     /**
      * Composes {@code state} with the throwaway relation {@code op}, frees {@code op}
@@ -484,6 +570,12 @@ public final class ReturnSummaries {
     private static PLPolyhedron applyBlock(Unit u, BasicBlock b, PLPolyhedron state,
             Map<String, PLPolyhedron> table, CallTargetResolver resolver,
             CyclicityEffects.Summary cycEffects) {
+        return applyBlock(u, b, state, table, resolver, cycEffects, null);
+    }
+
+    private static PLPolyhedron applyBlock(Unit u, BasicBlock b, PLPolyhedron state,
+            Map<String, PLPolyhedron> table, CallTargetResolver resolver,
+            CyclicityEffects.Summary cycEffects, CallObserver obs) {
         int m = state.getSo();
         Vn entry = u.entryVn.get(b);
         Vn vn = entry != null ? entry.copy() : new Vn(u.n, m);
@@ -503,6 +595,9 @@ public final class ReturnSummaries {
                 int argc = call.getActualCount();         // p (+1 receiver unless static)
                 int x = m - argc;
                 if (x < 0) return state;   // malformed frame: bail (sound: stops here)
+                // Plan A: record the precondition this site imposes on its callee, from the
+                // pre-call state (actuals at so_x … so_{x+argc-1}). Inert on the hot path.
+                if (obs != null) obs.observe(b, i, call, state, x, argc);
                 boolean cNonVoid = !"void".equals(call.getReturnType());
                 int csc = cNonVoid ? 1 : 0;
 
