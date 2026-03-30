@@ -642,6 +642,43 @@ public final class PLPolyhedron {
         } catch (ApronException e) { throw new RuntimeException(e); }
     }
 
+    /**
+     * Projects a caller's forward path-length state {@code PL_{argc, 0 → n, m}} onto the
+     * <em>callee input precondition</em> at a call site: keeps the {@code count} actual
+     * arguments — the top {@code count} output-stack slots {@code so_x … so_{x+count-1}} —
+     * renames {@code so_{x+j} → li_j} and drops everything else, yielding
+     * {@code PL_{count, 0 → 0, 0}} (a polyhedron over the callee's input locals only).
+     *
+     * <p>The actuals are pushed receiver-first, so {@code so_x} is the receiver (callee
+     * {@code li0}) and {@code so_{x+k}} the {@code k}-th parameter — exactly the
+     * {@code S(x+k)} convention the call-target resolver uses. The result is the numeric
+     * precondition this single call site imposes on the callee's entry; joining it over
+     * every in-program site gives a precondition that holds on every actual entry (the
+     * closed-world whole-program assumption — a convex hull, NOT a meet).
+     *
+     * @param x     output-stack index of the first actual (= stack height before the args)
+     * @param count number of actuals (receiver + params, or just params for a static call)
+     * @return {@code PL_{count, 0 → 0, 0}} over {@code li_0 … li_{count-1}}; {@code ⊤} when count ≤ 0
+     */
+    public PLPolyhedron projectActualsOntoInputs(int x, int count) {
+        if (count <= 0) return PLPolyhedron.top(0, 0, 0, 0);
+        try (ApronScope sc = ApronScope.open()) {
+            List<String> keep = new ArrayList<String>();
+            for (int j = 0; j < count; j++) keep.add("so" + (x + j));
+            Environment ke = new Environment(new String[0], keep.toArray(new String[0]));
+            Abstract1 a = ApronScope.track(abs.changeEnvironmentCopy(mgr(), ke, true));
+            String[] from = new String[count];
+            String[] to = new String[count];
+            for (int j = 0; j < count; j++) { from[j] = "so" + (x + j); to[j] = "li" + j; }
+            a = ApronScope.track(a.renameCopy(mgr(), from, to));
+            Environment renv = buildEnv(count, 0, 0, 0);
+            Abstract1 r = ApronScope.track(a.changeEnvironmentCopy(mgr(), renv, false));
+            PLPolyhedron out = new PLPolyhedron(count, 0, 0, 0, r);
+            sc.closeKeeping(out);
+            return out;
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
     // =========================================================================
     // Dimension accessors
     // =========================================================================
