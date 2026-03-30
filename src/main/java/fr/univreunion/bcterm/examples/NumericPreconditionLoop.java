@@ -2,44 +2,44 @@ package fr.univreunion.bcterm.examples;
 
 /**
  * Fixtures for the closed-world <em>numeric</em> precondition (Plan A). The loop
- * {@code while (n != 0) n--} terminates only for {@code n >= 0}: for a negative {@code n}
- * the {@code != 0} guard never fires (it decreases away from zero), so open-world the loop
- * is honestly unprovable. Whether it terminates therefore depends entirely on the values its
- * in-program callers pass.
+ * {@code while (i < n) i += step} terminates only for a positive {@code step}: with
+ * {@code step <= 0} the counter never reaches {@code n}, so it diverges for real (no integer
+ * wraparound rescues it — unlike a {@code while(n!=0)n--} countdown, which two's-complement
+ * arithmetic makes terminate for every {@code int}). Open-world the loop is therefore honestly
+ * unprovable; whether it terminates depends entirely on the {@code step} its callers pass.
  *
- * <p>{@link #countdownPos} is only ever called with non-negative constants, so the convex
- * hull of its call-site inputs ({@code 5 <= n <= 10}) is a precondition under which the loop
- * ranks — a closed-world TERMINATES. {@link #countdownNeg} has the same body but a caller
- * passing {@code -1}, so its hull includes a value on which the loop diverges; it must NOT be
- * discharged. The two share a body so the only difference the analysis can act on is the
- * call-site numeric precondition.
+ * <p>{@link #stride} is only ever called with a positive {@code step}, so the convex hull of
+ * its call-site inputs ({@code step >= 1}) is a precondition under which it ranks — a
+ * closed-world TERMINATES. {@link #strideBad} has the same body but a caller passing
+ * {@code step = 0}, so its hull admits a diverging value; it must NOT be discharged. The two
+ * share a body so the only difference the analysis can act on is the call-site precondition.
  */
 public final class NumericPreconditionLoop {
 
     private NumericPreconditionLoop() {}
 
-    /** Terminates iff {@code n >= 0}; here entered only with non-negative constants. */
-    static void countdownPos(int n) {
-        while (n != 0) {
-            n = n - 1;
+    /** Terminates iff {@code step >= 1}; here entered only with a positive step. */
+    static void stride(int i, int n, int step) {
+        while (i < n) {
+            i = i + step;
         }
     }
 
-    /** Same body as {@link #countdownPos}, but a caller passes a negative actual. */
-    static void countdownNeg(int n) {
-        while (n != 0) {
-            n = n - 1;
+    /** Same body as {@link #stride}, but a caller passes a non-positive step. */
+    static void strideBad(int i, int n, int step) {
+        while (i < n) {
+            i = i + step;
         }
     }
 
-    /** Sole caller of {@link #countdownPos}: every site passes {@code n >= 0}. */
-    public static void runPos() {
-        countdownPos(5);
-        countdownPos(10);
+    /** Sole caller of {@link #stride}: every site passes a positive step. */
+    public static void runGood() {
+        stride(0, 100, 1);
+        stride(0, 50, 2);
     }
 
-    /** Sole caller of {@link #countdownNeg}: passes a diverging {@code -1}. */
-    public static void runNeg() {
-        countdownNeg(-1);
+    /** Sole caller of {@link #strideBad}: passes a diverging {@code step = 0}. */
+    public static void runBad() {
+        strideBad(0, 100, 0);
     }
 }

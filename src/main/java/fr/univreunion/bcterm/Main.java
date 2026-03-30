@@ -371,6 +371,15 @@ public final class Main {
         // [KoAT] block is then suppressed (the grouped report subsumes it). Null = no bounds.
         KoatProver reportKoat = (report && complexity && KoatProver.isAvailable())
                 ? new KoatProver() : null;
+        // Plan A — closed-world NUMERIC preconditions (presentationName -> guarded entry).
+        // The convex hull of a method's in-program call-site input path-lengths, materialised
+        // as a synthetic guarded start functor on the ITS (see ItsExporter). Used as a report
+        // tier below: a still-UNKNOWN method whose loop ranks under that precondition is proved
+        // closed-world via KoAT's control-flow refinement. Needs KoAT (the bound IS the proof),
+        // so it is computed only when reportKoat is live; never on the default verdict path.
+        Map<String, ItsExporter.NumericEntry> numericByMethod = reportKoat != null
+                ? ItsExporter.attachNumericPreconditions(its)
+                : java.util.Collections.<String, ItsExporter.NumericEntry>emptyMap();
 
         boolean anyResult = false;
         long __tLoop0 = System.nanoTime();
@@ -489,6 +498,10 @@ public final class Main {
             // For a conditional (acyclic-input) win, the ITS start functor that proved — its
             // ClpPlContext suffix names the precondition for the report (null otherwise).
             String proofDetail = null;
+            // For a Plan A numeric closed-world win: the guarded entry that proved (its rendered
+            // precondition feeds the report) and the KoAT bound it carried (null otherwise).
+            ItsExporter.NumericEntry numericWin = null;
+            ComplexityResult numericBound = null;
             switch (backend) {
                 case CTI:
                     result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
@@ -558,6 +571,27 @@ public final class Main {
                     }
                 }
             }
+            // Plan A — closed-world NUMERIC tier (report path). A method still UNKNOWN after
+            // every backend may yet terminate because its in-program callers only ever pass
+            // inputs under which its loop ranks (countdownPos(5/10): while(n!=0)n-- is unbounded
+            // open-world but O(1) for n in [5,10]). Prove it from the synthetic guarded entry
+            // via KoAT's control-flow refinement, which propagates the entry precondition as a
+            // loop invariant; a FINITE bound is a sound closed-world termination proof. Holds at
+            // every actual entry (the convex hull over the call sites), so it is CLOSED_WORLD —
+            // never an open-world claim. Gated on reportKoat (the bound IS the proof).
+            if (reportKoat != null && result != TerminationResult.TERMINATES) {
+                ItsExporter.NumericEntry ne = numericByMethod.get(m.presentationName());
+                if (ne != null) {
+                    ComplexityResult nc = complexityForEntryCfr(reportKoat, its, ne.functor);
+                    if (nc.isFinite()) {
+                        result = TerminationResult.TERMINATES;
+                        via = "KoAT";
+                        kind = ProofKind.CLOSED_WORLD;
+                        numericWin = ne;
+                        numericBound = nc;
+                    }
+                }
+            }
             // For an UNKNOWN verdict, say WHY when we can: a method blocked only on
             // external/library callees (no loop of its own) terminates structurally
             // and the advisory points at the calls to review for billing, distinct
@@ -590,7 +624,7 @@ public final class Main {
                         qualifier, via,
                         reason != null ? "; " + reason : "");
             }
-            if (report) reportFacts.add(classifyForReport(m, result, kind, nonTerm, its, proofDetail, reportKoat));
+            if (report) reportFacts.add(classifyForReport(m, result, kind, nonTerm, its, proofDetail, reportKoat, numericWin, numericBound));
             if (Boolean.getBoolean("bcterm.timeMethods")) {
                 System.err.printf("[timeMethod] %.1f %s %s%n",
                         (System.nanoTime() - __t0) / 1e6, result, m.displayName());
@@ -605,7 +639,11 @@ public final class Main {
             // the call-site meet), so cutting the callee from its callers stays whole-program
             // sound — only the speculative ACYCLIC_INPUTS tier does not generalise to a
             // possibly-cyclic call site and must not be cut.
-            if (bottomUp && result == TerminationResult.TERMINATES && kind != ProofKind.ACYCLIC_INPUTS) {
+            // A numeric closed-world win (numericWin != null) is excluded from the cut: its
+            // proof rides KoAT's CFR over the guarded entry, not the inlined body summary the
+            // cut relies on, so conservatively keep such a callee's body in its callers' ITS.
+            if (bottomUp && result == TerminationResult.TERMINATES
+                    && kind != ProofKind.ACYCLIC_INPUTS && numericWin == null) {
                 cutEntries.addAll(order.entryFunctors(m.presentationName()));
             }
         }
@@ -708,6 +746,24 @@ public final class Main {
             Files.write(f.toPath(),
                     KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
             ComplexityResult c = koat.analyse(f);
+            f.delete();
+            return c;
+        } catch (IOException e) {
+            return ComplexityResult.UNAVAILABLE;
+        }
+    }
+
+    /** As {@link #complexityForEntry}, but with KoAT's control-flow refinement ({@code --cfr pe})
+     *  enabled — required for a closed-world numeric entry, whose guard must be propagated into
+     *  the loop as an invariant for the bound to be finite (see {@link KoatProver#analyse(File, boolean)}). */
+    private static ComplexityResult complexityForEntryCfr(KoatProver koat,
+            ItsExporter.Result its, String entry) {
+        if (its == null || entry == null) return ComplexityResult.UNAVAILABLE;
+        try {
+            File f = File.createTempFile("bcterm-cxn-", ".koat");
+            Files.write(f.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+            ComplexityResult c = koat.analyse(f, true);
             f.delete();
             return c;
         } catch (IOException e) {
@@ -949,17 +1005,22 @@ public final class Main {
      *  no verdict and runs only under {@code -Dbcterm.report}. */
     private static ReportFact classifyForReport(Method m, TerminationResult result,
             ProofKind kind, boolean nonTerm, ItsExporter.Result its, String proofDetail,
-            KoatProver koat) {
+            KoatProver koat, ItsExporter.NumericEntry numericWin, ComplexityResult numericBound) {
         if (result == TerminationResult.TERMINATES) {
             // Optional worst-case complexity class ("O(n)"), appended to the note when
-            // --complexity accompanies -Dbcterm.report and KoAT proves a finite bound.
-            String bigO = reportBigO(koat, its, m, kind, proofDetail);
+            // --complexity accompanies -Dbcterm.report and KoAT proves a finite bound. A
+            // numeric closed-world win already carries its (CFR) bound — reuse it directly.
+            String bigO = numericWin != null
+                    ? (numericBound != null && numericBound.isFinite() ? numericBound.bigO() : null)
+                    : reportBigO(koat, its, m, kind, proofDetail);
             if (kind == ProofKind.CLOSED_WORLD) {
-                // The closed-world precondition is the guaranteed context's ClpPlContext
-                // suffix (which arguments the in-program callers keep acyclic / disjoint),
-                // read off the guaranteed start functor. Falls back to the generic phrasing
-                // when the context carries no structural refinement (e.g. a numeric-only meet).
-                String pre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
+                // The closed-world precondition combines the structural guaranteed context (which
+                // arguments the callers keep acyclic / disjoint, decoded from the start functor)
+                // and, for a Plan A win, the NUMERIC precondition (the call-site path-length hull,
+                // e.g. n >= 5). Either may be absent; the generic phrasing is the last resort.
+                String structPre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
+                String numPre = numericWin != null ? numericPrecondLabel(m, numericWin.liConstraints) : null;
+                String pre = joinPreconditions(structPre, numPre);
                 return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
                         withBigO(pre != null ? "bounded by callers: " + pre : "bounded by callers", bigO));
             }
@@ -992,20 +1053,28 @@ public final class Main {
         int sj = functor.indexOf("__sj");
         int start = nc < 0 ? sj : (sj < 0 ? nc : Math.min(nc, sj));
         if (start < 0) return null;
+        // Acyclicity/disjointness are meaningful only for REFERENCE inputs; the guaranteed
+        // context marks primitive (int) slots non-cyclic/disjoint vacuously, so filter those
+        // out — "arg0 acyclic" reads as a real constraint when arg0 is in fact an int.
+        java.util.Set<Integer> refs = new java.util.HashSet<Integer>(
+                fr.univreunion.bcterm.clp.ClpPlExporter.referenceInputLocals(m));
         java.util.List<String> parts = new java.util.ArrayList<String>();
         for (String seg : functor.substring(start).split("__")) {
             if (seg.startsWith("nc")) {
                 java.util.List<String> args = new java.util.ArrayList<String>();
                 for (String tok : seg.substring(2).split("_l"))
-                    if (!tok.isEmpty()) args.add(argLabel(m, Integer.parseInt(tok)));
+                    if (!tok.isEmpty() && refs.contains(Integer.valueOf(Integer.parseInt(tok))))
+                        args.add(argLabel(m, Integer.parseInt(tok)));
                 if (!args.isEmpty()) parts.add(String.join(", ", args) + " acyclic");
             } else if (seg.startsWith("sj")) {
                 String[] nums = seg.substring(2).split("_");
                 java.util.List<String> idx = new java.util.ArrayList<String>();
                 for (String n : nums) if (!n.isEmpty()) idx.add(n);
-                for (int i = 0; i + 1 < idx.size(); i += 2)
-                    parts.add(argLabel(m, Integer.parseInt(idx.get(i))) + ","
-                            + argLabel(m, Integer.parseInt(idx.get(i + 1))) + " disjoint");
+                for (int i = 0; i + 1 < idx.size(); i += 2) {
+                    int a = Integer.parseInt(idx.get(i)), b = Integer.parseInt(idx.get(i + 1));
+                    if (refs.contains(Integer.valueOf(a)) && refs.contains(Integer.valueOf(b)))
+                        parts.add(argLabel(m, a) + "," + argLabel(m, b) + " disjoint");
+                }
             }
         }
         return parts.isEmpty() ? null : String.join("; ", parts);
@@ -1029,6 +1098,61 @@ public final class Main {
         if (src != null) return src;
         boolean instance = m.getAccessFlags() >= 0 && !m.isStatic();
         return argLabel(local, instance);
+    }
+
+    /** Joins a structural and a numeric precondition into one note ({@code "a; b"}), dropping
+     *  whichever is absent; null when both are. */
+    private static String joinPreconditions(String structural, String numeric) {
+        boolean s = structural != null && !structural.isEmpty();
+        boolean n = numeric != null && !numeric.isEmpty();
+        if (s && n) return structural + "; " + numeric;
+        if (s) return structural;
+        return n ? numeric : null;
+    }
+
+    /** Renders a Plan A numeric precondition (the {@code LI*}-form call-site hull constraints)
+     *  with the method's argument labels — so {@code "LI0 - 5 >= 0"} reads {@code "n >= 5"}
+     *  ({@code n} the source name when available, else {@code arg0}). Each constraint is
+     *  normalised to {@code <name> <op> <value>} for the common single-argument bound; a
+     *  multi-term constraint keeps its affine form with the names substituted. */
+    private static String numericPrecondLabel(Method m, java.util.List<String> liForm) {
+        if (liForm == null || liForm.isEmpty()) return null;
+        java.util.List<String> parts = new java.util.ArrayList<String>();
+        for (String c : liForm) parts.add(substituteLiLabels(prettifyAffine(c), m));
+        return parts.isEmpty() ? null : String.join(", ", parts);
+    }
+
+    /** Normalises the common single-variable affine constraints PolyToClp emits into a natural
+     *  {@code VAR op value} form (still over {@code LIk}); returns the input unchanged otherwise. */
+    private static String prettifyAffine(String s) {
+        java.util.regex.Matcher mm;
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) >= 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " >= " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^-(LI\\d+) \\+ (\\d+) >= 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " <= " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) > 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " > " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^-(LI\\d+) \\+ (\\d+) > 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " < " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) = 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " = " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) \\+ (\\d+) = 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " = -" + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) (>=|>|=) 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " " + mm.group(2) + " 0";
+        return s;
+    }
+
+    /** Replaces each {@code LIk} token with its argument label ({@code this}/source name/{@code argN}). */
+    private static String substituteLiLabels(String s, Method m) {
+        java.util.regex.Matcher mm = java.util.regex.Pattern.compile("LI(\\d+)").matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (mm.find()) {
+            mm.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(
+                    argLabel(m, Integer.parseInt(mm.group(1)))));
+        }
+        mm.appendTail(sb);
+        return sb.toString();
     }
 
     /** Second pass: turns the collected {@link ReportFact}s into rendered report entries,
