@@ -82,11 +82,45 @@ public final class KoatProver {
                 return ComplexityResult.UNAVAILABLE;
             }
             String out = new String(p.getInputStream().readAllBytes());
+            // KoAT2's --cfr partial-evaluation can abort with an OCaml exception instead of a
+            // verdict — notably `Z.of_substring_base: invalid digit` raised in
+            // ApronInterface.interval_from_apron when the property-based abstraction meets an
+            // UNBOUNDED Apron interval (an input domain positive but unbounded above, e.g.
+            // subtractive gcd for a>=1,b>=1). That is an upstream crash, not "no bound": surface
+            // it once, concisely, and degrade to UNAVAILABLE so the caller falls back cleanly
+            // (the closed-world tier then tries RaTI) rather than silently reading an empty parse.
+            if (crashed(p.exitValue(), out)) {
+                System.err.println("[KoAT] aborted (exit " + p.exitValue() + ", "
+                        + crashSummary(out) + ") — treating as no bound");
+                return ComplexityResult.UNAVAILABLE;
+            }
             return parse(out);
         } catch (IOException | InterruptedException e) {
             System.err.println("[KoAT] error: " + e.getMessage());
             return ComplexityResult.UNAVAILABLE;
         }
+    }
+
+    /** Whether KoAT terminated abnormally: a non-zero exit whose output carries no bound line
+     *  but an OCaml runtime-error banner (so a clean {@code inf {Infinity}} on exit 0 is NOT a
+     *  crash). Conservative — only the unmistakable "internal error / uncaught exception" shape
+     *  counts, leaving ordinary parse failures to {@link #parse}. */
+    static boolean crashed(int exit, String output) {
+        if (exit == 0) return false;
+        return output.contains("uncaught exception")
+                || output.contains("internal error")
+                || output.contains("Fatal error");
+    }
+
+    /** A one-line gist of a crash banner — the first exception line, trimmed — for the log. */
+    static String crashSummary(String output) {
+        for (String line : output.split("\\R")) {
+            String t = line.trim();
+            if (t.contains("exception") || t.contains("Fatal error") || t.contains("Raised")) {
+                return t.length() > 120 ? t.substring(0, 120) + "…" : t;
+            }
+        }
+        return "no diagnostic";
     }
 
     /** Extracts the last {@code <bound> {O(...)}} line from KoAT's output. */

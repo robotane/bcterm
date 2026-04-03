@@ -49,6 +49,34 @@ public class KoatProverTest {
         assertEquals(ComplexityResult.INFINITE, r);
     }
 
+    // ---- crash detection (the --cfr pe OCaml abort, isolated from a clean inf) ----
+
+    /** The real KoAT2 --cfr pe abort on a subtractive gcd ITS (unbounded Apron interval):
+     *  a non-zero exit with an OCaml runtime-error banner — must be flagged as a crash so the
+     *  closed-world tier degrades to UNAVAILABLE and falls back, not read as an empty parse. */
+    @Test
+    public void detectsCfrCrash() {
+        String banner = "solvers/koat/koat2: internal error, uncaught exception:\n"
+                + "        Invalid_argument(\"Z.of_substring_base: invalid digit\")\n"
+                + "        Raised by primitive operation at Z.of_string in file \"z.ml\", line 313\n";
+        assertTrue(KoatProver.crashed(2, banner));
+        assertTrue("summary names the exception", KoatProver.crashSummary(banner).contains("exception"));
+    }
+
+    /** A clean {@code inf {Infinity}} on exit 0 is NOT a crash — it is an honest "no bound",
+     *  and must stay parseable as INFINITE rather than be swallowed as UNAVAILABLE. */
+    @Test
+    public void cleanInfinityIsNotACrash() {
+        assertFalse(KoatProver.crashed(0, "inf {Infinity}\n"));
+    }
+
+    /** A non-zero exit with ordinary output (no OCaml banner) is left to the parser, not
+     *  mistaken for a crash. */
+    @Test
+    public void nonZeroExitWithoutBannerIsNotACrash() {
+        assertFalse(KoatProver.crashed(1, "some unparseable but non-crashing output\n"));
+    }
+
     // ---- end to end ----
 
     @Test(timeout = 120000)
