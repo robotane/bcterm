@@ -589,6 +589,24 @@ public final class Main {
                         kind = ProofKind.CLOSED_WORLD;
                         numericWin = ne;
                         numericBound = nc;
+                    } else {
+                        // Decouple the TERMINATION witness from the finite-bound witness. A
+                        // finite KoAT bound proves both at once, but a caller domain that is
+                        // positive yet UNBOUNDED ABOVE (subtractive gcd for a>=1,b>=1) makes
+                        // the cost genuinely infinite (KoAT returns inf) while the method still
+                        // terminates. Prove that termination directly: RaTI ranks the synthetic
+                        // guarded entry (koat_numinit_<base>), whose single in-edge carries the
+                        // call-site hull, so Apron propagates the precondition as a reachability
+                        // invariant into the loop. A ranking there is a sound closed-world
+                        // termination proof with NO complexity claim (numericBound left null).
+                        TerminationResult rt = proveRatiFrom(rati, its, ne.functor, 0L);
+                        if (rt == TerminationResult.TERMINATES) {
+                            result = TerminationResult.TERMINATES;
+                            via = "RaTI";
+                            kind = ProofKind.CLOSED_WORLD;
+                            numericWin = ne;
+                            numericBound = null;
+                        }
                     }
                 }
             }
@@ -1021,8 +1039,18 @@ public final class Main {
                 String structPre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
                 String numPre = numericWin != null ? numericPrecondLabel(m, numericWin.liConstraints) : null;
                 String pre = joinPreconditions(structPre, numPre);
+                // A numeric win WITHOUT a finite bound (numericBound null) is a termination-only
+                // proof: the callers' input domain makes the loop rank, but the cost is unbounded
+                // there (e.g. subtractive gcd for a>=1,b>=1). Phrase it as a bare precondition —
+                // "requires <pre>", parallel to the structural acyclic case — never "bounded by",
+                // which would falsely imply a finite cost. A finite bound keeps "bounded by callers".
+                boolean numericTerminationOnly =
+                        numericWin != null && (numericBound == null || !numericBound.isFinite());
+                String head = numericTerminationOnly
+                        ? (pre != null ? "requires " + pre : "requires callers' domain")
+                        : (pre != null ? "bounded by callers: " + pre : "bounded by callers");
                 return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
-                        withBigO(pre != null ? "bounded by callers: " + pre : "bounded by callers", bigO));
+                        withBigO(head, bigO));
             }
             if (kind == ProofKind.ACYCLIC_INPUTS) {
                 String pre = structuralPrecondition(proofDetail, m);
