@@ -50,6 +50,21 @@ public final class SizeChangeTermination {
     private static final int MAX_CLOSURE = Integer.getInteger("bcterm.sctMaxClosure", 200_000);
     private static final long CLOSURE_MS = Long.getLong("bcterm.sctClosureMs", 1_500);
 
+    /**
+     * §8 structural cap on the SCT fallback: the maximum intra-SCC arc count (base
+     * size-change graphs) whose closure is attempted. The closure is PSPACE in the arc
+     * count, so a dense SCC grinds to the {@link #CLOSURE_MS} timer and punts anyway —
+     * but non-deterministically and after paying the grind. Above this cap the SCC is
+     * declared unproved outright (a deterministic punt, never a non-termination claim),
+     * exactly the ranking's {@code SCC_MAX_TRANSITIONS} §8 "worst-case assumption when
+     * complexity explodes" applied to size-change closure. Sound: SCT is a fallback that
+     * only ever turns UNKNOWN into TERMINATES, so capping it only forgoes a proof. The
+     * fallback's precision edge over the polyhedral engine is confined to small SCCs
+     * (measured: on Kitten every SCT recovery is a 4-arc SCC; the ≥29-arc closures cost
+     * ~77s to recover nothing). {@code -Dbcterm.sctMaxArcs=N} overrides; {@code 0} disables.
+     */
+    private static final int SCT_MAX_ARCS = Integer.getInteger("bcterm.sctMaxArcs", 24);
+
     private SizeChangeTermination() {}
 
     /**
@@ -79,6 +94,9 @@ public final class SizeChangeTermination {
             for (String s : scc)
                 for (ItsTransition t : bySource.getOrDefault(s, Collections.emptyList()))
                     if (scc.contains(t.target().name())) base.add(build(t));
+            // §8 structural cap (see SCT_MAX_ARCS): a dense SCC's closure is a doomed grind
+            // to the timer — punt it deterministically before paying the closure.
+            if (SCT_MAX_ARCS > 0 && base.size() > SCT_MAX_ARCS) return false;
             if (!decide(base)) return false;   // not-SCT or budget-hit ⇒ punt
         }
         return true;   // every non-trivial SCC proved (vacuously true if acyclic)
