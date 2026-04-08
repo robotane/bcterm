@@ -139,9 +139,9 @@ public final class ClpPlExporter {
                             SharingCyclicityMemo.cyclicity(
                                     method, locals, context, context.nonCyclicInputs(), sharing, cycEffects);
                     BytecodeAliasingAnalysis.Result aliasing =
-                            BytecodeAliasingAnalysis.analyze(method, locals);
+                            SharingCyclicityMemo.aliasing(method, locals, cycEffects);
                     BytecodeTypeAnalysis.Result typing =
-                            BytecodeTypeAnalysis.analyze(method, locals);
+                            SharingCyclicityMemo.typing(method, locals, cycEffects);
                     // Default builder: the polyhedral, paper-faithful PolyClpRelationBuilder
                     // (Def 36/37/53, Spoto-Mesnard-Payet TOPLAS 2010). It composes the
                     // per-instruction path-length denotations into one polyhedron per block

@@ -5,9 +5,11 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
+import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
+import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -77,6 +79,21 @@ final class SharingCyclicityMemo {
     private static final Map<Method, Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>> CYCLICITY =
             new ConcurrentHashMap<Method, Map<ClpPlContext, Map<String, BytecodeCyclicityAnalysis.Result>>>();
 
+    // Aliasing and typing are pure functions of {@code (method, locals)} ALONE — they do
+    // not depend on the call context — yet the exporter recomputes them from scratch at
+    // every one of a method's contexts and across the summary / emit phases (the same
+    // redundancy the sharing/cyclicity memo removes, but these two were never keyed).
+    // Keyed by {@code (method, locals)} so all of a method's contexts share one fixpoint;
+    // {@code locals} is in the key because a method is analysed both at its base local
+    // count and, on the frame-sizing path, at a ghost-promoted one. Both Results are
+    // deeply immutable (constructors take unmodifiable defensive copies) and no caller
+    // mutates them, so handing the same instance to several sites is byte-identical.
+    private static final Map<Method, Map<Integer, BytecodeAliasingAnalysis.Result>> ALIASING =
+            new ConcurrentHashMap<Method, Map<Integer, BytecodeAliasingAnalysis.Result>>();
+
+    private static final Map<Method, Map<Integer, BytecodeTypeAnalysis.Result>> TYPING =
+            new ConcurrentHashMap<Method, Map<Integer, BytecodeTypeAnalysis.Result>>();
+
     /**
      * Flush both maps when a new export pass (a distinct {@code Summary}) begins.
      *
@@ -93,6 +110,8 @@ final class SharingCyclicityMemo {
         if (cycEffects != scope) {
             SHARING.clear();
             CYCLICITY.clear();
+            ALIASING.clear();
+            TYPING.clear();
             scope = cycEffects;
         }
     }
@@ -124,5 +143,23 @@ final class SharingCyclicityMemo {
         String ncKey = new TreeSet<Integer>(ncInputs).toString();
         return byNc.computeIfAbsent(ncKey,
                 k -> BytecodeCyclicityAnalysis.analyze(method, locals, ncInputs, sharing, cycEffects));
+    }
+
+    static BytecodeAliasingAnalysis.Result aliasing(
+            Method method, int locals, CyclicityEffects.Summary cycEffects) {
+        if (BYPASS) return BytecodeAliasingAnalysis.analyze(method, locals);
+        if (cycEffects != scope) enterScope(cycEffects);
+        Map<Integer, BytecodeAliasingAnalysis.Result> byLocals =
+                ALIASING.computeIfAbsent(method, k -> new ConcurrentHashMap<Integer, BytecodeAliasingAnalysis.Result>());
+        return byLocals.computeIfAbsent(locals, l -> BytecodeAliasingAnalysis.analyze(method, l));
+    }
+
+    static BytecodeTypeAnalysis.Result typing(
+            Method method, int locals, CyclicityEffects.Summary cycEffects) {
+        if (BYPASS) return BytecodeTypeAnalysis.analyze(method, locals);
+        if (cycEffects != scope) enterScope(cycEffects);
+        Map<Integer, BytecodeTypeAnalysis.Result> byLocals =
+                TYPING.computeIfAbsent(method, k -> new ConcurrentHashMap<Integer, BytecodeTypeAnalysis.Result>());
+        return byLocals.computeIfAbsent(locals, l -> BytecodeTypeAnalysis.analyze(method, l));
     }
 }

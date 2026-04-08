@@ -369,7 +369,7 @@ public final class ReturnSummaries {
             }
             BytecodeCyclicityAnalysis.Result cyclicity =
                     SharingCyclicityMemo.cyclicity(method, argc, context, ncInputs, sharing, cycEffects);
-            BytecodeTypeAnalysis.Result typing = BytecodeTypeAnalysis.analyze(method, argc);
+            BytecodeTypeAnalysis.Result typing = SharingCyclicityMemo.typing(method, argc, cycEffects);
             Map<BasicBlock, Integer> stackAt = PolyClpRelationBuilder.stackDepths(cfg, entry, typing);
             Set<BasicBlock> loopHeads = PolyClpRelationBuilder.blocksOnCycle(cfg);
             Map<BasicBlock, Vn> entryVn = valueNumbering(cfg, entry, n, stackAt);

@@ -409,9 +409,9 @@ public final class ItsExporter {
                 BytecodeCyclicityAnalysis.Result cyclicity =
                         SharingCyclicityMemo.cyclicity(method, locals, ctx, ncInputs, sharing, cycEffects);
                 BytecodeAliasingAnalysis.Result aliasing =
-                        BytecodeAliasingAnalysis.analyze(method, locals);
+                        SharingCyclicityMemo.aliasing(method, locals, cycEffects);
                 BytecodeTypeAnalysis.Result typing =
-                        BytecodeTypeAnalysis.analyze(method, locals);
+                        SharingCyclicityMemo.typing(method, locals, cycEffects);
                 paNanos.add(System.nanoTime() - _tPa);
 
                 long _tPl = System.nanoTime();
