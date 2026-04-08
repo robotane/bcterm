@@ -77,6 +77,30 @@ public final class Main {
      */
     private static final boolean SCT_FIRST = Boolean.parseBoolean(System.getProperty("bcterm.sctFirst", "true"));
 
+    // -Dbcterm.timeSct: attribute the proof loop's non-RaTI overhead. proofSplit already
+    // measures the in-process RaTI bridge+engine; this measures the two other proof-loop
+    // costs it cannot see — the SCT last-resort fallback (a PSPACE size-change closure run
+    // on every RaTI-UNKNOWN, i.e. the hard methods) and the cascade wall around the RaTI
+    // calls. Dumped once at JVM exit. Inert when unset (a plain boolean read on a cheap path).
+    private static final boolean TIME_SCT = Boolean.getBoolean("bcterm.timeSct");
+    private static final java.util.concurrent.atomic.AtomicLong SCT_NS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong SCT_CALLS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong SCT_WINS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong CASCADE_NS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong CASCADE_N =
+            new java.util.concurrent.atomic.AtomicLong();
+    static {
+        if (TIME_SCT) Runtime.getRuntime().addShutdownHook(new Thread(() ->
+                System.err.println(String.format(
+                        "[timeSct] sct=%.1fs calls=%d wins=%d | cascade=%.1fs n=%d",
+                        SCT_NS.get() / 1e9, SCT_CALLS.get(), SCT_WINS.get(),
+                        CASCADE_NS.get() / 1e9, CASCADE_N.get()))));
+    }
+
     private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
     public static void main(String[] args) throws IOException {
@@ -976,6 +1000,14 @@ public final class Main {
      *  cascade returns identical verdicts. Same precedence as {@link #rankParallel}. */
     private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its,
             String name, long deadlineNanos) {
+        if (!TIME_SCT) return rankSequentialImpl(rati, its, name, deadlineNanos);
+        long __t = System.nanoTime();
+        try { return rankSequentialImpl(rati, its, name, deadlineNanos); }
+        finally { CASCADE_NS.addAndGet(System.nanoTime() - __t); CASCADE_N.incrementAndGet(); }
+    }
+
+    private static CascadeOutcome rankSequentialImpl(RatiProver rati, ItsExporter.Result its,
+            String name, long deadlineNanos) {
         if (proveRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
         if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
         String w = proveAcyclicRankingWhich(rati, its, name, deadlineNanos);
@@ -1515,9 +1547,17 @@ public final class Main {
         // closure on the whole easy mass to recover one hard verdict (measured: Kitten −129s wall as
         // a fallback, with 693/83 unchanged). Running it only on the engine's UNKNOWNs keeps the
         // coverage and drops the cost. Sound: SCT only ever returns true for genuine termination.
-        if (r != TerminationResult.TERMINATES && SCT_FIRST
-                && SizeChangeTermination.proves(its.its, entry))
-            return TerminationResult.TERMINATES;
+        if (r != TerminationResult.TERMINATES && SCT_FIRST) {
+            if (TIME_SCT) {
+                long __t = System.nanoTime();
+                boolean sct = SizeChangeTermination.proves(its.its, entry);
+                SCT_NS.addAndGet(System.nanoTime() - __t);
+                SCT_CALLS.incrementAndGet();
+                if (sct) { SCT_WINS.incrementAndGet(); return TerminationResult.TERMINATES; }
+            } else if (SizeChangeTermination.proves(its.its, entry)) {
+                return TerminationResult.TERMINATES;
+            }
+        }
         return r;
     }
 
