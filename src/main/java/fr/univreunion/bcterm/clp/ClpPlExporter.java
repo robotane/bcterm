@@ -218,9 +218,33 @@ public final class ClpPlExporter {
             // ("acyclic inputs"); it only ever helps a method whose sole obstacle
             // was a possibly-cyclic input (an internal counter / cyclic loop stays
             // UNKNOWN). Propagated through the fixpoint below like any context.
-            ClpPlContext acyclic = maximalAcyclicContext(method);
-            if (acyclic != null && set.add(acyclic)) {
-                work.addLast(new MethodContext(method, acyclic));
+            // The speculative acyclic context assumes this method's reference inputs
+            // acyclic so a getfield spine decrease becomes strict (Def 37) — but that only
+            // strengthens a back-edge INSIDE this method's own body. A method whose CFG has
+            // no cycle has no such back-edge: it terminates trivially (T0 acyclic-skip or
+            // tier 1) and its tier-3 acyclic entry is never consulted, so building its
+            // speculative sub-system (a summary-fixpoint unit + ITS emission) is pure export
+            // overhead. Gate the speculative context on an intraprocedural cycle: on a whole
+            // jar this drops it from ~all ref-input methods (getters, constructors,
+            // straight-line bodies) to only the looping ones, with byte-identical verdicts
+            // (the skipped methods provably never reach tier 3). Modes via
+            // -Dbcterm.speculativeAcyclic: "gated" (default), "eager" (old always-on, A/B
+            // baseline), "false" (disabled entirely — measurement only, drops real verdicts).
+            String specMode = System.getProperty("bcterm.speculativeAcyclic", "gated");
+            boolean addSpec;
+            if ("false".equals(specMode)) {
+                addSpec = false;
+            } else if ("eager".equals(specMode)) {
+                addSpec = true;
+            } else {
+                CFG cfg = method.getCfg();
+                addSpec = cfg != null && !PolyClpRelationBuilder.blocksOnCycle(cfg).isEmpty();
+            }
+            if (addSpec) {
+                ClpPlContext acyclic = maximalAcyclicContext(method);
+                if (acyclic != null && set.add(acyclic)) {
+                    work.addLast(new MethodContext(method, acyclic));
+                }
             }
         }
 
@@ -239,6 +263,22 @@ public final class ClpPlExporter {
                 }
                 if (known.add(mc.context)) work.addLast(mc);
             }
+        }
+        if (Boolean.getBoolean("bcterm.timeMethods")) {
+            int total = 0, withAcyclic = 0, multiCallSite = 0, maxc = 0;
+            for (Map.Entry<Method, Set<ClpPlContext>> e : contexts.entrySet()) {
+                int c = e.getValue().size();
+                total += c; maxc = Math.max(maxc, c);
+                boolean hasAcyclic = maximalAcyclicContext(e.getKey()) != null
+                        && e.getValue().contains(maximalAcyclicContext(e.getKey()));
+                if (hasAcyclic) withAcyclic++;
+                // contexts beyond DEFAULT + speculative-acyclic are genuine call-site ones
+                if (c - 1 - (hasAcyclic ? 1 : 0) > 0) multiCallSite++;
+            }
+            System.err.printf("[ctxHist] methods=%d totalCtx=%d avg=%.2f maxc=%d "
+                    + "withSpeculativeAcyclic=%d multiCallSite=%d%n",
+                    contexts.size(), total, (double) total / Math.max(1, contexts.size()),
+                    maxc, withAcyclic, multiCallSite);
         }
         return contexts;
     }
