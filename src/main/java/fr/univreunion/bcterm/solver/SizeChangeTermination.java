@@ -48,7 +48,10 @@ public final class SizeChangeTermination {
 
     private static final long INF = Long.MAX_VALUE / 4;
     private static final int MAX_CLOSURE = Integer.getInteger("bcterm.sctMaxClosure", 200_000);
-    private static final long CLOSURE_MS = Long.getLong("bcterm.sctClosureMs", 1_500);
+    // Wall-clock cap (ms) on the closure. DEFAULT 0 (disabled): the closure is already bounded
+    // STRUCTURALLY by MAX_CLOSURE (graph count) and SCT_MAX_ARCS (pre-check), so termination is
+    // deterministic without a timer. A positive value reinstates an early wall-clock punt.
+    private static final long CLOSURE_MS = Long.getLong("bcterm.sctClosureMs", 0);
 
     /**
      * §8 structural cap on the SCT fallback: the maximum intra-SCC arc count (base
@@ -180,7 +183,7 @@ public final class SizeChangeTermination {
 
         long start = System.currentTimeMillis();
         while (!work.isEmpty()) {
-            if (all.size() > MAX_CLOSURE || System.currentTimeMillis() - start > CLOSURE_MS)
+            if (all.size() > MAX_CLOSURE || (CLOSURE_MS > 0 && System.currentTimeMillis() - start > CLOSURE_MS))
                 return false;   // budget hit ⇒ punt (sound)
             Scg g = work.poll();
             List<Scg> pre = byTgt.get(g.src);

@@ -438,11 +438,15 @@ public final class Main {
         // deadline threaded to the leaf proofs: a proof reached after the deadline returns
         // UNKNOWN immediately instead of spawning RaTI, so a method's total time is bounded by
         // the budget plus at most one in-flight proof (which keeps its own ratiTimeout), no
-        // matter how many tiers/specialisations the cascade would otherwise try. This bounds
-        // the worst case ("never hours"): a curtailed method is sound (UNKNOWN = over-
-        // approximation). The cost is exactly the verdicts of methods that would overrun —
-        // empirically the already-UNKNOWN timeout tail. 0 disables it.
-        int methodBudget = Integer.getInteger("bcterm.methodBudget", 60);
+        // matter how many tiers/specialisations the cascade would otherwise try. A curtailed
+        // method is sound (UNKNOWN = over-approximation).
+        //
+        // DEFAULT 0 (disabled): the ranking backend (FarkasRanking) and the SCT fallback are
+        // both bounded STRUCTURALLY (rati.invariantMaxLocations, sctMaxClosure/sctMaxArcs), so
+        // termination of the analysis no longer depends on a wall-clock timer and verdicts are
+        // deterministic regardless of machine speed. Set a positive value only to reinstate a
+        // "never hours" guard on adversarial input; the fork/external-process backstops stay.
+        int methodBudget = Integer.getInteger("bcterm.methodBudget", 0);
         ExecutorService cascadePool = Executors.newFixedThreadPool(rankThreads, r -> {
             Thread t = new Thread(r, "rati-cascade");
             t.setDaemon(true);
