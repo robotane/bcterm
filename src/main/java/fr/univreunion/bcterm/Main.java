@@ -1231,11 +1231,14 @@ public final class Main {
         Map<String, Set<String>> callees = directCallees(its, program);
         Set<String> neverMethods = new java.util.HashSet<String>();
         Set<String> mightNotMethods = new java.util.HashSet<String>();
+        Set<String> closedWorldMethods = new java.util.HashSet<String>();
         for (ReportFact f : facts) {
             if (f.bucket == TerminationReport.Bucket.NEVER)
                 neverMethods.add(f.method.presentationName());
             else if (f.bucket == TerminationReport.Bucket.MIGHT_NOT)
                 mightNotMethods.add(f.method.presentationName());
+            else if (f.bucket == TerminationReport.Bucket.CLOSED_WORLD)
+                closedWorldMethods.add(f.method.presentationName());
         }
         Map<String, Method> byName = new java.util.HashMap<String, Method>();
         for (Method m : program.getMethods().values()) byName.put(m.presentationName(), m);
@@ -1259,7 +1262,8 @@ public final class Main {
             } else if (f.bucket == TerminationReport.Bucket.MIGHT_NOT && note == null) {
                 note = cycleOwnerBases.contains(f.method.functorBase())
                         ? "own loop"
-                        : mightNotCause(f.method, callees, neverMethods, mightNotMethods, byName);
+                        : mightNotCause(f.method, callees, neverMethods, mightNotMethods,
+                                closedWorldMethods, byName);
             }
             out.add(new TerminationReport.Entry(reportSignature(f.method), f.bucket, note));
         }
@@ -1309,19 +1313,34 @@ public final class Main {
     /** Names the offending callee that makes an (own-loop-free) MIGHT_NOT method unproven:
      *  the nearest callee that is itself NEVER ({@code "calls non-terminating X"}, a proven
      *  divergence) or MIGHT_NOT ({@code "calls X, which might not terminate"}, merely
-     *  unproven). Falls back to the generic phrasing when no such callee is reachable. */
+     *  unproven). Failing that, a method can be left unproven purely because it calls a
+     *  CLOSED_WORLD callee — one proved terminating only as the program calls it: the caller's
+     *  own proof uses that callee's open-world (unbounded) summary, so it does not rank. That
+     *  is a computed fact (the callee IS closed-world; this method DOES reach it), reported as
+     *  {@code "calls X, which terminates only as called"} — honest and specific, unlike the
+     *  generic fallback it replaces. The suspect (may genuinely diverge) is a stronger cause,
+     *  so it is preferred; the generic phrasing remains only when nothing is attributable. */
     private static String mightNotCause(Method m, Map<String, Set<String>> callees,
-            Set<String> neverMethods, Set<String> mightNotMethods, Map<String, Method> byName) {
+            Set<String> neverMethods, Set<String> mightNotMethods,
+            Set<String> closedWorldMethods, Map<String, Method> byName) {
         Set<String> suspects = new java.util.HashSet<String>(neverMethods);
         suspects.addAll(mightNotMethods);
         suspects.remove(m.presentationName());
         String hit = nearestCallee(m, callees, suspects, byName);
-        if (hit == null) return "calls a method that might not terminate";
-        Method cm = byName.get(hit);
-        String label = cm != null ? displaySig(cm) : hit;
-        return neverMethods.contains(hit)
-                ? "calls non-terminating " + label
-                : "calls " + label + ", which might not terminate";
+        if (hit != null) {
+            Method cm = byName.get(hit);
+            String label = cm != null ? displaySig(cm) : hit;
+            return neverMethods.contains(hit)
+                    ? "calls non-terminating " + label
+                    : "calls " + label + ", which might not terminate";
+        }
+        String cw = nearestCallee(m, callees, closedWorldMethods, byName);
+        if (cw != null) {
+            Method cm = byName.get(cw);
+            return "calls " + (cm != null ? displaySig(cm) : cw)
+                    + ", which terminates only as called";
+        }
+        return "calls a method that might not terminate";
     }
 
     /** Breadth-first walk of the call graph from {@code m}'s callees, returning the nearest
