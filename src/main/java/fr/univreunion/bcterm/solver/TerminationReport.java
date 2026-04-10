@@ -101,6 +101,77 @@ public final class TerminationReport {
         return sb.toString();
     }
 
+    /** Renders the same grouped facts as machine-readable JSON (dependency-free), for a CI
+     *  or deploy gate that keys on the verdict rather than parsing the prose report. Each
+     *  method carries its rendered {@code signature}, its {@code bucket} (the {@link Bucket}
+     *  enum name — the stable machine field), and its optional {@code note}; the top level
+     *  carries the whole-program {@code verdict} code (see {@link #programVerdictCode}), the
+     *  human {@code verdictText}, the total, and per-bucket counts. Only computed facts are
+     *  emitted — the same fidelity contract as {@link #format}. */
+    public static String formatJson(String programName, int totalMethods, List<Entry> entries) {
+        Map<Bucket, List<Entry>> byBucket = new EnumMap<Bucket, List<Entry>>(Bucket.class);
+        for (Bucket b : Bucket.values()) byBucket.put(b, new ArrayList<Entry>());
+        for (Entry e : entries) byBucket.get(e.bucket).add(e);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n");
+        sb.append("  \"program\": ").append(jsonString(programName)).append(",\n");
+        sb.append("  \"totalMethods\": ").append(totalMethods).append(",\n");
+        sb.append("  \"verdict\": ").append(jsonString(programVerdictCode(byBucket))).append(",\n");
+        sb.append("  \"verdictText\": ").append(jsonString(programVerdict(byBucket, totalMethods))).append(",\n");
+        sb.append("  \"counts\": {")
+          .append("\"terminates\": ").append(byBucket.get(Bucket.ALWAYS).size())
+          .append(", \"closedWorld\": ").append(byBucket.get(Bucket.CLOSED_WORLD).size())
+          .append(", \"mightNot\": ").append(byBucket.get(Bucket.MIGHT_NOT).size())
+          .append(", \"nonTerminating\": ").append(byBucket.get(Bucket.NEVER).size())
+          .append("},\n");
+        sb.append("  \"methods\": [");
+        for (int i = 0; i < entries.size(); i++) {
+            Entry e = entries.get(i);
+            sb.append(i == 0 ? "\n" : ",\n");
+            sb.append("    {\"signature\": ").append(jsonString(e.signature))
+              .append(", \"bucket\": ").append(jsonString(e.bucket.name()))
+              .append(", \"note\": ").append(e.note == null || e.note.isEmpty()
+                      ? "null" : jsonString(e.note))
+              .append("}");
+        }
+        sb.append(entries.isEmpty() ? "]\n" : "\n  ]\n");
+        sb.append("}\n");
+        return sb.toString();
+    }
+
+    /** A stable machine token for the whole-program verdict, parallel to the prose of
+     *  {@link #programVerdict}: {@code HAS_NON_TERMINATING_RUN} (some method proven to
+     *  diverge), {@code MAY_NOT_TERMINATE} (some method unproven), {@code
+     *  TERMINATES_CLOSED_WORLD} (all terminate, some only as called), or {@code
+     *  TERMINATES_OPEN_WORLD} (all terminate for every input). */
+    private static String programVerdictCode(Map<Bucket, List<Entry>> byBucket) {
+        if (!byBucket.get(Bucket.NEVER).isEmpty())     return "HAS_NON_TERMINATING_RUN";
+        if (!byBucket.get(Bucket.MIGHT_NOT).isEmpty()) return "MAY_NOT_TERMINATE";
+        if (!byBucket.get(Bucket.CLOSED_WORLD).isEmpty()) return "TERMINATES_CLOSED_WORLD";
+        return "TERMINATES_OPEN_WORLD";
+    }
+
+    /** Minimal JSON string literal: quotes, and escapes the characters JSON requires
+     *  (backslash, double-quote, and control characters). */
+    private static String jsonString(String s) {
+        StringBuilder b = new StringBuilder(s.length() + 2).append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"':  b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n");  break;
+                case '\r': b.append("\\r");  break;
+                case '\t': b.append("\\t");  break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        return b.append('"').toString();
+    }
+
     /**
      * The one-line whole-program verdict — the headline the POJA deploy gate reads. It is
      * the honest CONJUNCTION over every reported method, and it never overstates: a single

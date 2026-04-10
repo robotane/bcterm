@@ -702,8 +702,14 @@ public final class Main {
             System.out.println();   // separate from the [BCTerm] per-method lines above
             java.util.List<TerminationReport.Entry> reportEntries =
                     buildReportEntries(reportFacts, cycleOwnerBases, its, program);
-            System.out.print(TerminationReport.format(
-                    program.getName(), reportFacts.size(), reportEntries));
+            // -Dbcterm.reportJson emits the machine-readable form for a CI/deploy gate that
+            // keys on the verdict; the prose report stays the default.
+            if (Boolean.getBoolean("bcterm.reportJson"))
+                System.out.print(TerminationReport.formatJson(
+                        program.getName(), reportFacts.size(), reportEntries));
+            else
+                System.out.print(TerminationReport.format(
+                        program.getName(), reportFacts.size(), reportEntries));
         }
 
         if (timePhases) {
