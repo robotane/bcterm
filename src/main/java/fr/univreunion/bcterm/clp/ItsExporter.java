@@ -461,11 +461,18 @@ public final class ItsExporter {
     public static final class NumericEntry {
         /** Synthetic ITS start functor ({@code koat_numinit_<base>}) carrying the guard. */
         public final String functor;
-        /** The precondition rendered over input locals, e.g. {@code ["LI1 >= 0"]}. */
+        /** The exact call-site hull rendered over input locals, e.g. {@code ["LI1 >= 0"]} — the
+         *  precise (possibly multi-variable affine) precondition the guard enforces. */
         public final List<String> liConstraints;
-        NumericEntry(String functor, List<String> liConstraints) {
+        /** The per-variable bounding box of the same hull ({@code ["LI2 - 1 >= 0", …]}), a
+         *  strictly weaker (larger) region that reads one bound per input. Sound as a "bounded
+         *  by callers" display (box ⊇ hull); preferred by the report for its exploitability, with
+         *  {@link #liConstraints} the exact fallback. Empty when the box adds nothing. */
+        public final List<String> boxConstraints;
+        NumericEntry(String functor, List<String> liConstraints, List<String> boxConstraints) {
             this.functor = functor;
             this.liConstraints = liConstraints;
+            this.boxConstraints = boxConstraints;
         }
     }
 
@@ -504,6 +511,10 @@ public final class ItsExporter {
                 if (guard.isEmpty()) continue;   // ⊤ over the inputs: nothing to restrict
                 List<String> liForm = PolyToClp.constraints(
                         poly, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
+                // The per-input box of the same hull, computed while the polyhedron is live —
+                // an exploitable one-bound-per-variable rendering for the report (box ⊇ hull, so
+                // sound as a "bounded by callers" precondition).
+                List<String> boxForm = poly.inputBox();
                 String functor = "koat_numinit_" + m.functorBase();
                 ItsLocation numinit = new ItsLocation(functor, headArgs(st.frameLocals, st.frameStack));
                 r.its.addLocation(numinit);
@@ -513,7 +524,7 @@ public final class ItsExporter {
                 // (which keys off methodByLocation) treats it as an extra entry, not a foreign
                 // location. Defensive against an immutable map on a non-buildFrom Result.
                 try { r.methodByLocation.put(functor, name); } catch (UnsupportedOperationException ignore) {}
-                out.put(name, new NumericEntry(functor, liForm));
+                out.put(name, new NumericEntry(functor, liForm, boxForm));
             } finally {
                 poly.dispose();
             }

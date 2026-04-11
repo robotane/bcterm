@@ -1079,7 +1079,15 @@ public final class Main {
                 // and, for a Plan A win, the NUMERIC precondition (the call-site path-length hull,
                 // e.g. n >= 5). Either may be absent; the generic phrasing is the last resort.
                 String structPre = structuralPrecondition(its.guaranteedEntryByMethod.get(m.presentationName()), m);
-                String numPre = numericWin != null ? numericPrecondLabel(m, numericWin.liConstraints) : null;
+                // Prefer the per-variable bounding box ("step >= 1, i = 0, n <= 100") over the
+                // exact affine hull ("n + 50*step - 150 = 0") — same fact for the reader (box ⊇
+                // hull, sound as "bounded by callers"), but one exploitable bound per argument.
+                // Fall back to the exact hull when the box is empty (⊤ on every input).
+                String numPre = numericWin != null
+                        ? numericPrecondLabel(m, numericWin.boxConstraints != null
+                                && !numericWin.boxConstraints.isEmpty()
+                                ? numericWin.boxConstraints : numericWin.liConstraints)
+                        : null;
                 String pre = joinPreconditions(structPre, numPre);
                 // A numeric win WITHOUT a finite bound (numericBound null) is a termination-only
                 // proof: the callers' input domain makes the loop rank, but the cost is unbounded
@@ -1198,6 +1206,8 @@ public final class Main {
         java.util.regex.Matcher mm;
         mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) >= 0$").matcher(s);
         if (mm.matches()) return mm.group(1) + " >= " + mm.group(2);
+        mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) <= 0$").matcher(s);
+        if (mm.matches()) return mm.group(1) + " <= " + mm.group(2);
         mm = java.util.regex.Pattern.compile("^-(LI\\d+) \\+ (\\d+) >= 0$").matcher(s);
         if (mm.matches()) return mm.group(1) + " <= " + mm.group(2);
         mm = java.util.regex.Pattern.compile("^(LI\\d+) - (\\d+) > 0$").matcher(s);

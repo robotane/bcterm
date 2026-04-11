@@ -716,6 +716,56 @@ public final class PLPolyhedron {
      */
     public void dispose() { abs.dispose(); }
 
+    /**
+     * The per-input bounding box of this relation, as report-facing {@code LI*}/{@code SI*}
+     * constraint strings (e.g. {@code ["LI2 - 1 >= 0", "LI2 - 3 <= 0"]} for {@code 1 <= step <=
+     * 3}). For each input local {@code li_k} / stack {@code si_k} it reads Apron's interval
+     * bound and emits a {@code >= lo} and/or {@code <= hi} atom for each FINITE endpoint,
+     * skipping infinite ones. This is a strictly WEAKER (larger) region than the exact hull —
+     * the smallest box containing it — so it stays sound as a "bounded by callers" precondition
+     * (box ⊇ hull ⊇ actual call sites) while reading one bound per variable rather than a joint
+     * affine relation. Computed on the live polyhedron (no retention); the report path only.
+     *
+     * Iterates this relation's OWN input dimensions ({@code li0..li_{li-1}}, {@code si0..}),
+     * which are exactly the variables present in its Apron environment.
+     */
+    public List<String> inputBox() {
+        List<String> out = new ArrayList<String>();
+        try {
+            for (int k = 0; k < li; k++) boxAtoms(out, li(k), fr.univreunion.bcterm.its.ItsVars.IN_LOC + k);
+            for (int k = 0; k < si; k++) boxAtoms(out, si(k), fr.univreunion.bcterm.its.ItsVars.IN_STK + k);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+        return out;
+    }
+
+    /** Appends the finite lower/upper box atoms of Apron variable {@code apronVar} (rendered
+     *  over the report name {@code reportVar}) to {@code out}: {@code reportVar - lo >= 0} for a
+     *  finite floor, {@code reportVar - hi <= 0} for a finite ceiling. An infinite endpoint (an
+     *  unconstrained side) is skipped; a point interval yields the single equality reader
+     *  {@code prettifyAffine} already normalises. */
+    private void boxAtoms(List<String> out, String apronVar, String reportVar) throws ApronException {
+        apron.Interval iv = abs.getBound(mgr(), apronVar);
+        Long lo = finiteIntBound(iv.inf, true);
+        Long hi = finiteIntBound(iv.sup, false);
+        // A point interval where the exact hull pins the variable prints as an equality only
+        // when BOTH rounded endpoints coincide on that integer (a genuine li_k = c); otherwise
+        // emit the two half-bounds, each weakened outward, so the box strictly contains the hull.
+        if (lo != null && hi != null && lo.equals(hi)) { out.add(reportVar + " - " + lo + " = 0"); return; }
+        if (lo != null) out.add(reportVar + " - " + lo + " >= 0");
+        if (hi != null) out.add(reportVar + " - " + hi + " <= 0");
+    }
+
+    /** An interval endpoint as an integer Long when it is finite, else null. A fractional
+     *  endpoint is rounded OUTWARD — a lower bound {@code (isLower)} DOWN, an upper bound UP — so
+     *  the emitted integer box strictly contains the real (possibly rational) interval, keeping
+     *  it a sound over-approximation of the call region. */
+    private static Long finiteIntBound(apron.Scalar s, boolean isLower) {
+        if (s.isInfty() != 0) return null;
+        double[] d = new double[1];
+        s.toDouble(d, 0);
+        return isLower ? (long) Math.floor(d[0]) : (long) Math.ceil(d[0]);
+    }
+
     // =========================================================================
     // Helpers — variable naming and environment construction
     // =========================================================================
