@@ -592,11 +592,29 @@ public final class PolyClpRelationBuilder {
      * entry, over the global frame {@code (frameLocals, frameStack)}: the callee's
      * first {@code argc} input locals receive the actual arguments — the top
      * {@code argc} slots of the pre-call output stack {@code SO_argBase…} — exactly
-     * as the CLP's {@code b_callee(SO…)} does. The remaining callee locals are bound
-     * to 0 (uninitialised, overwritten before use in valid bytecode — sound, and
-     * cTI's specialised semantics forbids free variables in a call) and the callee's
-     * entry operand stack is empty (0). Falls back to {@code havoc} if the actuals
-     * are not on the stack as expected.
+     * as the CLP's {@code b_callee(SO…)} does. The remaining callee locals are havoced
+     * (a fresh unconstrained variable each), and the callee's entry operand stack is
+     * empty (0). Falls back to {@code havoc} if the actuals are not on the stack as
+     * expected.
+     *
+     * <p><b>Why havoc, not 0 ({@code bcterm.havocCalleeLocals}, default on).</b> Binding
+     * a non-actual callee local to 0 is sound only for a genuine uninitialised JVM local
+     * (it is stored before it is loaded, so the 0 never reaches a use). It is UNSOUND for
+     * a field-ghost local (a {@code this.f} counter promoted by {@link FieldGhostPromotion}):
+     * that slot carries an externally-supplied field value, not an uninitialised local,
+     * so pinning it to 0 makes the caller assume {@code f == 0} and can hide a callee's
+     * field-driven divergence — a caller of a proven-non-terminating {@code while(f>0)}
+     * method would then be wrongly proved TERMINATES. Havocing the non-actual local slots
+     * (a fresh unconstrained variable, allowed on the RaTI/KoAT ITS path — unlike the cTI
+     * CLP path, which forbids free variables in a call) is sound for termination (it
+     * over-approximates the callee's entry states) and lossless for real uninitialised
+     * locals (the free value is overwritten before any read), while restoring the
+     * field-ghost's true unknown value. Only a slot that is <em>read before written</em>
+     * on some path from the callee entry — i.e. a value the callee actually consumes
+     * without an actual supplying it — can change a verdict; for a write-before-read local
+     * havoc and 0 are indistinguishable. The entry operand stack stays 0 (a method starts
+     * with an empty stack — exact, not an assumption). Set {@code -Dbcterm.havocCalleeLocals=false}
+     * to restore the legacy zero-fill (for A/B only; it reintroduces the unsoundness).
      */
     private static List<ItsLinearExpression> divergentCallUpdates(
             PLPolyhedron cPre, CallInstruction call, int frameLocals, int frameStack,
@@ -604,10 +622,12 @@ public final class PolyClpRelationBuilder {
         int argc = call.getActualCount();
         int argBase = cPre.getSo() - argc;
         if (argBase < 0) return havoc;
+        boolean havocLocals = Boolean.parseBoolean(
+                System.getProperty("bcterm.havocCalleeLocals", "true"));
         // Actual k (in operand-stack order) lands in the callee's JVM local slot
         // calleeArgSlots()[k] — NOT slot k: a cat-2 (long/double) parameter occupies
         // two slots and shifts every later parameter (audit U5). Slots with no actual
-        // (a cat-2 high half, or an uninitialised local) are bound to 0.
+        // (a cat-2 high half, or an uninitialised/field-ghost local) are havoced.
         int[] argSlots = call.calleeArgSlots();
         Map<Integer, Integer> slotToActual = new LinkedHashMap<Integer, Integer>();
         for (int k = 0; k < argc; k++) slotToActual.put(argSlots[k], k);
@@ -615,6 +635,7 @@ public final class PolyClpRelationBuilder {
         for (int slot = 0; slot < frameLocals; slot++) {
             Integer k = slotToActual.get(slot);
             upd.add(k != null ? ItsLinearExpression.variable(ItsVars.OUT_STK + (argBase + k))
+                    : havocLocals ? havoc.get(slot)
                               : ItsLinearExpression.constant(0));
         }
         for (int k = 0; k < frameStack; k++) upd.add(ItsLinearExpression.constant(0));

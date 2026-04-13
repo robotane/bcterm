@@ -77,11 +77,15 @@ public class Cat2SlotTest {
         String entry = its.entryByMethod.get("spin");
         File koat = File.createTempFile("bcterm-slotcat2-spin-", ".koat");
         Files.write(koat.toPath(), KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-        // The corrected binding routes the node actual to slot 2 (LO2), leaving the
-        // dead long high-half (slot 1) at 0: "(SO0, 0, SO1, ...".
+        // The corrected binding routes the node actual to slot 2 (its own output var
+        // SO1), leaving the dead long high-half (slot 1) havoced — bound to its own
+        // output var LO1, i.e. unconstrained (bcterm.havocCalleeLocals, default on):
+        // "(SO0, LO1, SO1, ...". A non-actual slot is havoced, not pinned to 0, so a
+        // field-ghost slot cannot be silently assumed 0 (see divergentCallUpdates);
+        // for this dead cat-2 half it is verdict-neutral (the slot is never read).
         String koatText = new String(Files.readAllBytes(koat.toPath()), StandardCharsets.UTF_8);
         assertTrue("divergent-call binding must route the node actual past the cat-2 slot",
-                koatText.contains("(SO0, 0, SO1,"));
+                koatText.contains("(SO0, LO1, SO1,"));
         assertNotEquals("diverging spin(long, Node) recursion must NOT be proved terminating",
                 TerminationResult.TERMINATES,
                 new RatiProver().prove(koat));
