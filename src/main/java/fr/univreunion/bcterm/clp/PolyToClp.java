@@ -7,10 +7,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import java.math.BigInteger;
+
 import apron.Coeff;
 import apron.Lincons1;
 import apron.Linterm1;
+import apron.MpqScalar;
 import apron.Scalar;
+
+import gmp.Mpq;
 
 import fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron;
 
@@ -127,12 +132,15 @@ public final class PolyToClp {
     private static String[] asOutputDefinition(Lincons1 lc,
             String inLoc, String inStk, String outLoc, String outStk) {
         Linterm1[] terms = lc.getLinterms();
-        long cst = scalarToLong(lc.getCst());
+        Long cstL = scalarToLong(lc.getCst());
+        if (cstL == null) return null;   // unreadable constant: not a definition
+        long cst = cstL.longValue();
         List<String> names = new ArrayList<String>();
         List<Long> coeffs = new ArrayList<Long>();
         for (Linterm1 t : terms) {
-            long co = scalarToLong(t.getCoefficient());
-            if (co == 0) continue;
+            Long co = scalarToLong(t.getCoefficient());
+            if (co == null) return null; // unreadable coefficient: not a definition
+            if (co.longValue() == 0) continue;
             names.add(t.getVariable().toString());
             coeffs.add(co);
         }
@@ -188,10 +196,14 @@ public final class PolyToClp {
 
     private static String renderMapped(Lincons1 lc, Map<String, String> nameMap) {
         Linterm1[] terms = lc.getLinterms();
-        long cst = scalarToLong(lc.getCst());
+        Long cstL = scalarToLong(lc.getCst());
+        if (cstL == null) return null;         // unreadable constant: drop the constraint
+        long cst = cstL.longValue();
         Map<String, Long> acc = new java.util.LinkedHashMap<String, Long>();
         for (Linterm1 t : terms) {
-            long co = scalarToLong(t.getCoefficient());
+            Long coL = scalarToLong(t.getCoefficient());
+            if (coL == null) return null;      // unreadable coefficient: drop the constraint
+            long co = coL.longValue();
             if (co == 0) continue;
             String mapped = nameMap.get(t.getVariable().toString());
             if (mapped == null) return null;   // constraint touches an unmapped var: skip
@@ -234,13 +246,17 @@ public final class PolyToClp {
     private static String render(Lincons1 lc, String inLoc, String inStk,
                                  String outLoc, String outStk, Map<String, String> repr) {
         Linterm1[] terms = lc.getLinterms();
-        long cst = scalarToLong(lc.getCst());
+        Long cstL = scalarToLong(lc.getCst());
+        if (cstL == null) return null;   // unreadable constant: drop the constraint
+        long cst = cstL.longValue();
 
         // Accumulate coefficients per CLP variable name (after mapping + repr),
         // folding integer-constant representatives into cst.
         Map<String, Long> acc = new java.util.LinkedHashMap<String, Long>();
         for (Linterm1 t : terms) {
-            long co = scalarToLong(t.getCoefficient());
+            Long coL = scalarToLong(t.getCoefficient());
+            if (coL == null) return null;   // unreadable coefficient: drop the constraint
+            long co = coL.longValue();
             if (co == 0) continue;
             String name = mapVar(t.getVariable().toString(), inLoc, inStk, outLoc, outStk);
             String r = repr.get(name);
@@ -333,13 +349,35 @@ public final class PolyToClp {
         return name;
     }
 
-    /** Reads an integer-valued Apron coefficient (our constraints are integral). */
-    private static long scalarToLong(Coeff c) {
-        if (c instanceof Scalar) {
-            double[] d = new double[1];
-            ((Scalar) c).toDouble(d, 0);
-            return Math.round(d[0]);
+    /**
+     * Reads an integer-valued Apron coefficient exactly, or {@code null} when it has
+     * no single exact {@code long} value (an interval coefficient, an infinity, a
+     * non-integral rational, an overflow). Callers must then drop the <em>whole</em>
+     * constraint: removing a conjunct only weakens the relation, which is sound.
+     * The previous rounding path ({@code Math.round} on a {@code double}) silently
+     * altered coefficients beyond 2^53, and an interval coefficient was emitted as
+     * 0 — both rewrite the constraint into a different, unrelated one.
+     */
+    private static Long scalarToLong(Coeff c) {
+        if (c instanceof MpqScalar) {          // Polka's scalar type: exact rational
+            MpqScalar s = (MpqScalar) c;
+            if (s.isInfty() != 0) return null;
+            Mpq q = s.get();
+            if (!q.getDen().bigIntegerValue().equals(BigInteger.ONE)) return null;
+            try {
+                return Long.valueOf(q.getNum().bigIntegerValue().longValueExact());
+            } catch (ArithmeticException overflow) {
+                return null;
+            }
         }
-        return 0;
+        if (c instanceof Scalar) {             // Double/Mpfr: not produced by Polka
+            Scalar s = (Scalar) c;
+            if (s.isInfty() != 0) return null;
+            double[] d = new double[1];
+            boolean exact = s.toDouble(d, 0) == 0;
+            if (!exact || d[0] != Math.rint(d[0]) || Math.abs(d[0]) >= 0x1p63) return null;
+            return Long.valueOf((long) d[0]);
+        }
+        return null;                           // interval coefficient: no single value
     }
 }
