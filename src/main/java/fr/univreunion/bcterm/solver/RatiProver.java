@@ -359,7 +359,10 @@ public final class RatiProver {
         // The projected and unprojected runs are different analyses of the same ITS and
         // can yield different exit codes, so they must not share a cache slot.
         String base = CACHE_ENABLED ? contentKey(koatFile) : null;
-        String key = base == null ? null : (project ? "P:" : "U:") + base;
+        // The cached verdict is a function of (ITS bytes, solver): stamping the RaTI
+        // jar into the key keeps a jar rebuilt under a running process from serving
+        // stale exit codes.
+        String key = base == null ? null : (project ? "P:" : "U:") + jarStamp() + ":" + base;
         if (key != null) {
             Integer hit = EXIT_CACHE.get(key);
             if (hit != null) return hit;
@@ -394,7 +397,18 @@ public final class RatiProver {
      */
     private static int projectProbeSeconds() {
         try { return Math.max(1, Integer.getInteger("bcterm.ratiProjectProbeSeconds", 8)); }
-        catch (RuntimeException e) { return 8; }
+        catch (RuntimeException e) {
+            if (Boolean.getBoolean("bcterm.ratiDebug")) {
+                System.err.println("[RaTI] ratiProjectProbeSeconds unreadable (" + e + "); using 8");
+            }
+            return 8;
+        }
+    }
+
+    /** Identity stamp of the RaTI jar backing the cached exit codes. */
+    private static String jarStamp() {
+        File jar = jar();
+        return jar.lastModified() + "-" + jar.length();
     }
 
     /** SHA-256 of the KoAT file's bytes (hex), or {@code null} if it cannot be read. */

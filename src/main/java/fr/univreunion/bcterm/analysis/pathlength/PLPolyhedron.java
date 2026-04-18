@@ -60,7 +60,10 @@ public final class PLPolyhedron {
 
     /** Within-method native-memory pacing: System.gc() every N composes (0 = off). */
     private static final int GC_EVERY_COMPOSES = Integer.getInteger("bcterm.gcEveryComposes", 0).intValue();
-    private static long COMPOSES = 0;
+    // Atomic: seqCompose may run under the export pool, and a torn/lost non-volatile
+    // increment would skew the GC pacing this counter drives.
+    private static final java.util.concurrent.atomic.AtomicLong COMPOSES =
+            new java.util.concurrent.atomic.AtomicLong();
 
     /**
      * Meet over the §8-capped frame instead of the full one (-Dbcterm.thinMeet). The cap forgets
@@ -526,7 +529,7 @@ public final class PLPolyhedron {
             // Apron's Cleaner (the on-heap wrappers are tiny, so GC rarely fires on its own).
             // A periodic System.gc() forces that enqueue so the Cleaner keeps pace. Off by
             // default (0); set -Dbcterm.gcEveryComposes=N for whole-jar export.
-            if (GC_EVERY_COMPOSES > 0 && (++COMPOSES % GC_EVERY_COMPOSES) == 0) System.gc();
+            if (GC_EVERY_COMPOSES > 0 && (COMPOSES.incrementAndGet() % GC_EVERY_COMPOSES) == 0) System.gc();
 
             // Project away temporaries by switching to the (capped) result environment (in-place).
             Environment resultEnv = buildEnv(jli, si, jolo, other.so);
