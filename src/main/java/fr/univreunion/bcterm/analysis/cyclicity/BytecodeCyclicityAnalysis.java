@@ -46,6 +46,7 @@ import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
 import fr.univreunion.bcterm.analysis.Fixpoints;
+import fr.univreunion.bcterm.analysis.Frames;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -97,7 +98,7 @@ public final class BytecodeCyclicityAnalysis {
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
 
-        Map<BasicBlock, int[]> frameAt = computeFrames(cfg, blocks.get(0), initLocals);
+        Map<BasicBlock, int[]> frameAt = Frames.computeFrames(cfg, blocks.get(0), initLocals);
         Map<BasicBlock, NC> entry = new LinkedHashMap<BasicBlock, NC>();
         BasicBlock start = blocks.get(0);
         entry.put(start, initialState(method, initLocals, nonCyclicInputs));
@@ -150,31 +151,10 @@ public final class BytecodeCyclicityAnalysis {
         return new Result(entry, before, after, stackBefore);
     }
 
-    private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
-        Map<BasicBlock, int[]> frameAt = new LinkedHashMap<BasicBlock, int[]>();
-        frameAt.put(entry, new int[]{initLocals, 0});
-
-        Deque<BasicBlock> queue = new ArrayDeque<BasicBlock>();
-        queue.add(entry);
-
-        while (!queue.isEmpty()) {
-            BasicBlock block = queue.poll();
-            int[] frame = frameAt.get(block);
-            int[] exit = simulateCounts(block.getInstructions(), frame[0], frame[1]);
-            for (BasicBlock succ : cfg.successorsOf(block)) {
-                if (!frameAt.containsKey(succ)) {
-                    frameAt.put(succ, new int[]{exit[0], exit[1]});
-                    queue.add(succ);
-                }
-            }
-        }
-        return frameAt;
-    }
-
     private static NC initialState(Method method, int initLocals,
                                    Set<Integer> nonCyclicInputs) {
         Set<String> nc = new LinkedHashSet<String>();
-        List<String> types = initialLocalTypes(method, initLocals);
+        List<String> types = Frames.initialLocalTypes(method, initLocals);
         for (int i = 0; i < initLocals; i++) {
             String v = "l" + i;
             String type = i < types.size() ? types.get(i) : null;
@@ -183,24 +163,6 @@ public final class BytecodeCyclicityAnalysis {
             }
         }
         return NC.of(nc);
-    }
-
-    private static List<String> initialLocalTypes(Method method, int initLocals) {
-        List<String> types = new ArrayList<String>();
-        boolean isStatic = method.getName().startsWith("main");
-        if (!isStatic) types.add(null);
-
-        String sig = method.getSignature();
-        int open = sig == null ? -1 : sig.indexOf('(');
-        int close = sig == null ? -1 : sig.indexOf(')');
-        if (open >= 0 && close > open + 1) {
-            String params = sig.substring(open + 1, close).trim();
-            if (!params.isEmpty()) {
-                for (String p : params.split(",")) types.add(p.trim());
-            }
-        }
-        while (types.size() < initLocals) types.add(null);
-        return types;
     }
 
     private static boolean isNonCyclicalType(String type) {
@@ -456,61 +418,6 @@ public final class BytecodeCyclicityAnalysis {
             if (out.nc.contains(actuals.get(i))) nc.add(canon.get(i));
         }
         return NC.of(nc);
-    }
-
-    private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
-        for (BytecodeInstruction instr : instrs) {
-            if (instr instanceof LoadInstruction) {
-                int idx = ((LoadInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-                mStack++;
-            } else if (instr instanceof StoreInstruction) {
-                int idx = ((StoreInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof NewInstruction
-                    || instr instanceof ConstInstruction
-                    || instr instanceof DupInstruction) {
-                mStack++;
-            } else if (instr instanceof StackShuffleInstruction) {
-                mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
-                /* net 0 */
-            } else if (instr instanceof CatchInstruction) {
-                mStack = 1;
-            } else if (instr instanceof PopInstruction) {
-                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
-            } else if (instr instanceof PutFieldInstruction) {
-                mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof IncInstruction) {
-                int idx = ((IncInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-            } else if (instr instanceof IfEqOfTypeInstruction
-                    || instr instanceof IfNeOfTypeInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof IfCmpInstruction) {
-                mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof ArrayLengthInstruction) {
-                /* net 0 */
-            } else if (instr instanceof NewArrayInstruction) {
-                mStack = Math.max(0, mStack - ((NewArrayInstruction) instr).getDimensions() + 1);
-            } else if (instr instanceof ArrayLoadInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof ArrayStoreInstruction) {
-                mStack = Math.max(0, mStack - 3);
-            } else if (instr instanceof GetStaticInstruction) {
-                mStack++;
-            } else if (instr instanceof PutStaticInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof CallInstruction) {
-                CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - call.getActualCount());
-                if (!"void".equals(call.getReturnType())) mStack++;
-            }
-        }
-        return new int[]{nLocals, mStack};
     }
 
     public static final class Result {

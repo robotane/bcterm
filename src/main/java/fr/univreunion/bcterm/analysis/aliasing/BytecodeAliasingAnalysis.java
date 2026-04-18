@@ -1,9 +1,7 @@
 package fr.univreunion.bcterm.analysis.aliasing;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,6 +42,7 @@ import fr.univreunion.bcterm.bytecode.StoreInstruction;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
 import fr.univreunion.bcterm.analysis.Fixpoints;
+import fr.univreunion.bcterm.analysis.Frames;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -70,7 +69,7 @@ public final class BytecodeAliasingAnalysis {
         List<BasicBlock> blocks = cfg.getBlocks();
         if (blocks.isEmpty()) return Result.empty();
 
-        Map<BasicBlock, int[]> frameAt = computeFrames(cfg, blocks.get(0), initLocals);
+        Map<BasicBlock, int[]> frameAt = Frames.computeFrames(cfg, blocks.get(0), initLocals);
         Map<BasicBlock, AliasingState> entry =
                 new LinkedHashMap<BasicBlock, AliasingState>();
         BasicBlock start = blocks.get(0);
@@ -121,27 +120,6 @@ public final class BytecodeAliasingAnalysis {
         }
 
         return new Result(entry, before, after);
-    }
-
-    private static Map<BasicBlock, int[]> computeFrames(CFG cfg, BasicBlock entry, int initLocals) {
-        Map<BasicBlock, int[]> frameAt = new LinkedHashMap<BasicBlock, int[]>();
-        frameAt.put(entry, new int[]{initLocals, 0});
-
-        Deque<BasicBlock> queue = new ArrayDeque<BasicBlock>();
-        queue.add(entry);
-
-        while (!queue.isEmpty()) {
-            BasicBlock block = queue.poll();
-            int[] frame = frameAt.get(block);
-            int[] exit = simulateCounts(block.getInstructions(), frame[0], frame[1]);
-            for (BasicBlock succ : cfg.successorsOf(block)) {
-                if (!frameAt.containsKey(succ)) {
-                    frameAt.put(succ, new int[]{exit[0], exit[1]});
-                    queue.add(succ);
-                }
-            }
-        }
-        return frameAt;
     }
 
     private static Transfer transfer(List<BytecodeInstruction> instrs,
@@ -563,61 +541,6 @@ public final class BytecodeAliasingAnalysis {
             aliases = aliases.retractTo(nLocals + succStack);
         }
         return normalize(aliases, nLocals);
-    }
-
-    private static int[] simulateCounts(List<BytecodeInstruction> instrs, int nLocals, int mStack) {
-        for (BytecodeInstruction instr : instrs) {
-            if (instr instanceof LoadInstruction) {
-                int idx = ((LoadInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-                mStack++;
-            } else if (instr instanceof StoreInstruction) {
-                int idx = ((StoreInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof NewInstruction
-                    || instr instanceof ConstInstruction
-                    || instr instanceof DupInstruction) {
-                mStack++;
-            } else if (instr instanceof StackShuffleInstruction) {
-                mStack += ((StackShuffleInstruction) instr).stackDelta();
-            } else if (instr instanceof NegInstruction || instr instanceof OpaqueUnaryInstruction) {
-                /* net 0 */
-            } else if (instr instanceof CatchInstruction) {
-                mStack = 1;
-            } else if (instr instanceof PopInstruction) {
-                mStack = Math.max(0, mStack - ((PopInstruction) instr).getCount());
-            } else if (instr instanceof PutFieldInstruction) {
-                mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof AddInstruction || instr instanceof SubInstruction || instr instanceof MulInstruction || instr instanceof DivInstruction || instr instanceof ShlInstruction || instr instanceof ShrInstruction || instr instanceof OpaqueIntOpInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof IncInstruction) {
-                int idx = ((IncInstruction) instr).getIndex();
-                nLocals = Math.max(nLocals, idx + 1);
-            } else if (instr instanceof IfEqOfTypeInstruction
-                    || instr instanceof IfNeOfTypeInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof IfCmpInstruction) {
-                mStack = Math.max(0, mStack - 2);
-            } else if (instr instanceof ArrayLengthInstruction) {
-                /* net 0 */
-            } else if (instr instanceof NewArrayInstruction) {
-                mStack = Math.max(0, mStack - ((NewArrayInstruction) instr).getDimensions() + 1);
-            } else if (instr instanceof ArrayLoadInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof ArrayStoreInstruction) {
-                mStack = Math.max(0, mStack - 3);
-            } else if (instr instanceof GetStaticInstruction) {
-                mStack++;
-            } else if (instr instanceof PutStaticInstruction) {
-                mStack = Math.max(0, mStack - 1);
-            } else if (instr instanceof CallInstruction) {
-                CallInstruction call = (CallInstruction) instr;
-                mStack = Math.max(0, mStack - call.getActualCount());
-                if (!"void".equals(call.getReturnType())) mStack++;
-            }
-        }
-        return new int[]{nLocals, mStack};
     }
 
     public static final class Result {
