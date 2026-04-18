@@ -104,6 +104,10 @@ public final class Main {
     private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
     public static void main(String[] args) throws IOException {
+        // Fail fast on a misspelled -Dbcterm.*/rati.*/binterm.*/sct.* flag: the readers
+        // are scattered getProperty calls that silently ignore unknown keys, which is
+        // fatal for safety kill-switches. CLI entry only — tests set properties directly.
+        Flags.rejectUnknown();
         String classArg = null, methodFilter = null;
         // Internal: when set, this JVM is the ITS-export subprocess — it computes the
         // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
