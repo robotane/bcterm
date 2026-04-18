@@ -190,6 +190,17 @@ public final class CyclicityEffects {
                 if (retBefore.addAll(retAfter)) changed = true;
             }
         }
+        if (changed) {
+            // The call-graph fixpoint was cut off still ascending: mutated/returnReaches are
+            // under-approximations of the fixpoint (a missed mutation can hide a heap cycle
+            // and yield a false TERMINATES). Degrade to the sound worst case: an absent
+            // entry is exactly what every consumer treats as "no summary" (all parameters
+            // mutated, return conservatively cyclic — modifiedParams, the call transfer),
+            // and buildsCyclicHeap = true withdraws the whole-program acyclicity discharge.
+            mutated.clear();
+            returnReaches.clear();
+            buildsCyclicHeap[0] = true;
+        }
         if (timeIt) {
             long end = System.nanoTime();
             System.err.printf("[timeCyclicity] methods=%d passes=%d precompute=%.0fms "
