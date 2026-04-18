@@ -204,10 +204,18 @@ public final class ReturnSummaries {
                     table.put(functor, PLPolyhedron.top(argc, 0, n, soc));
                     continue;   // no unit → fixpoint never touches it; summary stays sound ⊤
                 }
-                table.put(functor, PLPolyhedron.bottom(argc, 0, n, soc));
                 Unit unit = buildUnit(program, method, argc, n, nonVoid, context,
                         cycEffects, functor, resolver);
-                if (unit != null) units.add(unit);
+                if (unit != null) {
+                    table.put(functor, PLPolyhedron.bottom(argc, 0, n, soc));   // ascending seed
+                    units.add(unit);
+                } else {
+                    // buildUnit absorbed a failure: no unit will ever raise this entry, so a
+                    // ⊥ seed would stand as the final summary — "this callee never returns" —
+                    // and erase every caller behaviour after the call site. ⊤ is the sound
+                    // worst case: callers learn nothing (as from an external call).
+                    table.put(functor, PLPolyhedron.top(argc, 0, n, soc));
+                }
             }
         }
 
@@ -300,7 +308,7 @@ public final class ReturnSummaries {
             inWork.remove(f);
             Unit unit = unitByFunctor.get(f);
             PLPolyhedron old = table.get(f);
-            PLPolyhedron next = old;   // default (exception path): keep previous, no new alloc
+            PLPolyhedron next;
             try {
                 PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
                 PLPolyhedron joined = old.join(computed);   // fresh
@@ -308,7 +316,11 @@ public final class ReturnSummaries {
                 joined.dispose();     // intermediate, owned, dead
                 computed.dispose();   // unitSummary's escaping result, ours, dead after the join
             } catch (RuntimeException ex) {
-                next = old;   // defensive: keep previous
+                // The summary computation failed mid-ascent. Keeping the current value would
+                // freeze an under-approximation of the fixpoint (the ⊥-seed trap in a milder
+                // form: behaviours the remaining rounds would have added are erased). ⊤ is
+                // the greatest element, so the ascent stays monotone and this entry is final.
+                next = PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0);
             }
             if (next != old && !next.leq(old)) {     // strictly grew → wake everything that reads it
                 table.put(f, next);
