@@ -7,8 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -32,7 +30,6 @@ import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
 import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.TerminationReport;
-import fr.univreunion.bcterm.solver.SizeChangeTermination;
 import fr.univreunion.bcterm.solver.KoatProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
 import fr.univreunion.bcterm.solver.TerminationResult;
@@ -67,39 +64,6 @@ import fr.univreunion.bcterm.solver.TerminationResult;
 public final class Main {
 
     private Main() {}
-
-    /**
-     * In-process SCT tier-1 of the "pure Julia" cascade: an SCT-provable method is
-     * discharged TERMINATES without spawning RaTI. Default ON — verified at whole-jar
-     * scale (Kitten 1201 methods, 0 verdict regression, +1 method proven) and independent
-     * of CeTA, which certifies via its own RaTI {@code --cpf} path (see {@code runCertify}).
-     * Disable with {@code -Dbcterm.sctFirst=false}.
-     */
-    private static final boolean SCT_FIRST = Boolean.parseBoolean(System.getProperty("bcterm.sctFirst", "true"));
-
-    // -Dbcterm.timeSct: attribute the proof loop's non-RaTI overhead. proofSplit already
-    // measures the in-process RaTI bridge+engine; this measures the two other proof-loop
-    // costs it cannot see — the SCT last-resort fallback (a PSPACE size-change closure run
-    // on every RaTI-UNKNOWN, i.e. the hard methods) and the cascade wall around the RaTI
-    // calls. Dumped once at JVM exit. Inert when unset (a plain boolean read on a cheap path).
-    private static final boolean TIME_SCT = Boolean.getBoolean("bcterm.timeSct");
-    private static final java.util.concurrent.atomic.AtomicLong SCT_NS =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong SCT_CALLS =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong SCT_WINS =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong CASCADE_NS =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.concurrent.atomic.AtomicLong CASCADE_N =
-            new java.util.concurrent.atomic.AtomicLong();
-    static {
-        if (TIME_SCT) Runtime.getRuntime().addShutdownHook(new Thread(() ->
-                System.err.println(String.format(
-                        "[timeSct] sct=%.1fs calls=%d wins=%d | cascade=%.1fs n=%d",
-                        SCT_NS.get() / 1e9, SCT_CALLS.get(), SCT_WINS.get(),
-                        CASCADE_NS.get() / 1e9, CASCADE_N.get()))));
-    }
 
     private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
@@ -543,7 +507,7 @@ public final class Main {
                     }
                     break;
                 case IRANKFINDER:
-                    result = proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
+                    result = RankingCascade.proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
                 case RANKING: {
                     // The three ranking tiers run CONCURRENTLY (wall-clock max, not sum) with
                     // unchanged verdict precedence — see rankParallel. via is always "RaTI";
@@ -552,9 +516,9 @@ public final class Main {
                     via = "RaTI";
                     long __deadline = methodBudget > 0
                             ? System.nanoTime() + methodBudget * 1_000_000_000L : 0L;
-                    CascadeOutcome __o = rankParallelEnabled
-                            ? rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
-                            : rankSequential(rati, its, m.presentationName(), __deadline);
+                    RankingCascade.CascadeOutcome __o = rankParallelEnabled
+                            ? RankingCascade.rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
+                            : RankingCascade.rankSequential(rati, its, m.presentationName(), __deadline);
                     result = __o.result;
                     kind = __o.kind;
                     proofDetail = __o.detail;
@@ -570,16 +534,16 @@ public final class Main {
                     // confines cTI to the non-negative recursion class; outside it the
                     // in-house provers' verdict stands. Verdicts are attributed "via cTI"
                     // when the affine backend supplies them.
-                    result = proveRanking(rati, its, m.presentationName()); via = "RaTI";
+                    result = RankingCascade.proveRanking(rati, its, m.presentationName()); via = "RaTI";
                     // Closed-world guaranteed-context proof: unconditional, RaTI-sound,
                     // on the method's call-site-meet start functor (the whole-program
                     // result for a method only a possibly-cyclic input kept UNKNOWN).
                     if (result != TerminationResult.TERMINATES) {
-                        TerminationResult g = proveGuaranteedRanking(rati, its, m.presentationName());
+                        TerminationResult g = RankingCascade.proveGuaranteedRanking(rati, its, m.presentationName());
                         if (g == TerminationResult.TERMINATES) { result = g; via = "RaTI"; kind = ProofKind.CLOSED_WORLD; }
                     }
                     if (result != TerminationResult.TERMINATES && irfAvailable) {
-                        TerminationResult r = proveIrf(irf, its, m.presentationName(), true);
+                        TerminationResult r = RankingCascade.proveIrf(irf, its, m.presentationName(), true);
                         if (r == TerminationResult.TERMINATES) { result = r; via = "iRankFinder"; }
                     }
                     // Affine CLP(PL) backend (cTI), confined to its corroborated domain:
@@ -594,7 +558,7 @@ public final class Main {
                     }
                     // Conditional (acyclic-input) tier — in-house ranker first, then cTI.
                     if (result != TerminationResult.TERMINATES) {
-                        String w = proveAcyclicRankingWhich(rati, its, m.presentationName(), 0L);
+                        String w = RankingCascade.proveAcyclicRankingWhich(rati, its, m.presentationName(), 0L);
                         if (w != null) { result = TerminationResult.TERMINATES; via = "RaTI"; kind = ProofKind.ACYCLIC_INPUTS; proofDetail = w; }
                     }
                     if (result != TerminationResult.TERMINATES && !outsideAffineDomain
@@ -631,7 +595,7 @@ public final class Main {
                         // call-site hull, so Apron propagates the precondition as a reachability
                         // invariant into the loop. A ranking there is a sound closed-world
                         // termination proof with NO complexity claim (numericBound left null).
-                        TerminationResult rt = proveRatiFrom(rati, its, ne.functor, 0L);
+                        TerminationResult rt = RankingCascade.proveRatiFrom(rati, its, ne.functor, 0L);
                         if (rt == TerminationResult.TERMINATES) {
                             result = TerminationResult.TERMINATES;
                             via = "RaTI";
@@ -662,7 +626,7 @@ public final class Main {
             // — so the suffix is not a contradiction. Gated by `report`, so the default
             // [BCTerm] line the gate parses is byte-identical.
             boolean nonTerm = report && result == TerminationResult.UNKNOWN
-                    && provesNonTerm(rati, its, m.presentationName());
+                    && RankingCascade.provesNonTerm(rati, its, m.presentationName());
             if (nonTerm) {
                 // RaTI proved a recurrent set: show the verdict as NONTERMINATES outright,
                 // not "UNKNOWN … ; proven" — the word UNKNOWN alone reads as "no result".
@@ -879,168 +843,6 @@ public final class Main {
             for (String n : trivialNames) System.out.println("  trivial : " + n);
             for (String n : cyclicNames) System.out.println("  cyclic  : " + n);
         }
-    }
-
-    /** Runs RaTI on the KoAT sub-system reachable from the method's ITS entry. */
-    private static TerminationResult proveRanking(RatiProver rati,
-            ItsExporter.Result its, String method) {
-        return proveRanking(rati, its, method, 0L);
-    }
-
-    private static TerminationResult proveRanking(RatiProver rati,
-            ItsExporter.Result its, String method, long deadlineNanos) {
-        if (its == null) return TerminationResult.UNKNOWN;
-        return proveRatiFrom(rati, its, its.entryByMethod.get(method), deadlineNanos);
-    }
-
-    /**
-     * Probes the method's acyclic-input context specialisations ({@code <entry>__nc…}):
-     * each is a separate KoAT sub-system (its own start functor) carrying the strict
-     * path-length decrease the default (possibly-cyclic) context lacks, so a recursive
-     * list traversal ranks there. Emits one KoAT file per context and runs RaTI on it,
-     * returning TERMINATES as soon as one proves — the conditional (acyclic-inputs)
-     * whole-program result.
-     */
-    /**
-     * Under what assumption a TERMINATES verdict holds — the three tiers answer DIFFERENT
-     * questions, and merging them into a bare TERMINATES is a soundness hazard for an
-     * exposed entry point (cf. closed_world_reporting_semantics):
-     * <ul>
-     *   <li>{@code UNCONDITIONAL} — tier 1, the default (worst-case) entry: terminates for
-     *       EVERY input, safe to expose as an endpoint.</li>
-     *   <li>{@code CLOSED_WORLD} — tier 2, the call-site-meet guaranteed context: terminates
-     *       only because the in-program callers satisfy the meet (e.g. {@code gcd(48,36)}
-     *       passes positive args). It is the whole-program result, NOT a guarantee for an
-     *       arbitrary caller — a method whose open-world behaviour diverges (gcd on a
-     *       negative arg, iter on a cyclic list) lands here. Reported "closed-world".</li>
-     *   <li>{@code ACYCLIC_INPUTS} — tier 3, an acyclic-input specialisation: a speculative
-     *       refinement, valid only where the data structure is acyclic. Reported
-     *       "acyclic inputs".</li>
-     * </ul>
-     */
-    enum ProofKind { UNCONDITIONAL, CLOSED_WORLD, ACYCLIC_INPUTS }
-
-    /** The verdict, the assumption under which it holds (see {@link ProofKind}), and — for a
-     *  conditional (acyclic-input) win — the ITS start functor that proved, whose
-     *  {@link ClpPlContext} suffix names the precondition (which arguments must be acyclic /
-     *  disjoint). {@code detail} is null for the unconditional and closed-world tiers (the
-     *  closed-world precondition is read from {@code guaranteedEntryByMethod} in the report). */
-    private static final class CascadeOutcome {
-        final TerminationResult result;
-        final ProofKind kind;
-        final String detail;
-        private CascadeOutcome(TerminationResult result, ProofKind kind, String detail) {
-            this.result = result;
-            this.kind = kind;
-            this.detail = detail;
-        }
-        static CascadeOutcome unconditional() { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.UNCONDITIONAL, null); }
-        static CascadeOutcome closedWorld()   { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.CLOSED_WORLD, null); }
-        static CascadeOutcome conditional(String winningEntry) { return new CascadeOutcome(TerminationResult.TERMINATES, ProofKind.ACYCLIC_INPUTS, winningEntry); }
-        static CascadeOutcome unknown()       { return new CascadeOutcome(TerminationResult.UNKNOWN, ProofKind.UNCONDITIONAL, null); }
-    }
-
-    /**
-     * Runs the three RaTI ranking tiers CONCURRENTLY and selects the strongest successful
-     * verdict, with precedence IDENTICAL to the former sequential cascade: an unconditional
-     * proof — tier&nbsp;1 (default entry) or tier&nbsp;2 (closed-world guaranteed context) —
-     * outranks the conditional acyclic-input proof (tier&nbsp;3). The choice is by PRIORITY,
-     * not first-to-finish, so the verdict is byte-for-byte what the sequential cascade gave;
-     * only the wall-clock changes from {@code t1+t2+t3} to {@code max(t1,t2,t3)}. A tier&nbsp;1
-     * win short-circuits — the lower tiers are cancelled (their RaTI children killed) — so a
-     * fast unconditional proof is never slowed to the slowest tier's pace. UNKNOWN on
-     * infrastructure error, exactly as the sequential default did.
-     *
-     * <p>HEAD-START: tier 1 is given a brief solo window ({@code bcterm.rankGraceMs}, 700ms)
-     * before the lower tiers are spawned. An easy method proves (or fails) within it, so the
-     * tier-2 / tier-3 RaTI children are never launched — they would only steal CPU from a fast
-     * tier-1 win and double a sub-second proof's wall-clock (measured on the small Julia
-     * programs). Only a tier 1 still running after the grace — a genuinely hard method — pays
-     * the concurrent fan-out, where {@code max(t1,t2,t3)} beats the sequential sum.
-     */
-    private static CascadeOutcome rankParallel(ExecutorService pool, RatiProver rati,
-            ItsExporter.Result its, String name, long deadlineNanos) {
-        Future<TerminationResult> f1 = pool.submit(() -> proveRanking(rati, its, name, deadlineNanos));
-        // Solo window for tier 1: return its verdict if it finishes fast; otherwise null and
-        // we fan out. The grace returns early the instant f1 completes (it is a max wait).
-        long graceMs = Long.getLong("bcterm.rankGraceMs", 700L);
-        TerminationResult r1 = awaitUpTo(f1, graceMs);
-        if (r1 == TerminationResult.TERMINATES) { f1.cancel(true); return CascadeOutcome.unconditional(); }
-        if (r1 != null) {
-            // Tier 1 CONCLUDED (UNKNOWN) within the grace ⇒ a cheap method on a small ITS: its
-            // lower tiers will be cheap too, and spawning concurrent RaTI children for them only
-            // adds fork overhead that doubles a sub-second proof. Run them SEQUENTIALLY — the
-            // adaptive rule parallelises only methods proven hard (tier 1 still running below).
-            if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
-            String wseq = proveAcyclicRankingWhich(rati, its, name, deadlineNanos);
-            if (wseq != null) return CascadeOutcome.conditional(wseq);
-            return CascadeOutcome.unknown();
-        }
-
-        // Tier 1 is still running past the grace ⇒ a hard method. Fan out the lower tiers to run
-        // CONCURRENTLY with it. Tier 2 is the closed-world guaranteed context (whole-program, not
-        // open-world unconditional — see ProofKind.CLOSED_WORLD); tier 3
-        // is the search over the acyclic-input specialisations — sequentially the worst blow-up
-        // (N locations x ratiTimeout, e.g. 120s), so every specialisation is its own concurrent
-        // task on the SAME pool. No nested-pool wait (the verdict-loop thread blocks on futures
-        // but is not a pool worker — deadlock-free). Verdict unchanged: sequential tier 3 ranked
-        // iff SOME specialisation ranks, exactly "any f3 wins" here.
-        Future<TerminationResult> f2 = pool.submit(() -> proveGuaranteedRanking(rati, its, name, deadlineNanos));
-        java.util.List<Future<TerminationResult>> f3 = new java.util.ArrayList<Future<TerminationResult>>();
-        java.util.List<String> f3specs = new java.util.ArrayList<String>();
-        for (final String spec : acyclicSpecEntries(its, name)) {
-            f3.add(pool.submit(() -> proveRatiFrom(rati, its, spec, deadlineNanos)));
-            f3specs.add(spec);
-        }
-        try {
-            if (await(f1) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-            if (await(f2) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
-            // A conditional (tier-3) verdict is valid only now that both unconditional tiers
-            // have concluded UNKNOWN — preserving the sequential precedence exactly. The
-            // winning specialisation's functor names the precondition for the report.
-            for (int i = 0; i < f3.size(); i++) {
-                if (await(f3.get(i)) == TerminationResult.TERMINATES)
-                    return CascadeOutcome.conditional(f3specs.get(i));
-            }
-            return CascadeOutcome.unknown();
-        } finally {
-            f1.cancel(true); f2.cancel(true);
-            for (Future<TerminationResult> f : f3) f.cancel(true);
-        }
-    }
-
-    /** Sequential ranking cascade (kill-switch {@code -Dbcterm.rankParallel=false}): the
-     *  former tier-1 → tier-2 → tier-3 order, kept for A/B verification that the parallel
-     *  cascade returns identical verdicts. Same precedence as {@link #rankParallel}. */
-    private static CascadeOutcome rankSequential(RatiProver rati, ItsExporter.Result its,
-            String name, long deadlineNanos) {
-        if (!TIME_SCT) return rankSequentialImpl(rati, its, name, deadlineNanos);
-        long __t = System.nanoTime();
-        try { return rankSequentialImpl(rati, its, name, deadlineNanos); }
-        finally { CASCADE_NS.addAndGet(System.nanoTime() - __t); CASCADE_N.incrementAndGet(); }
-    }
-
-    private static CascadeOutcome rankSequentialImpl(RatiProver rati, ItsExporter.Result its,
-            String name, long deadlineNanos) {
-        if (proveRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.unconditional();
-        if (proveGuaranteedRanking(rati, its, name, deadlineNanos) == TerminationResult.TERMINATES) return CascadeOutcome.closedWorld();
-        String w = proveAcyclicRankingWhich(rati, its, name, deadlineNanos);
-        if (w != null) return CascadeOutcome.conditional(w);
-        return CascadeOutcome.unknown();
-    }
-
-    /** The acyclic-input specialisation entry locations of {@code method} ({@code entry__*}),
-     *  each a candidate tier-3 sub-proof (see rankParallel / proveAcyclicRankingWhich). */
-    private static java.util.List<String> acyclicSpecEntries(ItsExporter.Result its, String method) {
-        java.util.List<String> out = new java.util.ArrayList<String>();
-        if (its == null) return out;
-        String defaultEntry = its.entryByMethod.get(method);
-        if (defaultEntry == null) return out;
-        String prefix = defaultEntry + "__";
-        for (ItsLocation l : its.its.locations()) {
-            if (l.name().startsWith(prefix)) out.add(l.name());
-        }
-        return out;
     }
 
     // =========================================================================
@@ -1462,220 +1264,6 @@ public final class Main {
                 || loc.startsWith("b_" + base + "_");
     }
 
-    /** Asks RaTI to PROVE the method's open-world ITS non-terminating (recurrent set, exit
-     *  3). Used only to split the report's NEVER bucket from MIGHT_NOT; never changes the
-     *  emitted verdict. Best-effort: any failure returns false (stay in MIGHT_NOT). */
-    private static boolean provesNonTerm(RatiProver rati, ItsExporter.Result its, String name) {
-        try {
-            String entry = its.entryByMethod.get(name);
-            if (entry == null) return false;
-            File tmp = File.createTempFile("bcterm_nt_", ".koat");
-            try {
-                Files.write(tmp.toPath(),
-                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-                return rati.provesNonTermination(tmp);
-            } finally {
-                tmp.delete();
-            }
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /** Waits at most {@code ms} for a tier's verdict: the result if it completes in time,
-     *  or {@code null} if it is still running (leaving the future running for the caller to
-     *  await later). Cancellation/interruption/failure map to UNKNOWN, as {@link #await}. */
-    private static TerminationResult awaitUpTo(Future<TerminationResult> f, long ms) {
-        try {
-            return f.get(ms, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (java.util.concurrent.TimeoutException te) {
-            return null;
-        } catch (CancellationException ce) {
-            return TerminationResult.UNKNOWN;
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            return TerminationResult.UNKNOWN;
-        } catch (ExecutionException ee) {
-            return TerminationResult.UNKNOWN;
-        }
-    }
-
-    /** Blocks for a tier's verdict, mapping cancellation/interruption/failure to UNKNOWN. */
-    private static TerminationResult await(Future<TerminationResult> f) {
-        try {
-            return f.get();
-        } catch (CancellationException ce) {
-            return TerminationResult.UNKNOWN;
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            return TerminationResult.UNKNOWN;
-        } catch (ExecutionException ee) {
-            return TerminationResult.UNKNOWN;
-        }
-    }
-
-    /** Probes the method's acyclic-input specialisation entries ({@code <entry>__nc…__sj…})
-     *  in turn and returns the FIRST that RaTI proves terminating, or {@code null} if none
-     *  does — the conditional (acyclic-inputs) tier. The winning entry's
-     *  {@link ClpPlContext} suffix names which arguments the proof assumed acyclic/disjoint,
-     *  so the report can render the precondition. */
-    private static String proveAcyclicRankingWhich(RatiProver rati,
-            ItsExporter.Result its, String method, long deadlineNanos) {
-        if (its == null) return null;
-        String defaultEntry = its.entryByMethod.get(method);
-        if (defaultEntry == null) return null;
-        String prefix = defaultEntry + "__";
-        for (ItsLocation l : its.its.locations()) {
-            if (l.name().startsWith(prefix)
-                    && proveRatiFrom(rati, its, l.name(), deadlineNanos) == TerminationResult.TERMINATES)
-                return l.name();
-        }
-        return null;
-    }
-
-    /**
-     * Proves the method's CLOSED-WORLD guaranteed-context sub-system: the start functor
-     * whose input context is the meet over the method's in-program call sites
-     * ({@link ItsExporter.Result#guaranteedEntryByMethod}). Every actual entry satisfies
-     * that meet, so a TERMINATES here is an UNCONDITIONAL whole-program proof (unlike the
-     * speculative {@link #proveAcyclicRankingWhich}). UNKNOWN when the method has no such
-     * refinement (its guaranteed context is just DEFAULT).
-     */
-    private static TerminationResult proveGuaranteedRanking(RatiProver rati,
-            ItsExporter.Result its, String method) {
-        return proveGuaranteedRanking(rati, its, method, 0L);
-    }
-
-    private static TerminationResult proveGuaranteedRanking(RatiProver rati,
-            ItsExporter.Result its, String method, long deadlineNanos) {
-        if (its == null) return TerminationResult.UNKNOWN;
-        return proveRatiFrom(rati, its, its.guaranteedEntryByMethod.get(method), deadlineNanos);
-    }
-
-    /** Writes the KoAT sub-system reachable from {@code entry} to a temp file and runs RaTI on it. */
-    private static TerminationResult proveRatiFrom(RatiProver rati,
-            ItsExporter.Result its, String entry) {
-        return proveRatiFrom(rati, its, entry, 0L);
-    }
-
-    /**
-     * As {@link #proveRatiFrom(RatiProver, ItsExporter.Result, String)}, but GATED by a
-     * per-method {@code deadlineNanos} ({@link System#nanoTime} scale; {@code 0L} = no budget):
-     * a proof reached after the deadline returns UNKNOWN without spawning RaTI, so the running
-     * cascade's many proofs collectively cannot keep starting work past the method's budget. It
-     * gates the START of a proof; one already begun keeps its own {@code ratiTimeout}. Sound: a
-     * budget-curtailed proof is UNKNOWN (an over-approximation), never a wrong verdict.
-     */
-    private static TerminationResult proveRatiFrom(RatiProver rati,
-            ItsExporter.Result its, String entry, long deadlineNanos) {
-        if (its == null || entry == null) return TerminationResult.UNKNOWN;
-        // The budget GATES the start of a proof, it does not shorten one already begun: a
-        // proof reached after the method's deadline returns UNKNOWN without spawning RaTI,
-        // bounding the method's aggregate time. Each proof that DOES start keeps RaTI's own
-        // per-call timeout, so the budget never shortens a leaf — it only declines to begin
-        // new work once the method has spent its allotment.
-        if (deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) return TerminationResult.UNKNOWN;
-        // Object handoff: hand RaTI the ITS we already hold as a typed object (no KoAT
-        // text, no forked JVM by default). Verdict-identical to the fork; falls back to
-        // forking the KoAT file on any in-process infrastructure failure (see
-        // RatiProver#prove(IntegerTransitionSystem, String, int)).
-        TerminationResult r = rati.prove(its.its, entry, 0);
-        // Size-change termination as a LAST-RESORT FALLBACK (was a pre-filter; -Dbcterm.sctFirst,
-        // default on). The no-Apron disjunctive SCT test is occasionally more precise than RaTI's
-        // polyhedral envelope, so it recovers a method the engine leaves UNKNOWN (verdict-identical
-        // coverage to running it first — the union of proved methods is the same either way). It is
-        // a FALLBACK, not a pre-filter, because under the in-process engine the per-method cost SCT
-        // was meant to avoid (forking a RaTI JVM + loading Apron) no longer exists, while SCT's own
-        // size-change closure is PSPACE on a dense SCC — so pre-filtering EVERY method paid that
-        // closure on the whole easy mass to recover one hard verdict (measured: Kitten −129s wall as
-        // a fallback, with 693/83 unchanged). Running it only on the engine's UNKNOWNs keeps the
-        // coverage and drops the cost. Sound: SCT only ever returns true for genuine termination.
-        if (r != TerminationResult.TERMINATES && SCT_FIRST) {
-            if (TIME_SCT) {
-                long __t = System.nanoTime();
-                boolean sct = SizeChangeTermination.proves(its.its, entry);
-                SCT_NS.addAndGet(System.nanoTime() - __t);
-                SCT_CALLS.incrementAndGet();
-                if (sct) { SCT_WINS.incrementAndGet(); return TerminationResult.TERMINATES; }
-            } else if (SizeChangeTermination.proves(its.its, entry)) {
-                return TerminationResult.TERMINATES;
-            }
-        }
-        return r;
-    }
-
-    /** Prints the method's reachable KoAT ITS, runs iRankFinder; UNKNOWN if unavailable. */
-    private static TerminationResult proveIrf(IRankFinderProver irf,
-            ItsExporter.Result its, String method, boolean available) {
-        if (!available || its == null) return TerminationResult.NOT_AVAILABLE;
-        String entry = its.entryByMethod.get(method);
-        if (entry == null) return TerminationResult.UNKNOWN;
-        try {
-            File koat = File.createTempFile("bcterm-" + method + "-", ".koat");
-            Files.write(koat.toPath(),
-                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-            TerminationResult r = irf.prove(koat);
-            koat.delete();
-            return r;
-        } catch (IOException e) {
-            return TerminationResult.ERROR;
-        }
-    }
-
-    /**
-     * Writes the method's KoAT sub-system to a temp file and asks iRankFinder to
-     * <em>prove it non-terminating</em> (a cross-validation disagreement channel).
-     */
-    private static boolean proveIrfNonTerm(IRankFinderProver irf,
-            ItsExporter.Result its, String method, boolean available) {
-        if (!available || its == null) return false;
-        return proveIrfNonTermFrom(irf, its, its.entryByMethod.get(method), true);
-    }
-
-    /** As {@link #proveIrfNonTerm}, on an explicit start functor (e.g. a guaranteed context). */
-    private static boolean proveIrfNonTermFrom(IRankFinderProver irf,
-            ItsExporter.Result its, String entry, boolean available) {
-        if (!available || its == null || entry == null) return false;
-        try {
-            File koat = File.createTempFile("bcterm-xck-", ".koat");
-            Files.write(koat.toPath(),
-                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-            boolean no = irf.provesNonTermination(koat);
-            koat.delete();
-            return no;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    /**
-     * Writes the method's KoAT sub-system to a temp file and asks RaTI to
-     * <em>prove it non-terminating</em> (recurrent-set search). Unlike iRF's
-     * {@code -nt} engines, RaTI's does fire on these path-length ITSs — this is the
-     * disagreement channel of the backend cross-validation.
-     */
-    private static boolean proveRatiNonTerm(RatiProver rati,
-            ItsExporter.Result its, String method) {
-        if (its == null) return false;
-        return proveRatiNonTermFrom(rati, its, its.entryByMethod.get(method));
-    }
-
-    /** As {@link #proveRatiNonTerm}, on an explicit start functor (e.g. a guaranteed context). */
-    private static boolean proveRatiNonTermFrom(RatiProver rati,
-            ItsExporter.Result its, String entry) {
-        if (its == null || entry == null || !RatiProver.isAvailable()) return false;
-        try {
-            File koat = File.createTempFile("bcterm-xck-rati-", ".koat");
-            Files.write(koat.toPath(),
-                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-            boolean no = rati.provesNonTermination(koat);
-            koat.delete();
-            return no;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
     /** Where a method's TERMINATES verdict's support rests (backend cross-validation). */
     enum Trust {
         /** A sound prover (RaTI / iRF) proved it — fully confirmed. */
@@ -1759,9 +1347,9 @@ public final class Main {
             // sub-system RaTI ranked would expose an unsound guaranteed abstraction.
             String gEntry = its.guaranteedEntryByMethod.get(name);
             boolean guaranteedYes = gEntry != null
-                    && proveRatiFrom(rati, its, gEntry) == TerminationResult.TERMINATES;
-            boolean soundYes = proveRanking(rati, its, name) == TerminationResult.TERMINATES
-                    || (irfAvailable && proveIrf(irf, its, name, true) == TerminationResult.TERMINATES)
+                    && RankingCascade.proveRatiFrom(rati, its, gEntry) == TerminationResult.TERMINATES;
+            boolean soundYes = RankingCascade.proveRanking(rati, its, name) == TerminationResult.TERMINATES
+                    || (irfAvailable && RankingCascade.proveIrf(irf, its, name, true) == TerminationResult.TERMINATES)
                     || guaranteedYes;
             boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
             boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
@@ -1772,11 +1360,11 @@ public final class Main {
             // lazily only when there is a YES to contradict.
             boolean disagreement = (affineYes || soundYes)
                     && (isDisagreement(affineYes, soundYes,
-                            proveRatiNonTerm(rati, its, name),
-                            proveIrfNonTerm(irf, its, name, irfAvailable))
+                            RankingCascade.proveRatiNonTerm(rati, its, name),
+                            RankingCascade.proveIrfNonTerm(irf, its, name, irfAvailable))
                         || (guaranteedYes && isDisagreement(false, true,
-                            proveRatiNonTermFrom(rati, its, gEntry),
-                            proveIrfNonTermFrom(irf, its, gEntry, irfAvailable))));
+                            RankingCascade.proveRatiNonTermFrom(rati, its, gEntry),
+                            RankingCascade.proveIrfNonTermFrom(irf, its, gEntry, irfAvailable))));
 
             Trust trust = classifyTrust(soundYes, affineYes, guardFlag);
             if (trust == Trust.AFFINE_ONLY) affineOnly++;
@@ -1999,10 +1587,10 @@ public final class Main {
                         new java.util.LinkedHashMap<String, Future<TerminationResult>>();
                 for (final String base : toProve) {
                     final String name = nameByBase.get(base);
-                    futures.put(base, pool.submit(() -> proveRanking(rati, its, name)));
+                    futures.put(base, pool.submit(() -> RankingCascade.proveRanking(rati, its, name)));
                 }
                 for (Map.Entry<String, Future<TerminationResult>> e : futures.entrySet()) {
-                    if (await(e.getValue()) == TerminationResult.TERMINATES) droppable.add(e.getKey());
+                    if (RankingCascade.await(e.getValue()) == TerminationResult.TERMINATES) droppable.add(e.getKey());
                 }
             } finally {
                 pool.shutdownNow();
@@ -2010,7 +1598,7 @@ public final class Main {
         } else {
             for (String base : toProve) {
                 String name = nameByBase.get(base);
-                if (proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
+                if (RankingCascade.proveRanking(rati, its, name) == TerminationResult.TERMINATES) {
                     droppable.add(base);
                 }
             }
