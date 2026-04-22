@@ -23,7 +23,6 @@ import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.Method;
 import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
-import fr.univreunion.bcterm.solver.CetaProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
 import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
@@ -312,7 +311,7 @@ public final class Main {
         // affine-alone but outside the domain guard. Flags verdict disagreements for
         // review. A separate read-only mode; it does not change any verdict.
         if (crossCheck) {
-            runCrossCheck(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
+            CrossCheck.run(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
             return;
         }
 
@@ -323,7 +322,7 @@ public final class Main {
         // an exporter / ranking-soundness bug; NOT-EXPORTABLE is a proof shape not yet
         // encoded. It does not change any verdict.
         if (certify) {
-            runCertify(program, its, methodFilter);
+            Certification.run(program, its, methodFilter);
             return;
         }
 
@@ -777,209 +776,6 @@ public final class Main {
         }
     }
 
-    /** Where a method's TERMINATES verdict's support rests (backend cross-validation). */
-    enum Trust {
-        /** A sound prover (RaTI / iRF) proved it — fully confirmed. */
-        SOUND_BACKED,
-        /** Only the affine backend proves it AND it is within the domain guard. */
-        AFFINE_ONLY,
-        /** Affine-backend-only but the domain guard flags it — not taken by the portfolio. */
-        AFFINE_DECLINED,
-        /** No backend proves it (honest UNKNOWN). */
-        UNKNOWN
-    }
-
-    /**
-     * Pure support classification. A sound proof is decisive; otherwise an
-     * affine-backend-only proof is taken when the domain guard clears it, and declined
-     * when the guard flags it; nothing proving it is UNKNOWN. {@link Trust#AFFINE_ONLY}
-     * marks verdicts worth confirming separately.
-     */
-    static Trust classifyTrust(boolean soundYes, boolean affineYes, boolean guardFlag) {
-        if (soundYes) return Trust.SOUND_BACKED;
-        if (affineYes && !guardFlag) return Trust.AFFINE_ONLY;
-        if (affineYes) return Trust.AFFINE_DECLINED;
-        return Trust.UNKNOWN;
-    }
-
-    /**
-     * Pure disagreement decision: some backend reports the method TERMINATES on its
-     * default, UNCONDITIONAL predicate ({@code affineYes} from cTI or {@code soundYes}
-     * from RaTI/iRF) <em>and</em> a sound prover disproves the very same ITS
-     * ({@code ratiNonTerm} from RaTI's recurrent-set engine or {@code irfNonTerm} from
-     * iRF's {@code -nt} engine). Triggering on {@code soundYes} too — not only
-     * {@code affineYes} — is what subjects the RaTI-only YESs (the ones most exposed to a
-     * RaTI-specific unsoundness, since RaTI proves strictly more than cTI) to the
-     * non-termination probe; it also flags RaTI proving non-terminating an ITS it itself
-     * ranked. A conditional acyclic-input proof is excluded by construction: both
-     * {@code affineYes} and {@code soundYes} use the default (full-ITS) predicate here.
-     */
-    static boolean isDisagreement(boolean affineYes, boolean soundYes,
-            boolean ratiNonTerm, boolean irfNonTerm) {
-        return (affineYes || soundYes) && (ratiNonTerm || irfNonTerm);
-    }
-
-    /**
-     * Backend cross-validation. For each method it compares the sources of a TERMINATES
-     * verdict and classifies where its support rests:
-     * <ul>
-     *   <li>a sound prover (RaTI, then iRF) — a ranking certificate;</li>
-     *   <li>the affine CLP(PL) backend (cTI) on the default-context predicate;</li>
-     *   <li>{@link NegativeRecursionGuard} — the domain guard the portfolio uses to
-     *       confine the affine backend to the non-negative recursion class.</li>
-     * </ul>
-     * It reports how many TERMINATES verdicts rest on the affine backend alone
-     * ({@link Trust#AFFINE_ONLY}, worth confirming separately) and flags
-     * <b>disagreements</b>: a sound prover disproving the very ITS the affine backend
-     * reports terminating. RaTI's recurrent-set engine drives this channel (iRF's
-     * {@code -nt} engine is inert on these path-length ITSs), e.g. on the divergent
-     * self-recursion {@code SlotCat2.spin}. Only the affine backend's UNCONDITIONAL
-     * (default-predicate) proof participates — a conditional acyclic-input proof has a
-     * different premise than a full-ITS non-termination witness, so it is excluded by
-     * construction.
-     */
-    private static void runCrossCheck(Program program, File plFile, ItsExporter.Result its,
-            BinTermProver cti, IRankFinderProver irf, RatiProver rati,
-            boolean irfAvailable, String methodFilter) {
-        boolean ctiAvailable = BinTermProver.findCtiSrc() != null;
-        System.out.println("=== Backend cross-validation (affine CLP(PL) vs in-house provers) ===");
-        if (!ctiAvailable) {
-            System.out.println("[cross-check] affine backend (cTI) unavailable — nothing to cross-validate; aborting.");
-            return;
-        }
-        int affineOnly = 0, disagreements = 0, audited = 0;
-        for (Method m : program.getMethods().values()) {
-            if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
-            if (m.isUnsupported()) continue;
-            audited++;
-            String name = m.presentationName();
-
-            // The closed-world guaranteed-context functor is an UNCONDITIONAL RaTI proof
-            // (Sharing.iter): fold it into soundYes so the sentinel SEES the new YES, and
-            // probe ITS ITS for non-termination too — a sound prover refuting the very
-            // sub-system RaTI ranked would expose an unsound guaranteed abstraction.
-            String gEntry = its.guaranteedEntryByMethod.get(name);
-            boolean guaranteedYes = gEntry != null
-                    && RankingCascade.proveRatiFrom(rati, its, gEntry) == TerminationResult.TERMINATES;
-            boolean soundYes = RankingCascade.proveRanking(rati, its, name) == TerminationResult.TERMINATES
-                    || (irfAvailable && RankingCascade.proveIrf(irf, its, name, true) == TerminationResult.TERMINATES)
-                    || guaranteedYes;
-            boolean affineYes = cti.prove(plFile, methodPredicate(m)) == TerminationResult.TERMINATES;
-            boolean guardFlag = NegativeRecursionGuard.mayRecurseNegative(
-                    its.its, its.entryByMethod.get(name));
-            // Disagreement channel (see isDisagreement): a sound prover disproving the
-            // very ITS some backend reports terminating. Triggered on soundYes too, so
-            // the RaTI-only YESs receive the non-termination probe. The probes are run
-            // lazily only when there is a YES to contradict.
-            boolean disagreement = (affineYes || soundYes)
-                    && (isDisagreement(affineYes, soundYes,
-                            RankingCascade.proveRatiNonTerm(rati, its, name),
-                            RankingCascade.proveIrfNonTerm(irf, its, name, irfAvailable))
-                        || (guaranteedYes && isDisagreement(false, true,
-                            RankingCascade.proveRatiNonTermFrom(rati, its, gEntry),
-                            RankingCascade.proveIrfNonTermFrom(irf, its, gEntry, irfAvailable))));
-
-            Trust trust = classifyTrust(soundYes, affineYes, guardFlag);
-            if (trust == Trust.AFFINE_ONLY) affineOnly++;
-            if (disagreement) disagreements++;
-
-            String tag = disagreement ? "  <-- DISAGREEMENT (sound prover disproves the shared ITS)" : "";
-            System.out.printf("[cross-check] %-40s sound=%-3s affine=%-3s domain=%-8s -> %s%s%n",
-                    m.displayName(),
-                    soundYes ? "YES" : "-", affineYes ? "YES" : "-",
-                    guardFlag ? "outside" : "ok", trust, tag);
-        }
-        System.out.println("-------------------------------------------------------------------------");
-        System.out.printf("[cross-check] audited %d method(s): affine-only support = %d, "
-                + "disagreements = %d%n", audited, affineOnly, disagreements);
-        if (disagreements > 0) {
-            System.out.println("[cross-check] DISAGREEMENT: a sound prover disproves an ITS the affine "
-                    + "backend reports terminating — review (the portfolio takes the affine verdict only "
-                    + "within its guarded domain).");
-        } else if (affineOnly == 0) {
-            System.out.println("[cross-check] OK: every TERMINATES is confirmed by a sound prover or lies "
-                    + "within the affine backend's guarded domain.");
-        } else {
-            System.out.println("[cross-check] NOTE: " + affineOnly + " TERMINATES rest on the affine backend "
-                    + "alone (guard-cleared, sound-unconfirmed).");
-        }
-    }
-
-    /**
-     * Formal certification pass (--certify): for every method RaTI proves terminating,
-     * export a CPF certificate and have CeTA machine-check it. Read-only assurance — it
-     * prints a per-method verdict and a tally, changing nothing. {@code CERTIFIED} is a
-     * formally verified proof the path-length ITS terminates; {@code REJECTED} flags an
-     * exporter / ranking-soundness bug; {@code NOT_EXPORTABLE} is a proof technique the
-     * CPF exporter does not yet encode (loop summary / multiphase / disjunctive).
-     */
-    private static void runCertify(Program program, ItsExporter.Result its, String methodFilter) {
-        System.out.println("=== Formal termination certification (RaTI -> CeTA) ===");
-        if (its == null) { System.out.println("[certify] no ITS available; aborting."); return; }
-        if (!CetaProver.isAvailable()) {
-            System.out.println("[certify] CeTA unavailable — fetch it with solvers/ceta/fetch.sh and build "
-                    + "the RaTI submodule (git submodule update --init && mvn -f solvers/rati package). Aborting.");
-            return;
-        }
-        RatiProver rati = new RatiProver();
-        CetaProver ceta = new CetaProver();
-        int cert = 0, rej = 0, noexp = 0, other = 0, yes = 0, audited = 0;
-        for (Method m : program.getMethods().values()) {
-            if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
-            if (m.isUnsupported()) continue;
-            String entry = its.entryByMethod.get(m.presentationName());
-            if (entry == null) continue;
-            // When the default (worst-case) context is not provable, fall back to the
-            // closed-world guaranteed-context functor — an unconditional whole-program
-            // proof (Sharing.iter). Certifying it certifies the program's use of the method.
-            String guaranteed = its.guaranteedEntryByMethod.get(m.presentationName());
-            audited++;
-            try {
-                File koat = File.createTempFile("bcterm-certify-", ".koat");
-                Files.write(koat.toPath(),
-                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-                // Only methods RaTI proves terminating have something to certify.
-                if (rati.prove(koat) != TerminationResult.TERMINATES) {
-                    if (guaranteed != null) {
-                        Files.write(koat.toPath(),
-                                KoatPrinter.print(its.its, guaranteed).getBytes(StandardCharsets.UTF_8));
-                    }
-                    if (guaranteed == null || rati.prove(koat) != TerminationResult.TERMINATES) {
-                        koat.delete();
-                        System.out.printf("[certify] %-40s -> (not proved terminating; nothing to certify)%n",
-                                m.displayName());
-                        continue;
-                    }
-                }
-                yes++;
-                CetaProver.CetaResult r = ceta.certify(koat);
-                koat.delete();
-                switch (r) {
-                    case CERTIFIED:      cert++;  break;
-                    case REJECTED:       rej++;   break;
-                    case NOT_EXPORTABLE: noexp++; break;
-                    default:             other++; break;
-                }
-                System.out.printf("[certify] %-40s -> %s%n", m.displayName(), r);
-            } catch (IOException e) {
-                other++;
-                System.out.printf("[certify] %-40s -> ERROR (%s)%n", m.displayName(), e.getMessage());
-            }
-        }
-        System.out.println("-------------------------------------------------------------------------");
-        System.out.printf("[certify] audited %d method(s); %d proved terminating: "
-                + "CERTIFIED=%d REJECTED=%d not-exportable=%d other=%d%n",
-                audited, yes, cert, rej, noexp, other);
-        if (rej > 0)
-            System.out.println("[certify] REJECTED: CeTA refused a certificate RaTI produced — an exporter "
-                    + "or ranking-soundness bug to review.");
-        else if (yes > 0 && cert == yes)
-            System.out.println("[certify] OK: every termination verdict is formally machine-checked by CeTA.");
-        else if (noexp > 0)
-            System.out.println("[certify] NOTE: " + noexp + " terminating method(s) use a proof shape the CPF "
-                    + "exporter does not yet encode (sound, just uncertified).");
-    }
-
     /** Entry candidates for the report when no method is specified: {@code main}-style methods. */
     private static boolean isEntryMethod(Method m) {
         return m.isStatic() && m.getName().startsWith("main");
@@ -991,7 +787,7 @@ public final class Main {
         return new File(classFile.getParentFile(), base + ext);
     }
 
-    private static String methodPredicate(Method m) {
+    static String methodPredicate(Method m) {
         return "m_" + m.functorBase();
     }
 

@@ -29,12 +29,12 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  * TERMINATES verdict's support rests across the affine CLP(PL) backend, the in-house
  * provers and the domain guard.
  *
- * <p>The pure decision {@link Main#classifyTrust} is asserted directly (no backends);
+ * <p>The pure decision {@link CrossCheck#classifyTrust} is asserted directly (no backends);
  * the integration half exercises the divergent witness
  * {@code IntLoop.main_div_neg_diverges} ({@code while (i == -1) i = i/2 - 1}, which a
  * sound analysis must leave UNKNOWN): the affine backend reports it terminating but the
  * domain guard flags the negative recursion, so it is classified
- * {@link Main.Trust#AFFINE_DECLINED} — the affine verdict is named and kept out of the
+ * {@link CrossCheck.Trust#AFFINE_DECLINED} — the affine verdict is named and kept out of the
  * portfolio rather than taken.
  */
 public class CrossCheckAuditTest {
@@ -42,19 +42,19 @@ public class CrossCheckAuditTest {
     @Test
     public void pureClassificationCoversEveryTrustBucket() {
         // soundYes dominates regardless of affine / guard.
-        assertEquals(Main.Trust.SOUND_BACKED, Main.classifyTrust(true, true, true));
-        assertEquals(Main.Trust.SOUND_BACKED, Main.classifyTrust(true, false, false));
+        assertEquals(CrossCheck.Trust.SOUND_BACKED, CrossCheck.classifyTrust(true, true, true));
+        assertEquals(CrossCheck.Trust.SOUND_BACKED, CrossCheck.classifyTrust(true, false, false));
         // affine-only + within domain = worth confirming separately.
-        assertEquals(Main.Trust.AFFINE_ONLY, Main.classifyTrust(false, true, false));
+        assertEquals(CrossCheck.Trust.AFFINE_ONLY, CrossCheck.classifyTrust(false, true, false));
         // affine-only + guard flags it = not taken by the portfolio.
-        assertEquals(Main.Trust.AFFINE_DECLINED, Main.classifyTrust(false, true, true));
+        assertEquals(CrossCheck.Trust.AFFINE_DECLINED, CrossCheck.classifyTrust(false, true, true));
         // nobody proves it.
-        assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, false));
-        assertEquals(Main.Trust.UNKNOWN, Main.classifyTrust(false, false, true));
+        assertEquals(CrossCheck.Trust.UNKNOWN, CrossCheck.classifyTrust(false, false, false));
+        assertEquals(CrossCheck.Trust.UNKNOWN, CrossCheck.classifyTrust(false, false, true));
     }
 
     /**
-     * Locks the disagreement decision (Main#isDisagreement), in particular the
+     * Locks the disagreement decision (CrossCheck#isDisagreement), in particular the
      * RaTI-only branch: a YES that only RaTI/iRF reports (soundYes, affineYes=false)
      * must still be challenged by a sound non-termination witness. Before the channel
      * was broadened from {@code affineYes} to {@code affineYes || soundYes}, this case
@@ -64,18 +64,18 @@ public class CrossCheckAuditTest {
     public void disagreementTriggersOnRatiOnlyYesNotJustAffine() {
         // The broadened case: RaTI alone says YES and a sound prover disproves the ITS.
         assertTrue("a RaTI-only YES disproved on the same ITS is a disagreement",
-                Main.isDisagreement(false, true, true, false));
+                CrossCheck.isDisagreement(false, true, true, false));
         assertTrue("either non-termination witness suffices (iRF -nt)",
-                Main.isDisagreement(false, true, false, true));
+                CrossCheck.isDisagreement(false, true, false, true));
         // The original affine-driven case still fires.
         assertTrue("affine YES disproved by RaTI is a disagreement",
-                Main.isDisagreement(true, false, true, false));
+                CrossCheck.isDisagreement(true, false, true, false));
         // No YES to contradict ⇒ no disagreement, even with a non-termination witness.
         assertFalse("a non-termination proof with no terminating verdict is not a disagreement",
-                Main.isDisagreement(false, false, true, true));
+                CrossCheck.isDisagreement(false, false, true, true));
         // A YES with no sound non-termination witness ⇒ no disagreement (agreement / unknown).
         assertFalse("a YES that no sound prover disproves is not a disagreement",
-                Main.isDisagreement(true, true, false, false));
+                CrossCheck.isDisagreement(true, true, false, false));
     }
 
     // --- Integration on the CE 4.1 witness -----------------------------------
@@ -117,7 +117,7 @@ public class CrossCheckAuditTest {
         // No sound prover confirms a divergent loop, so soundYes is false; with
         // affineYes && guardFlag the verdict is AFFINE_DECLINED — kept out of the portfolio.
         assertEquals("affine-only YES on a guard-flagged divergent loop must be AFFINE_DECLINED",
-                Main.Trust.AFFINE_DECLINED, Main.classifyTrust(false, affineYes, guardFlag));
+                CrossCheck.Trust.AFFINE_DECLINED, CrossCheck.classifyTrust(false, affineYes, guardFlag));
     }
 
     /**
