@@ -261,8 +261,9 @@ final class ItsExportPipeline {
      * serialises an {@link ExportPayload}, which we read back here. The result is byte-for
      * -byte the same ITS an in-process export would produce. On any failure we fall back
      * to an in-process export so a fork problem never costs a verdict (only the RAM
-     * benefit). A modest child heap (-Dbcterm.forkExportXmx) can be set to make GC — and
-     * thus Apron's Cleaner — keep pace with allocation.
+     * benefit). The child inherits the parent's effective heap budget so one -Xmx bounds
+     * the whole tree and GC — and thus Apron's Cleaner — keeps pace with allocation;
+     * override with -Dbcterm.forkExportXmx=&lt;size&gt; or =none for an uncapped child.
      */
     private static ItsExporter.Result forkItsExport(String[] args, Program program, boolean dropAtExport) {
         File tmp = null;
@@ -272,8 +273,16 @@ final class ItsExportPipeline {
                     + File.separator + "java";
             java.util.List<String> cmd = new java.util.ArrayList<String>();
             cmd.add(javaBin);
+            // The child gets the parent's effective heap budget unless overridden: an
+            // uncapped child balloons to the JVM's ergonomic default (1/4 of machine RAM)
+            // during the Apron-heavy build, so a single user-facing -Xmx must bound the
+            // whole process tree. -Dbcterm.forkExportXmx=none restores the uncapped child.
             String xmx = System.getProperty("bcterm.forkExportXmx", "");
-            if (!xmx.isEmpty()) cmd.add("-Xmx" + xmx);
+            if (xmx.isEmpty()) {
+                cmd.add("-Xmx" + (Runtime.getRuntime().maxMemory() >> 20) + "m");
+            } else if (!xmx.equals("none")) {
+                cmd.add("-Xmx" + xmx);
+            }
             // Pace the export's transient native Apron allocation so the child's peak RSS
             // stays bounded (see ReturnSummaries' bcterm.gcEveryUnits). Default cadence is
             // applied only in the subprocess, leaving the in-process path untouched.
