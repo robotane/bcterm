@@ -7,10 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-import fr.univreunion.bcterm.clp.BottomUpCallOrder;
 import fr.univreunion.bcterm.clp.ClpPlExporter;
 import fr.univreunion.bcterm.clp.ExportOptions;
 import fr.univreunion.bcterm.clp.ItsExporter;
@@ -24,12 +21,9 @@ import fr.univreunion.bcterm.program.Program;
 import fr.univreunion.bcterm.solver.BinTermProver;
 import fr.univreunion.bcterm.solver.ComplexityResult;
 import fr.univreunion.bcterm.solver.IRankFinderProver;
-import fr.univreunion.bcterm.solver.NegativeRecursionGuard;
-import fr.univreunion.bcterm.solver.RatiProver;
-import fr.univreunion.bcterm.solver.TerminationReport;
 import fr.univreunion.bcterm.solver.KoatProver;
+import fr.univreunion.bcterm.solver.RatiProver;
 import fr.univreunion.bcterm.solver.TerminationReporter;
-import fr.univreunion.bcterm.solver.TerminationResult;
 
 /**
  * BCTerm pipeline entry point.
@@ -57,59 +51,26 @@ import fr.univreunion.bcterm.solver.TerminationResult;
  *   <li>{@code --koat}: also write each method's KoAT-format ITS next to the .class.</li>
  * </ul>
  * The CLP(PL) source is always written to a {@code .pl} next to the {@code .class}.
+ *
+ * <p>The heavy lifting lives in dedicated collaborators (SMELL-01):
+ * {@link ItsExportPipeline} (whole-program ITS build, fork child,
+ * divergent drop), {@link VerdictLoop} (per-method proofs and verdict lines,
+ * driving {@link RankingCascade}), {@link ReportAssembler}/{@link KoatBounds}
+ * (grouped report), {@link CrossCheck} and {@link Certification} (assurance
+ * passes). This class only parses the command line and sequences the phases.
  */
 public final class Main {
 
     private Main() {}
 
-    private enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
+    enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
     public static void main(String[] args) throws IOException {
         // Fail fast on a misspelled -Dbcterm.*/rati.*/binterm.*/sct.* flag: the readers
         // are scattered getProperty calls that silently ignore unknown keys, which is
         // fatal for safety kill-switches. CLI entry only — tests set properties directly.
         Flags.rejectUnknown();
-        String classArg = null, methodFilter = null;
-        // Internal: when set, this JVM is the ITS-export subprocess — it computes the
-        // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
-        // then exits so the OS reclaims every native polyhedron. See forkItsExport.
-        String forkOut = null;
-        // Default: RaTI (in-house ranking) ALONE. It dominates the affine CLP(PL)
-        // backend across the TPDB/Julia09 corpus, so it is the sole default; cTI and
-        // the portfolio remain available opt-in (--cti / --portfolio).
-        Backend backend = Backend.RANKING;
-        boolean dumpKoat = false;
-        boolean complexity = false;
-        boolean crossCheck = false;
-        boolean certify = false;
-        boolean acyclicStats = false;
-
-        for (String a : args) {
-            if (a.equals("--cti")) backend = Backend.CTI;
-            else if (a.equals("--irankfinder") || a.equals("--irf")) backend = Backend.IRANKFINDER;
-            else if (a.equals("--ranking")) backend = Backend.RANKING;
-            else if (a.equals("--portfolio")) backend = Backend.PORTFOLIO;
-            else if (a.equals("--koat")) dumpKoat = true;
-            else if (a.equals("--complexity")) complexity = true;
-            else if (a.equals("--cross-check")) crossCheck = true;
-            else if (a.equals("--certify")) certify = true;
-            else if (a.equals("--acyclic-stats")) acyclicStats = true;
-            else if (a.startsWith("--__its-fork=")) forkOut = a.substring("--__its-fork=".length());
-            else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
-            else if (classArg == null) classArg = a;
-            else if (methodFilter == null) methodFilter = a;
-        }
-        if (classArg == null) {
-            System.err.println("Usage: bcterm <Example.class> [method] "
-                    + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity] "
-                    + "[--cross-check] [--certify]");
-            System.exit(64);
-        }
-        File classFile = new File(classArg);
-        if (!classFile.isFile()) {
-            System.err.println("Not a regular file: " + classFile);
-            System.exit(66);
-        }
+        Options opt = Options.parse(args);
 
         // The bottom-up summary cut (proof-time, applied in RatiItsBridge) removes a
         // terminating callee's whole body from every caller's reachable ITS, which
@@ -123,10 +84,11 @@ public final class Main {
         // the in-process path, and the forked child all agree. On by default
         // (Kitten 693/83 byte-id); disable with -Dbcterm.bottomUpSummary=false, which
         // makes this equal divergentDrop, i.e. the pre-cut behaviour.
-        final boolean bottomUp = (backend == Backend.RANKING || backend == Backend.PORTFOLIO)
+        final boolean bottomUp = (opt.backend == Backend.RANKING || opt.backend == Backend.PORTFOLIO)
                 && Boolean.parseBoolean(System.getProperty("bcterm.bottomUpSummary", "true"));
         final boolean dropAtExport = PolyClpRelationBuilder.divergentDrop
-                && !(bottomUp && !dumpKoat && !certify && !crossCheck && !complexity && !acyclicStats);
+                && !(bottomUp && !opt.dumpKoat && !opt.certify && !opt.crossCheck
+                        && !opt.complexity && !opt.acyclicStats);
 
         // Lazy supporting invariants (RaTI): the bottom-up cut leaves a residue of
         // genuinely hard SCCs, so computing the Apron invariant fixpoint eagerly for
@@ -148,7 +110,7 @@ public final class Main {
         // fixpoint inside the ITS export, not the ranking. Inert when unset.
         boolean timePhases = Boolean.getBoolean("bcterm.timeMethods");
         long __tLoad0 = System.nanoTime();
-        Program program = ClassFileImporter.fromFile(classFile);
+        Program program = ClassFileImporter.fromFile(opt.classFile);
         double __msLoad = (System.nanoTime() - __tLoad0) / 1e6;
         if (timePhases) System.err.printf("[timePhase] %.0f load%n", __msLoad);
 
@@ -161,90 +123,40 @@ public final class Main {
         // it out and exits — the OS then frees all native backing. The parent reads the
         // ITS and never touches Apron. The produced Result is identical to an in-process
         // export, so this changes RAM/locality only, never a verdict.
-        if (forkOut != null) {
-            ItsExportPipeline.runForkChild(program, forkOut, dropAtExport, timePhases, __msLoad);
+        if (opt.forkOut != null) {
+            ItsExportPipeline.runForkChild(program, opt.forkOut, dropAtExport, timePhases, __msLoad);
             return;   // child done — JVM exit reclaims every native polyhedron
         }
 
-        // --- CLP(PL) export — only when a consumer needs it -------------------
-        // The faithful Def 53 clause (5)/(6) program is read SOLELY by the affine
-        // CLP(PL) backend (cTI): the CTI and PORTFOLIO backends prove from it, and
-        // --cross-check audits against it. RaTI and iRankFinder prove from the ITS
-        // alone, so on those paths the .pl is pure overhead (a wasted abstraction
-        // pass and an unread file) and is skipped — generate only what the requested
-        // backend needs.
-        //
-        // When it IS written, the divergent-clause DROP (sound cTI analogue of
-        // BinTerm's per-SCC ranking) is on by default: a first cTI pass over the FULL
-        // sound CLP certifies which callees terminate for EVERY input (their clause
-        // (6) is then redundant and omitted, letting cTI rank a loop-with-call
-        // traversal). Skipped for the ITS backends or when cTI is absent, and
-        // disable-able with -Dbcterm.divergentDrop=false.
-        File plFile = siblingFile(classFile, ".pl");
-        boolean needsPl = backend == Backend.CTI || backend == Backend.PORTFOLIO || crossCheck;
-        boolean dropOn = needsPl && PolyClpRelationBuilder.divergentDrop
-                && backend != Backend.IRANKFINDER && backend != Backend.RANKING
-                && BinTermProver.findCtiSrc() != null;
-        if (needsPl) {
-            if (dropOn) {
-                // Pass 1 writes the full sound CLP to plFile and returns the certified
-                // callees. Only if some callee qualifies do we re-export with drops —
-                // otherwise plFile already holds the correct (drop-free) program.
-                java.util.Set<String> certified = ItsExportPipeline.certifyUniversalCallees(program, plFile);
-                if (!certified.isEmpty()) {
-                    try (PrintWriter pw = new PrintWriter(plFile)) {
-                        pw.print(ClpPlExporter.export(program, ExportOptions.dropping(certified)));
-                    }
-                }
-            } else {
-                try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
-            }
-            System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
-        }
+        File plFile = writeClpIfNeeded(opt, program);
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
         long __tIts0 = System.nanoTime();
-        if (backend != Backend.CTI || dumpKoat || complexity || crossCheck || certify || acyclicStats) {
+        if (opt.backend != Backend.CTI || opt.dumpKoat || opt.complexity || opt.crossCheck
+                || opt.certify || opt.acyclicStats) {
             // Fork-vs-in-process dispatch and the RaTI-backed clause-(6) divergent drop
             // both live in ItsExportPipeline; the produced ITS is byte-identical either way.
             its = ItsExportPipeline.build(args, program, dropAtExport);
         }
         double __msIts = (System.nanoTime() - __tIts0) / 1e6;
         if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n", __msIts);
-        if (dumpKoat && its != null) {
-            File koatDir = siblingFile(classFile, ".koat.d");
-            koatDir.mkdirs();
-            for (Map.Entry<String, String> e : its.entryByMethod.entrySet()) {
-                // Sanitise the presentation name: a qualified key (Class.m on a name
-                // collision) carries '/' from the internal class name, which would be
-                // read as a path separator and abort the whole dump.
-                File f = new File(koatDir, Program.sanitize(e.getKey()) + ".koat");
-                // Prefer the closed-world guaranteed-context sub-system when the method
-                // has one: it is the whole-program-sound ITS whose termination implies
-                // the program's (the default context is the worst-case over-approximation
-                // a possibly-cyclic input leaves unprovable). Matches the certify path.
-                String entry = its.guaranteedEntryByMethod.getOrDefault(e.getKey(), e.getValue());
-                Files.write(f.toPath(),
-                        KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
-            }
-            System.out.println("[BCTerm] KoAT ITS written to: " + koatDir.getAbsolutePath() + "/");
-        }
+        if (opt.dumpKoat && its != null) dumpKoatIts(its, opt.classFile);
 
         // --- T0 measurement (--acyclic-stats) ----------------------------------
         // How many methods terminate trivially: their entry location cannot reach any
         // control cycle in the COMPLETE inter-procedural ITS (no back-edge, no call or
         // divergent edge into a loop, no unsupported step). Each such method is a RaTI
         // spawn we can skip — the count is the real ROI of the acyclic-skip optimisation.
-        if (acyclicStats && its != null) {
-            reportAcyclicStats(its.its, its.entryByMethod, methodFilter);
+        if (opt.acyclicStats && its != null) {
+            reportAcyclicStats(its.its, its.entryByMethod, opt.methodFilter);
             return;
         }
 
         BinTermProver cti = new BinTermProver();
         IRankFinderProver irf = new IRankFinderProver();
         RatiProver rati = new RatiProver();
-        boolean usesIrf = backend == Backend.IRANKFINDER || backend == Backend.PORTFOLIO;
+        boolean usesIrf = opt.backend == Backend.IRANKFINDER || opt.backend == Backend.PORTFOLIO;
         boolean irfAvailable = usesIrf && IRankFinderProver.isAvailable();
         if (usesIrf && !irfAvailable) {
             System.err.println("[BCTerm] iRankFinder image '" + IRankFinderProver.IMAGE
@@ -252,386 +164,32 @@ public final class Main {
             System.err.println("           docker build -t " + IRankFinderProver.IMAGE
                     + " -f solvers/irankfinder.Dockerfile solvers/irankfinder");
         }
-        boolean usesRati = backend == Backend.RANKING || backend == Backend.PORTFOLIO;
+        boolean usesRati = opt.backend == Backend.RANKING || opt.backend == Backend.PORTFOLIO;
         if (usesRati && !RatiProver.isAvailable()) {
             System.err.println("[BCTerm] RaTI jar not found — initialise and build the submodule with:");
             System.err.println("           git submodule update --init && (cd rati && mvn -q package)");
         }
 
         // --- Backend cross-validation (--cross-check) --------------------------
-        // For every method, compare the verdicts of the available backends — the
-        // affine CLP(PL) backend (cTI), the in-house Farkas/ADFG prover (RaTI) and
-        // iRankFinder — and classify where each TERMINATES verdict's support rests:
-        // confirmed by a sound prover, supported by the affine backend alone, or
-        // affine-alone but outside the domain guard. Flags verdict disagreements for
-        // review. A separate read-only mode; it does not change any verdict.
-        if (crossCheck) {
-            CrossCheck.run(program, plFile, its, cti, irf, rati, irfAvailable, methodFilter);
+        // A separate read-only mode; it does not change any verdict.
+        if (opt.crossCheck) {
+            CrossCheck.run(program, plFile, its, cti, irf, rati, irfAvailable, opt.methodFilter);
             return;
         }
 
         // --- Formal certification (--certify) ----------------------------------
-        // For every method RaTI proves terminating, export a CPF certificate and have
-        // CeTA (Isabelle/HOL-verified) machine-check it. A read-only assurance pass:
-        // CERTIFIED is a formal proof the path-length ITS terminates; REJECTED would flag
-        // an exporter / ranking-soundness bug; NOT-EXPORTABLE is a proof shape not yet
-        // encoded. It does not change any verdict.
-        if (certify) {
-            Certification.run(program, its, methodFilter);
+        // A read-only assurance pass; it does not change any verdict.
+        if (opt.certify) {
+            Certification.run(program, its, opt.methodFilter);
             return;
         }
 
-        // T0 acyclic-skip: a method whose ITS-reachable subgraph is a finite DAG (no
-        // back-edge, no call/divergent edge into a cycle, no unmodelled step) terminates
-        // for ALL inputs — a finite DAG has no infinite run whatever the heap. We then
-        // report TERMINATES with zero LP and zero RaTI subprocess. Sound (the ITS
-        // over-approximates runs; an unsupported transition keeps its source "cyclic"),
-        // and verdict-faithful to what RaTI returns on an acyclic system ("no non-trivial
-        // SCC — trivially terminating"). Computed once over the whole inter-procedural
-        // graph. Kill-switch -Dbcterm.acyclicSkip=false restores the spawn-everything path
-        // for A/B verification.
-        boolean acyclicSkip = !"false".equals(System.getProperty("bcterm.acyclicSkip"));
-        Set<String> reachesCycle = acyclicSkip
-                ? ItsReachability.locationsReachingCycle(its.its)
-                : java.util.Collections.<String>emptySet();
-
-        // Grouped end-of-run termination report (-Dbcterm.report=true): an opt-in, generic
-        // presentation of the same per-method verdicts, sorted into the four ProofKind
-        // buckets. Accumulated as the verdict loop runs; printed after it. The per-method
-        // [BCTerm] lines are untouched, so nothing the gate scripts parse changes.
-        boolean report = Boolean.getBoolean("bcterm.report");
-        java.util.List<ReportAssembler.ReportFact> reportFacts =
-                report ? new java.util.ArrayList<ReportAssembler.ReportFact>() : null;
-        // The set of method functor bases that OWN an on-cycle location. Ownership is the
-        // location's own block functor base (longest-match, like TerminationReporter), NOT
-        // ItsExporter.methodByLocation: a callee specialised for a call site (e.g.
-        // b_gcd_1__nc…) is attributed there to the CALLER, which would wrongly credit the
-        // caller (main) with the callee's (gcd's) loop. The functor base b_gcd_… names the
-        // real owner regardless of the call-site specialisation tag.
-        Set<String> cycleOwnerBases = report
-                ? ReportAssembler.cycleOwnerBases(ItsReachability.locationsOnCycle(its.its), program)
-                : java.util.Collections.<String>emptySet();
-        // Optional complexity annotation: fold KoAT2 worst-case bounds into the report when
-        // --complexity is also requested. Computed per terminating method below; the separate
-        // [KoAT] block is then suppressed (the grouped report subsumes it). Null = no bounds.
-        KoatProver reportKoat = (report && complexity && KoatProver.isAvailable())
-                ? new KoatProver() : null;
-        // Plan A — closed-world NUMERIC preconditions (presentationName -> guarded entry).
-        // The convex hull of a method's in-program call-site input path-lengths, materialised
-        // as a synthetic guarded start functor on the ITS (see ItsExporter). Used as a report
-        // tier below: a still-UNKNOWN method whose loop ranks under that precondition is proved
-        // closed-world via KoAT's control-flow refinement. Needs KoAT (the bound IS the proof),
-        // so it is computed only when reportKoat is live; never on the default verdict path.
-        Map<String, ItsExporter.NumericEntry> numericByMethod = reportKoat != null
-                ? ItsExporter.attachNumericPreconditions(its)
-                : java.util.Collections.<String, ItsExporter.NumericEntry>emptyMap();
-
-        boolean anyResult = false;
+        // --- Per-method verdicts (the default path) -----------------------------
+        VerdictLoop loop = new VerdictLoop(program, its, plFile, opt.backend, opt.complexity,
+                bottomUp, cti, irf, rati, irfAvailable);
         long __tLoop0 = System.nanoTime();
-        // Pool for the parallel ranking cascade (rankParallel): tier 1, tier 2 and every
-        // tier-3 acyclic specialisation run as concurrent tasks, so size it to the cores
-        // (override with -Dbcterm.rankThreads). This bounds the number of simultaneous RaTI
-        // child JVMs. Methods are ranked sequentially, so peak concurrency is one method's
-        // tasks; daemon threads let the JVM exit even while a cancelled child is torn down.
-        boolean rankParallelEnabled = !"false".equals(System.getProperty("bcterm.rankParallel"));
-        // The parallel cascade runs a method's tiers as concurrent tasks. It exists to hide the
-        // *fork* latency of the per-method RaTI JVMs; in-process every tier drives Apron warm in
-        // THIS process, so there is no fork latency to overlap and parallelism buys nothing.
-        // It is also unsafe in-process — but the cause is NOT concurrent Apron calls (measured:
-        // running the losing tiers to completion, i.e. MORE sustained concurrency, never crashed).
-        // The hazard is the cascade cancelling a losing tier with Future.cancel(true), whose
-        // Thread.interrupt can hit a worker mid-JNI and corrupt the native heap ("corrupted size
-        // vs prev_size", ~1 run in 3 on scrabbly). Since in-process gains nothing from parallelism
-        // anyway, force the sequential cascade whenever the in-process path is live (the default);
-        // the parallel cascade is reached only in fork mode, where separate address spaces make
-        // interruptive cancellation safe.
-        boolean ratiInProcess = !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiInProcess", "true"));
-        if (ratiInProcess && rankParallelEnabled) {
-            rankParallelEnabled = false;
-            if (Boolean.getBoolean("bcterm.ratiDebug"))
-                System.err.println("[Main] in-process RaTI: forcing sequential cascade (warm proofs gain nothing from parallelism; interruptive cancel is unsafe in-process)");
-        }
-        int rankThreads = Integer.getInteger("bcterm.rankThreads",
-                Math.max(3, Runtime.getRuntime().availableProcessors()));
-        // Per-method wall-clock budget (seconds): the aggregate cap over a single method's
-        // whole ranking cascade — all tiers and every acyclic specialisation share it, unlike
-        // -Dbcterm.ratiTimeout which bounds only each INDIVIDUAL RaTI call. Enforced as a
-        // deadline threaded to the leaf proofs: a proof reached after the deadline returns
-        // UNKNOWN immediately instead of spawning RaTI, so a method's total time is bounded by
-        // the budget plus at most one in-flight proof (which keeps its own ratiTimeout), no
-        // matter how many tiers/specialisations the cascade would otherwise try. A curtailed
-        // method is sound (UNKNOWN = over-approximation).
-        //
-        // DEFAULT 0 (disabled): the ranking backend (FarkasRanking) and the SCT fallback are
-        // both bounded STRUCTURALLY (rati.invariantMaxLocations, sctMaxClosure/sctMaxArcs), so
-        // termination of the analysis no longer depends on a wall-clock timer and verdicts are
-        // deterministic regardless of machine speed. Set a positive value only to reinstate a
-        // "never hours" guard on adversarial input; the fork/external-process backstops stay.
-        int methodBudget = Integer.getInteger("bcterm.methodBudget", 0);
-        ExecutorService cascadePool = Executors.newFixedThreadPool(rankThreads, r -> {
-            Thread t = new Thread(r, "rati-cascade");
-            t.setDaemon(true);
-            return t;
-        });
-        // Bottom-up relational-summary cut (-Dbcterm.bottomUpSummary, default OFF): prove
-        // methods callees-first and, once a method is UNCONDITIONALLY proved terminating,
-        // exclude its body from every later caller's reachable ITS (its input→output summary
-        // already rides the caller's continuation edge; the inlined body only re-ranks loops
-        // already shown to terminate). Eliminates the O(methods × program) invariant/SCC
-        // redundancy of whole-program inlining (cf. BottomUpCallOrder). The cut set grows as
-        // the loop descends; it is shared (live) with the RatiProver, set once below.
-        // (bottomUp is computed once just after argument parsing — see dropAtExport.)
-        java.util.Set<String> cutEntries = bottomUp ? new java.util.HashSet<String>() : null;
-        BottomUpCallOrder order = null;
-        java.util.List<Method> proofOrder;
-        if (bottomUp) {
-            order = BottomUpCallOrder.from(its.its, its.methodByLocation);
-            java.util.Map<String, Method> byName = new java.util.LinkedHashMap<String, Method>();
-            for (Method m : program.getMethods().values()) byName.put(m.presentationName(), m);
-            proofOrder = new java.util.ArrayList<Method>(byName.size());
-            java.util.Set<Method> placed = new java.util.HashSet<Method>();
-            for (String name : order.order()) {
-                Method m = byName.get(name);
-                if (m != null && placed.add(m)) proofOrder.add(m);
-            }
-            for (Method m : program.getMethods().values()) if (placed.add(m)) proofOrder.add(m);
-            rati.setCutEntries(cutEntries);
-            if (Boolean.getBoolean("bcterm.ratiDebug"))
-                System.err.println("[Main] bottom-up summary cut ENGAGED: " + proofOrder.size() + " methods");
-        } else {
-            proofOrder = new java.util.ArrayList<Method>(program.getMethods().values());
-        }
-        try {
-        for (Method m : proofOrder) {
-            if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
-            anyResult = true;
-
-            // Fail-safe: a method with an unmodelled opcode is not analysed at all
-            // (its body would be a corrupted model). Report it honestly as UNKNOWN.
-            if (m.isUnsupported()) {
-                System.out.printf("[BCTerm] %s : %s  (%s)%n",
-                        m.displayName(),
-                        TerminationResult.UNKNOWN, m.getUnsupportedReason());
-                if (report) reportFacts.add(new ReportAssembler.ReportFact(
-                        m, TerminationReport.Bucket.MIGHT_NOT, "unmodelled opcode"));
-                continue;
-            }
-
-            // T0 acyclic-skip (see above): unconditional TERMINATES, no ranking needed.
-            if (acyclicSkip) {
-                String entryLoc = its.entryByMethod.get(m.presentationName());
-                if (entryLoc != null && !reachesCycle.contains(entryLoc)) {
-                    System.out.printf("[BCTerm] %s : %s  (via acyclic)%n",
-                            m.displayName(), TerminationResult.TERMINATES);
-                    if (report) reportFacts.add(new ReportAssembler.ReportFact(m, TerminationReport.Bucket.ALWAYS,
-                            ReportAssembler.reportBigO(reportKoat, its, m, ProofKind.UNCONDITIONAL, null)));
-                    continue;
-                }
-            }
-
-            // Diagnostic hook: -Dbcterm.timeMethods reports per-method wall-clock
-            // (ms) for the ranking path only — the acyclic-skip / unsupported
-            // methods above are O(0) and never reach here. Emitted to stderr so it
-            // never pollutes the stdout verdicts; inert when unset. Used to measure
-            // the per-method latency DISTRIBUTION (p50/p99/max), to size a hard
-            // per-method wall-clock budget rather than chase average throughput.
-            long __t0 = System.nanoTime();
-            TerminationResult result;
-            String via;
-            // The verdict's assumption (see ProofKind): UNCONDITIONAL (open-world, any
-            // input), CLOSED_WORLD (only because the in-program callers satisfy the
-            // call-site meet — gcd(48,36), iter on an acyclic receiver), or ACYCLIC_INPUTS
-            // (a speculative acyclic-input specialisation). Surfaced in the verdict line so
-            // an exposed entry point is never read as unconditionally terminating.
-            ProofKind kind = ProofKind.UNCONDITIONAL;
-            // For a conditional (acyclic-input) win, the ITS start functor that proved — its
-            // ClpPlContext suffix names the precondition for the report (null otherwise).
-            String proofDetail = null;
-            // For a Plan A numeric closed-world win: the guarded entry that proved (its rendered
-            // precondition feeds the report) and the KoAT bound it carried (null otherwise).
-            ItsExporter.NumericEntry numericWin = null;
-            ComplexityResult numericBound = null;
-            switch (backend) {
-                case CTI:
-                    result = cti.prove(plFile, methodPredicate(m)); via = "cTI";
-                    if (result != TerminationResult.TERMINATES
-                            && proveAcyclicContext(cti, plFile, m)) {
-                        result = TerminationResult.TERMINATES; kind = ProofKind.ACYCLIC_INPUTS;
-                    }
-                    break;
-                case IRANKFINDER:
-                    result = RankingCascade.proveIrf(irf, its, m.presentationName(), irfAvailable); via = "iRankFinder"; break;
-                case RANKING: {
-                    // The three ranking tiers run CONCURRENTLY (wall-clock max, not sum) with
-                    // unchanged verdict precedence — see rankParallel. via is always "RaTI";
-                    // a tier-3 (acyclic-input) win is surfaced as conditional below.
-                    // -Dbcterm.rankParallel=false restores the sequential cascade (A/B).
-                    via = "RaTI";
-                    long __deadline = methodBudget > 0
-                            ? System.nanoTime() + methodBudget * 1_000_000_000L : 0L;
-                    RankingCascade.CascadeOutcome __o = rankParallelEnabled
-                            ? RankingCascade.rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
-                            : RankingCascade.rankSequential(rati, its, m.presentationName(), __deadline);
-                    result = __o.result;
-                    kind = __o.kind;
-                    proofDetail = __o.detail;
-                    break;
-                }
-                default: { // PORTFOLIO — in-house provers first (RaTI, then iRF), then cTI.
-                    // RaTI (in-house Farkas/ADFG ranking) and iRankFinder are sound:
-                    // only a real ranking certificate yields TERMINATES, so they are
-                    // tried first. cTI is the paper-faithful affine CLP(PL) backend; its
-                    // affine level mapping (CLP(N)) is corroborated for recursions whose
-                    // progress variable stays non-negative, while the path-length model
-                    // lets integer locals go negative (Def 24). A domain guard therefore
-                    // confines cTI to the non-negative recursion class; outside it the
-                    // in-house provers' verdict stands. Verdicts are attributed "via cTI"
-                    // when the affine backend supplies them.
-                    result = RankingCascade.proveRanking(rati, its, m.presentationName()); via = "RaTI";
-                    // Closed-world guaranteed-context proof: unconditional, RaTI-sound,
-                    // on the method's call-site-meet start functor (the whole-program
-                    // result for a method only a possibly-cyclic input kept UNKNOWN).
-                    if (result != TerminationResult.TERMINATES) {
-                        TerminationResult g = RankingCascade.proveGuaranteedRanking(rati, its, m.presentationName());
-                        if (g == TerminationResult.TERMINATES) { result = g; via = "RaTI"; kind = ProofKind.CLOSED_WORLD; }
-                    }
-                    if (result != TerminationResult.TERMINATES && irfAvailable) {
-                        TerminationResult r = RankingCascade.proveIrf(irf, its, m.presentationName(), true);
-                        if (r == TerminationResult.TERMINATES) { result = r; via = "iRankFinder"; }
-                    }
-                    // Affine CLP(PL) backend (cTI), confined to its corroborated domain:
-                    // taken only when the method's recursion stays non-negative, the
-                    // class on which its level mapping is established. Outside it, the
-                    // in-house provers' verdict stands.
-                    boolean outsideAffineDomain = NegativeRecursionGuard.mayRecurseNegative(
-                            its.its, its.entryByMethod.get(m.presentationName()));
-                    if (result != TerminationResult.TERMINATES && !outsideAffineDomain) {
-                        TerminationResult r = cti.prove(plFile, methodPredicate(m));
-                        if (r == TerminationResult.TERMINATES) { result = r; via = "cTI"; }
-                    }
-                    // Conditional (acyclic-input) tier — in-house ranker first, then cTI.
-                    if (result != TerminationResult.TERMINATES) {
-                        String w = RankingCascade.proveAcyclicRankingWhich(rati, its, m.presentationName(), 0L);
-                        if (w != null) { result = TerminationResult.TERMINATES; via = "RaTI"; kind = ProofKind.ACYCLIC_INPUTS; proofDetail = w; }
-                    }
-                    if (result != TerminationResult.TERMINATES && !outsideAffineDomain
-                            && proveAcyclicContext(cti, plFile, m)) {
-                        result = TerminationResult.TERMINATES; via = "cTI"; kind = ProofKind.ACYCLIC_INPUTS;
-                    }
-                }
-            }
-            // Plan A — closed-world NUMERIC tier (report path). A method still UNKNOWN after
-            // every backend may yet terminate because its in-program callers only ever pass
-            // inputs under which its loop ranks (countdownPos(5/10): while(n!=0)n-- is unbounded
-            // open-world but O(1) for n in [5,10]). Prove it from the synthetic guarded entry
-            // via KoAT's control-flow refinement, which propagates the entry precondition as a
-            // loop invariant; a FINITE bound is a sound closed-world termination proof. Holds at
-            // every actual entry (the convex hull over the call sites), so it is CLOSED_WORLD —
-            // never an open-world claim. Gated on reportKoat (the bound IS the proof).
-            if (reportKoat != null && result != TerminationResult.TERMINATES) {
-                ItsExporter.NumericEntry ne = numericByMethod.get(m.presentationName());
-                if (ne != null) {
-                    ComplexityResult nc = KoatBounds.complexityForEntryCfr(reportKoat, its, ne.functor);
-                    if (nc.isFinite()) {
-                        result = TerminationResult.TERMINATES;
-                        via = "KoAT";
-                        kind = ProofKind.CLOSED_WORLD;
-                        numericWin = ne;
-                        numericBound = nc;
-                    } else {
-                        // Decouple the TERMINATION witness from the finite-bound witness. A
-                        // finite KoAT bound proves both at once, but a caller domain that is
-                        // positive yet UNBOUNDED ABOVE (subtractive gcd for a>=1,b>=1) makes
-                        // the cost genuinely infinite (KoAT returns inf) while the method still
-                        // terminates. Prove that termination directly: RaTI ranks the synthetic
-                        // guarded entry (koat_numinit_<base>), whose single in-edge carries the
-                        // call-site hull, so Apron propagates the precondition as a reachability
-                        // invariant into the loop. A ranking there is a sound closed-world
-                        // termination proof with NO complexity claim (numericBound left null).
-                        TerminationResult rt = RankingCascade.proveRatiFrom(rati, its, ne.functor, 0L);
-                        if (rt == TerminationResult.TERMINATES) {
-                            result = TerminationResult.TERMINATES;
-                            via = "RaTI";
-                            kind = ProofKind.CLOSED_WORLD;
-                            numericWin = ne;
-                            numericBound = null;
-                        }
-                    }
-                }
-            }
-            // For an UNKNOWN verdict, say WHY when we can: a method blocked only on
-            // external/library callees (no loop of its own) terminates structurally
-            // and the advisory points at the calls to review for billing, distinct
-            // from a genuine non-rankable loop (poja_deploy_gate TODO #4).
-            String reason = null;
-            if (result == TerminationResult.UNKNOWN) {
-                reason = ExternalCallAdvisor.scan(m, program).unknownReason();
-            }
-            String qualifier = "";
-            if (result == TerminationResult.TERMINATES) {
-                if (kind == ProofKind.CLOSED_WORLD) qualifier = "closed-world, ";
-                else if (kind == ProofKind.ACYCLIC_INPUTS) qualifier = "acyclic inputs, ";
-            }
-            // Under -Dbcterm.report, probe a still-UNKNOWN method for proven non-termination
-            // (RaTI recurrent set, exit 3) ONCE: it feeds both the visible verdict line and
-            // the grouped report's NEVER bucket. UNKNOWN = "no ranking found" (termination
-            // unproved); the probe answers the DISTINCT question "is non-termination proved?"
-            // — so the suffix is not a contradiction. Gated by `report`, so the default
-            // [BCTerm] line the gate parses is byte-identical.
-            boolean nonTerm = report && result == TerminationResult.UNKNOWN
-                    && RankingCascade.provesNonTerm(rati, its, m.presentationName());
-            if (nonTerm) {
-                // RaTI proved a recurrent set: show the verdict as NONTERMINATES outright,
-                // not "UNKNOWN … ; proven" — the word UNKNOWN alone reads as "no result".
-                System.out.printf("[BCTerm] %s : NONTERMINATES  (proven via RaTI recurrent set)%n",
-                        m.displayName());
-            } else {
-                System.out.printf("[BCTerm] %s : %s  (%svia %s%s)%n",
-                        m.displayName(), result,
-                        qualifier, via,
-                        reason != null ? "; " + reason : "");
-            }
-            if (report) reportFacts.add(ReportAssembler.classifyForReport(m, result, kind, nonTerm, its, proofDetail, reportKoat, numericWin, numericBound));
-            if (Boolean.getBoolean("bcterm.timeMethods")) {
-                System.err.printf("[timeMethod] %.1f %s %s%n",
-                        (System.nanoTime() - __t0) / 1e6, result, m.displayName());
-            }
-            // Once UNCONDITIONALLY proved terminating, this method's body may be cut from
-            // every later caller's reachable ITS. Only the unconditional verdict qualifies:
-            // a conditional (acyclic-input) proof does not hold at a possibly-cyclic call
-            // site, so cutting it there would be unsound. The set is mutated in place and
-            // read live by RatiProver (already handed it above); the bottom-up order
-            // guarantees a callee is added before any of its callers is proved.
-            // A CLOSED_WORLD proof still holds at every ACTUAL in-program call site (it IS
-            // the call-site meet), so cutting the callee from its callers stays whole-program
-            // sound — only the speculative ACYCLIC_INPUTS tier does not generalise to a
-            // possibly-cyclic call site and must not be cut.
-            // A numeric closed-world win (numericWin != null) is excluded from the cut: its
-            // proof rides KoAT's CFR over the guarded entry, not the inlined body summary the
-            // cut relies on, so conservatively keep such a callee's body in its callers' ITS.
-            if (bottomUp && result == TerminationResult.TERMINATES
-                    && kind != ProofKind.ACYCLIC_INPUTS && numericWin == null) {
-                cutEntries.addAll(order.entryFunctors(m.presentationName()));
-            }
-        }
-        } finally {
-            cascadePool.shutdownNow();
-            if (bottomUp) rati.setCutEntries(null);   // do not leak the cut into post-loop proofs
-        }
-
-        if (report) {
-            System.out.println();   // separate from the [BCTerm] per-method lines above
-            java.util.List<TerminationReport.Entry> reportEntries =
-                    ReportAssembler.buildReportEntries(reportFacts, cycleOwnerBases, its, program);
-            // -Dbcterm.reportJson emits the machine-readable form for a CI/deploy gate that
-            // keys on the verdict; the prose report stays the default.
-            if (Boolean.getBoolean("bcterm.reportJson"))
-                System.out.print(TerminationReport.formatJson(
-                        program.getName(), reportFacts.size(), reportEntries));
-            else
-                System.out.print(TerminationReport.format(
-                        program.getName(), reportFacts.size(), reportEntries));
-        }
+        loop.run(opt.methodFilter);
+        loop.printReport();
 
         if (timePhases) {
             double __msProof = (System.nanoTime() - __tLoop0) / 1e6;
@@ -650,9 +208,9 @@ public final class Main {
             System.err.printf("[timeJulia] PR=%.0f PA=%.0f PL=%.0f export-other=%.0f proof=%.0f ms%n",
                     __msLoad, __paJ, __plJ, Math.max(0.0, __msIts - __paJ - __plJ), __msProof);
         }
-        if (!anyResult) {
+        if (!loop.anyResult) {
             System.err.println("No methods matched"
-                    + (methodFilter != null ? " '" + methodFilter + "'" : ""));
+                    + (opt.methodFilter != null ? " '" + opt.methodFilter + "'" : ""));
             System.exit(1);
         }
 
@@ -660,16 +218,16 @@ public final class Main {
 
         // --- Complexity bounds (KoAT) on the same ITS ---
         // Suppressed when the grouped report is active: -Dbcterm.report already folds the
-        // per-method bounds into its notes (see reportKoat), so the flat [KoAT] block here
-        // would only duplicate them.
-        if (complexity && !report) {
+        // per-method bounds into its notes (see VerdictLoop's reportKoat), so the flat
+        // [KoAT] block here would only duplicate them.
+        if (opt.complexity && !loop.report) {
             System.out.println();
             if (!KoatProver.isAvailable()) {
                 System.err.println("[BCTerm] koat2 not found — fetch it with: solvers/koat/fetch.sh");
             } else {
                 KoatProver koat = new KoatProver();
                 for (Method m : program.getMethods().values()) {
-                    if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
+                    if (opt.methodFilter != null && !m.getName().equals(opt.methodFilter)) continue;
                     if (m.isUnsupported()) {
                         System.out.printf("[KoAT] %s : %s  (%s)%n", m.displayName(),
                                 ComplexityResult.UNAVAILABLE, m.getUnsupportedReason());
@@ -687,16 +245,129 @@ public final class Main {
         // constructor / class initialiser (e.g. Init.n's `A.f = 13` triggers A.<clinit>'s
         // infinite loop), so it would print an unsound "All calls … terminate" directly
         // contradicting the sound grouped report. The grouped report supersedes it.
-        if (backend != Backend.IRANKFINDER && !complexity && !report) {
+        if (opt.backend != Backend.IRANKFINDER && !opt.complexity && !loop.report) {
             for (Method m : program.getMethods().values()) {
-                if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
-                if (methodFilter == null && !isEntryMethod(m)) continue;
+                if (opt.methodFilter != null && !m.getName().equals(opt.methodFilter)) continue;
+                if (opt.methodFilter == null && !isEntryMethod(m)) continue;
                 if (m.isUnsupported()) continue;   // no report for an unmodelled body
                 System.out.println();
                 System.out.println("=== Termination report from entry " + m.getName() + " ===");
                 System.out.print(TerminationReporter.report(program, plFile, cti, m.functorBase()));
             }
         }
+    }
+
+    /** Parsed command line: input class, optional method filter, backend and mode flags. */
+    private static final class Options {
+        File classFile;
+        String methodFilter;
+        // Internal: when set, this JVM is the ITS-export subprocess — it computes the
+        // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
+        // then exits so the OS reclaims every native polyhedron. See ItsExportPipeline.
+        String forkOut;
+        // Default: RaTI (in-house ranking) ALONE. It dominates the affine CLP(PL)
+        // backend across the TPDB/Julia09 corpus, so it is the sole default; cTI and
+        // the portfolio remain available opt-in (--cti / --portfolio).
+        Backend backend = Backend.RANKING;
+        boolean dumpKoat;
+        boolean complexity;
+        boolean crossCheck;
+        boolean certify;
+        boolean acyclicStats;
+
+        static Options parse(String[] args) {
+            Options opt = new Options();
+            String classArg = null;
+            for (String a : args) {
+                if (a.equals("--cti")) opt.backend = Backend.CTI;
+                else if (a.equals("--irankfinder") || a.equals("--irf")) opt.backend = Backend.IRANKFINDER;
+                else if (a.equals("--ranking")) opt.backend = Backend.RANKING;
+                else if (a.equals("--portfolio")) opt.backend = Backend.PORTFOLIO;
+                else if (a.equals("--koat")) opt.dumpKoat = true;
+                else if (a.equals("--complexity")) opt.complexity = true;
+                else if (a.equals("--cross-check")) opt.crossCheck = true;
+                else if (a.equals("--certify")) opt.certify = true;
+                else if (a.equals("--acyclic-stats")) opt.acyclicStats = true;
+                else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
+                else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
+                else if (classArg == null) classArg = a;
+                else if (opt.methodFilter == null) opt.methodFilter = a;
+            }
+            if (classArg == null) {
+                System.err.println("Usage: bcterm <Example.class> [method] "
+                        + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity] "
+                        + "[--cross-check] [--certify]");
+                System.exit(64);
+            }
+            opt.classFile = new File(classArg);
+            if (!opt.classFile.isFile()) {
+                System.err.println("Not a regular file: " + opt.classFile);
+                System.exit(66);
+            }
+            return opt;
+        }
+    }
+
+    /**
+     * CLP(PL) export — only when a consumer needs it. The faithful Def 53 clause (5)/(6)
+     * program is read SOLELY by the affine CLP(PL) backend (cTI): the CTI and PORTFOLIO
+     * backends prove from it, and --cross-check audits against it. RaTI and iRankFinder
+     * prove from the ITS alone, so on those paths the .pl is pure overhead (a wasted
+     * abstraction pass and an unread file) and is skipped — generate only what the
+     * requested backend needs.
+     *
+     * <p>When it IS written, the divergent-clause DROP (sound cTI analogue of BinTerm's
+     * per-SCC ranking) is on by default: a first cTI pass over the FULL sound CLP
+     * certifies which callees terminate for EVERY input (their clause (6) is then
+     * redundant and omitted, letting cTI rank a loop-with-call traversal). Skipped for
+     * the ITS backends or when cTI is absent, and disable-able with
+     * {@code -Dbcterm.divergentDrop=false}.
+     */
+    private static File writeClpIfNeeded(Options opt, Program program) throws IOException {
+        File plFile = siblingFile(opt.classFile, ".pl");
+        boolean needsPl = opt.backend == Backend.CTI || opt.backend == Backend.PORTFOLIO
+                || opt.crossCheck;
+        boolean dropOn = needsPl && PolyClpRelationBuilder.divergentDrop
+                && opt.backend != Backend.IRANKFINDER && opt.backend != Backend.RANKING
+                && BinTermProver.findCtiSrc() != null;
+        if (needsPl) {
+            if (dropOn) {
+                // Pass 1 writes the full sound CLP to plFile and returns the certified
+                // callees. Only if some callee qualifies do we re-export with drops —
+                // otherwise plFile already holds the correct (drop-free) program.
+                java.util.Set<String> certified = ItsExportPipeline.certifyUniversalCallees(program, plFile);
+                if (!certified.isEmpty()) {
+                    try (PrintWriter pw = new PrintWriter(plFile)) {
+                        pw.print(ClpPlExporter.export(program, ExportOptions.dropping(certified)));
+                    }
+                }
+            } else {
+                try (PrintWriter pw = new PrintWriter(plFile)) { pw.print(ClpPlExporter.export(program)); }
+            }
+            System.out.println("[BCTerm] CLP(PL) written to: " + plFile.getAbsolutePath());
+        }
+        return plFile;
+    }
+
+    /** Writes each method's KoAT-format ITS ({@code --koat}) into a {@code .koat.d}
+     *  directory next to the input class. */
+    private static void dumpKoatIts(ItsExporter.Result its, File classFile) throws IOException {
+        File koatDir = siblingFile(classFile, ".koat.d");
+        koatDir.mkdirs();
+        for (Map.Entry<String, String> e : its.entryByMethod.entrySet()) {
+            // Sanitise the presentation name: a qualified key (Class.m on a name
+            // collision) carries '/' from the internal class name, which would be
+            // read as a path separator and abort the whole dump.
+            File f = new File(koatDir, Program.sanitize(e.getKey()) + ".koat");
+            // Prefer the closed-world guaranteed-context sub-system when the method
+            // has one: it is the whole-program-sound ITS whose termination implies
+            // the program's (the default context is the worst-case over-approximation
+            // a possibly-cyclic input leaves unprovable). Matches the certify path.
+            String entry = its.guaranteedEntryByMethod.getOrDefault(e.getKey(), e.getValue());
+            Files.write(f.toPath(),
+                    KoatPrinter.print(its.its, entry).getBytes(StandardCharsets.UTF_8));
+        }
+        System.out.println("[BCTerm] KoAT ITS written to: " + koatDir.getAbsolutePath() + "/");
     }
 
     /**
@@ -744,37 +415,6 @@ public final class Main {
 
     static String methodPredicate(Method m) {
         return "m_" + m.functorBase();
-    }
-
-    /**
-     * Whether some acyclic-input specialisation {@code m_<base>__nc…} of the
-     * method proves terminating with cTI. These context predicates carry the
-     * STRICT path-length decrease that the default (possibly-cyclic) context
-     * lacks, so they prove list/tree traversals for acyclic inputs. Returns
-     * {@code true} as soon as one proves.
-     */
-    private static boolean proveAcyclicContext(BinTermProver cti, File plFile, Method m) {
-        for (String pred : acyclicContextPredicates(plFile, "m_" + m.functorBase())) {
-            if (cti.prove(plFile, pred) == TerminationResult.TERMINATES) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Method-entry predicate names {@code <base>__nc…} appearing as clause heads
-     * in the emitted CLP — the acyclic-input context specialisations of {@code base}.
-     */
-    private static java.util.List<String> acyclicContextPredicates(File plFile, String base) {
-        java.util.LinkedHashSet<String> preds = new java.util.LinkedHashSet<String>();
-        java.util.regex.Pattern head = java.util.regex.Pattern.compile(
-                "^(" + java.util.regex.Pattern.quote(base) + "__nc[A-Za-z0-9_]*)\\(");
-        try {
-            for (String line : Files.readAllLines(plFile.toPath(), StandardCharsets.UTF_8)) {
-                java.util.regex.Matcher mt = head.matcher(line);
-                if (mt.find()) preds.add(mt.group(1));
-            }
-        } catch (IOException ignored) {}
-        return new java.util.ArrayList<String>(preds);
     }
 
     /**
