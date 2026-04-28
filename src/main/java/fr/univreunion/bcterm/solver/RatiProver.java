@@ -115,9 +115,39 @@ public final class RatiProver {
     // in parallel, all sharing this same cut), so a volatile field is race-free here.
     private volatile java.util.Set<String> cutEntries = java.util.Collections.emptySet();
 
+    // In-process twin of EXIT_CACHE. The forked path never re-proved a duplicate entry —
+    // tier 3 re-enumerating the guaranteed entry, the portfolio's re-probes — because the
+    // identical KoAT bytes hit the content-hash cache. The object-handoff path skipped the
+    // serialisation and with it the cache, so every duplicate paid a full bridge translation
+    // + engine run again. Within one run the whole-program ITS object is immutable and the
+    // engine deterministic, so the exit code is a pure function of (ITS identity, entry,
+    // bottom-up cut): memoizing on that triple restores the fork path's dedup exactly.
+    // Keyed on the ITS OBJECT (no equals/hashCode override ⇒ reference identity in the
+    // outer map — collision-free, unlike identityHashCode). Shares -Dbcterm.ratiCache.
+    private final Map<IntegerTransitionSystem, Map<String, Integer>> IN_PROC_CACHE =
+            new ConcurrentHashMap<>();
+    private volatile String cutDigest = "";
+
     /** Sets the bottom-up summary cut for the next method's proofs (null = none). */
     public void setCutEntries(java.util.Set<String> c) {
         this.cutEntries = (c == null) ? java.util.Collections.<String>emptySet() : c;
+        this.cutDigest = cutDigest(this.cutEntries);
+    }
+
+    /** SHA-256 over the sorted cut entries — a compact, collision-safe key component
+     *  recomputed once per method (not per proof; the cut can reach hundreds of entries). */
+    private static String cutDigest(java.util.Set<String> cut) {
+        if (cut.isEmpty()) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (String e : new java.util.TreeSet<String>(cut)) {
+                md.update(e.getBytes(StandardCharsets.UTF_8));
+                md.update((byte) 0);
+            }
+            return HexFormat.of().formatHex(md.digest());
+        } catch (Exception e) {
+            return null;   // no SHA-256 → skip the memo for this cut, never wrong
+        }
     }
 
     // -Dbcterm.proofSplit: split the per-method in-process proof wall into the bcterm→rati
@@ -265,7 +295,18 @@ public final class RatiProver {
     public TerminationResult prove(IntegerTransitionSystem bcIts, String entry, int capSeconds) {
         if (bcIts == null || entry == null) return TerminationResult.UNKNOWN;
         if (inProcess()) {
-            Integer rc = tryInProcess(bcIts, entry);
+            // Memo lookup BEFORE the bridge: a duplicate prove (same ITS object, same
+            // entry functor, same cut) skips the translation too, not just the engine.
+            String digest = cutDigest;
+            Map<String, Integer> memo = CACHE_ENABLED && digest != null
+                    ? IN_PROC_CACHE.computeIfAbsent(bcIts, k -> new ConcurrentHashMap<>())
+                    : null;
+            String key = entry + " " + digest;
+            Integer rc = memo != null ? memo.get(key) : null;
+            if (rc == null) {
+                rc = tryInProcess(bcIts, entry);
+                if (rc != null && memo != null) memo.put(key, rc);
+            }
             if (rc != null) return mapVerdict(rc);
             // fall through to the fork (an infrastructure failure, not a verdict)
         }
