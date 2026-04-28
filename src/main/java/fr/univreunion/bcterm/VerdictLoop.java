@@ -70,7 +70,9 @@ final class VerdictLoop {
         this.its = its;
         this.plFile = plFile;
         this.backend = backend;
-        this.bottomUp = bottomUp;
+        // The pure-CTI path proves from the CLP(PL) program alone and builds no ITS
+        // (its == null) — every ITS-derived optimisation below must then stand down.
+        this.bottomUp = bottomUp && its != null;
         this.cti = cti;
         this.irf = irf;
         this.rati = rati;
@@ -85,7 +87,8 @@ final class VerdictLoop {
         // SCC — trivially terminating"). Computed once over the whole inter-procedural
         // graph. Kill-switch -Dbcterm.acyclicSkip=false restores the spawn-everything path
         // for A/B verification.
-        this.acyclicSkip = !"false".equals(System.getProperty("bcterm.acyclicSkip"));
+        this.acyclicSkip = its != null
+                && !"false".equals(System.getProperty("bcterm.acyclicSkip"));
         this.reachesCycle = acyclicSkip
                 ? ItsReachability.locationsReachingCycle(its.its)
                 : java.util.Collections.<String>emptySet();
@@ -102,7 +105,7 @@ final class VerdictLoop {
         // b_gcd_1__nc…) is attributed there to the CALLER, which would wrongly credit the
         // caller (main) with the callee's (gcd's) loop. The functor base b_gcd_… names the
         // real owner regardless of the call-site specialisation tag.
-        this.cycleOwnerBases = report
+        this.cycleOwnerBases = report && its != null
                 ? ReportAssembler.cycleOwnerBases(ItsReachability.locationsOnCycle(its.its), program)
                 : java.util.Collections.<String>emptySet();
         // Optional complexity annotation: fold KoAT2 worst-case bounds into the report when
