@@ -1,9 +1,10 @@
 # BCTerm
 
 A Java bytecode termination analyser based on the path-length abstract domain.
-BCTerm builds a CLP(PL) program from a Java `.class` file — if that program
-terminates, the original bytecode terminates (Spoto, Mesnard, Payet, *A
-Termination Analyser for Java Bytecode Based on Path-Length*, TOPLAS 2010).
+BCTerm builds a CLP(PL) program from a Java `.class` file (or every class of a
+`.jar`) — if that program terminates, the original bytecode terminates (Spoto,
+Mesnard, Payet, *A Termination Analyser for Java Bytecode Based on Path-Length*,
+TOPLAS 2010).
 
 The four abstract analyses (sharing, cyclicity, aliasing, path-length) are
 implemented one-to-one with their reference papers, then compiled to a CLP(PL)
@@ -12,17 +13,20 @@ termination backends consume these:
 
 | Backend         | Input        | Role                                                        |
 |-----------------|--------------|-------------------------------------------------------------|
-| **RaTI**        | KoAT `.koat` | In-house prover: Farkas/ADFG lexicographic ranking (`TERMINATES`) **and** recurrent-set **non-termination** (`NONTERMINATES`). The primary backend. |
+| **RaTI**        | ITS (in-process) | In-house prover: Farkas/ADFG lexicographic ranking (`TERMINATES`) **and** recurrent-set **non-termination** (`NONTERMINATES`). The primary backend — embedded, no serialization. |
 | **iRankFinder** | KoAT `.koat` | A second ranking engine (lexicographic / multiphase / bounded up-counters / multi-location cycles), tried after RaTI. |
 | **cTI**         | CLP(PL) `.pl`| Paper-faithful backend (Mesnard-Payet); affine ranking. |
 | **KoAT2**       | KoAT `.koat` | Worst-case **complexity bounds** (`O(n)`, `O(n^2)`, …) — a capability the others do not provide. |
 | **CeTA**        | CPF `.xml`   | **Certifier** (Isabelle/HOL-verified, IsaFoR — not a prover): re-checks each RaTI `TERMINATES` certificate, turning the verdict from *trusted* into *machine-checked*. |
 
-By default BCTerm runs **RaTI** (`--ranking`).
-`--portfolio` widens to RaTI → iRankFinder → cTI, reporting a method as TERMINATES
-as soon as a backend proves it. `--complexity` additionally runs KoAT2 on the same
-ITS for a runtime bound; `--cross-check` cross-validates each TERMINATES verdict
-across the backends; `--certify` re-checks each RaTI verdict with CeTA.
+By default BCTerm runs **RaTI** (`--ranking`), embedded in-process (see
+*Ranking backend (RaTI)* below). `--portfolio` widens to RaTI → iRankFinder → cTI,
+reporting a method as TERMINATES as soon as a backend proves it. `--complexity`
+additionally runs KoAT2 on the same ITS for a runtime bound; `--cross-check`
+cross-validates each TERMINATES verdict across the backends; `--certify` re-checks
+each RaTI verdict with CeTA. `-Dbcterm.report=true` adds a grouped whole-program
+termination report, including **proven non-termination** (see *Whole-program
+termination report* below).
 
 ## Reference papers
 
@@ -41,10 +45,10 @@ PDFs are in `docs/references/`.
 
 | Tool            | Needed for            | Notes                                                                 |
 |-----------------|-----------------------|-----------------------------------------------------------------------|
-| JDK 17+, Maven  | build & run           | compiles to Java 8 bytecode.                                          |
+| JDK 17+, Maven  | build & run           | builds with `--release 17`; reads class files up to Java 25 (ASM 9.9.1). |
 | Apron (native)  | path-length polyhedra | JNI libs shipped in `lib/`; pass `-Djava.library.path=lib`.          |
 | SWI-Prolog (`swipl`) + cTI submodule | cTI backend | `git submodule update --init solvers/cti`.                |
-| RaTI submodule (`solvers/rati`) | sound ranking + non-termination backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`. |
+| RaTI submodule (`solvers/rati`) | sound ranking + non-termination backend | `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q install)` — `install`, not `package`: BCTerm links it as a Maven dependency. |
 | Docker + image  | iRankFinder backend   | build once (below); optional — cTI still works without it.           |
 | KoAT2 binary    | complexity bounds     | `solvers/koat/fetch.sh` downloads the static binary; optional.      |
 | CeTA binary     | `--certify`           | `solvers/ceta/fetch.sh` downloads the static IsaFoR/Isabelle binary; optional. |
@@ -63,9 +67,11 @@ mvn -DskipTests package                # build the jars without running tests
 
 `package` produces the executable jar `target/bcterm.jar` — the full analyser
 (`fr.univreunion.bcterm.Main`). The ranking backend is the standalone **RaTI**
-prover, pinned as the `solvers/rati` git submodule and invoked as an external process
-(see *Ranking backend (RaTI)* below) — initialise and build it with
-`git submodule update --init solvers/rati && (cd solvers/rati && mvn -q package)`.
+prover, pinned as the `solvers/rati` git submodule and linked **in-process** as a
+Maven dependency (see *Ranking backend (RaTI)* below) — initialise and install it
+first with `git submodule update --init solvers/rati && (cd solvers/rati && mvn -q install)`.
+The shade plugin bundles the *installed* RaTI into `bcterm.jar`, so after any RaTI
+change re-run `mvn install` there, then re-`package` BCTerm.
 
 Build the iRankFinder image once (≈10 min; needed only for the iRankFinder /
 portfolio backends):
@@ -84,9 +90,10 @@ solvers/koat/fetch.sh                            # downloads the static binary
 ## Running an analysis
 
 ```
-bcterm <Example.class> [method] [--ranking | --portfolio | --irankfinder | --cti] [--koat] [--complexity] [--cross-check] [--certify]
+bcterm <Example.class | app.jar> [method] [--ranking | --portfolio | --irankfinder | --cti] [--koat] [--complexity] [--cross-check] [--certify]
 ```
 
+- the input is a single `.class` or a whole `.jar` (every class it contains);
 - omit `method` to analyse every method;
 - `--ranking` (default) = RaTI only;
 - `--portfolio` = RaTI, then iRankFinder, then cTI;
@@ -113,7 +120,7 @@ The example `.class` files are compiled to `target/classes/fr/univreunion/bcterm
 ### Examples to try
 
 ```bash
-# Integer loops (counters, sub/div/shift/bitwise) — via the sound portfolio
+# Integer loops (counters, sub/div/shift/bitwise) — default backend (RaTI)
 bcterm target/classes/fr/univreunion/bcterm/examples/IntLoop.class
 
 # Exceptions (try/catch, null-pointer pruning), Example 5 / Fig 3 of TOPLAS 2010
@@ -125,13 +132,54 @@ bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc_var
 
 ### Ranking a constant-bounded increasing counter
 
-`Exc.main_exc` is a constant-bounded *increasing* counter (`i += 2; i < 20`). The
-portfolio ranks it with RaTI, which synthesises the bound `(17 - i)/2`:
+`Exc.main_exc` is a constant-bounded *increasing* counter (`i += 2; i < 20`).
+RaTI ranks it by synthesising the bound `(17 - i)/2`:
 
 ```bash
 bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
-#   [BCTerm] main_exc(String[]):void : TERMINATES  (via RaTI)
+#   [BCTerm] Exc.main_exc(String[]):void : TERMINATES  (via RaTI)
 ```
+
+### Whole-program termination report
+
+`-Dbcterm.report=true` groups every method's verdict by the *assumption under
+which it holds* — four buckets: **terminates** (for every input), **terminates
+only as called here** (closed-world: proved under the meet of the program's actual
+call-site contexts, shown as a numeric precondition), **might not terminate**
+(UNKNOWN, with the cause: own loop, or the offending callee), and
+**non-terminating, proven** (RaTI found a verified recurrent set — the method *can*
+diverge for some input). Under the report, a still-UNKNOWN method is additionally
+probed on the non-termination side, so proven divergence is reported outright
+instead of hiding behind UNKNOWN:
+
+```bash
+bcterm target/classes/fr/univreunion/bcterm/examples/NumericPreconditionLoop.class \
+    --complexity   # with -Dbcterm.report=true
+```
+```
+[BCTerm] NumericPreconditionLoop.runBad():void : NONTERMINATES  (proven via RaTI recurrent set)
+
+Termination report — NumericPreconditionLoop (5 methods)
+  Program: HAS A NON-TERMINATING RUN (1 proven non-terminating, 2 unproven)
+
+  terminates (1)
+    private NumericPreconditionLoop.<init>()                            [O(1)]
+
+  terminates only as called here (1)
+    package static NumericPreconditionLoop.stride(int,int,int):void     [bounded by callers: i = 0, n >= 50, n <= 100, step >= 1, step <= 2; O(1)]
+
+  might not terminate, unproven (2)
+    public static NumericPreconditionLoop.runGood():void                [calls NumericPreconditionLoop.stride(int,int,int):void, which terminates only as called]
+    package static NumericPreconditionLoop.strideBad(int,int,int):void  [own loop]
+
+  non-terminating, proven (1)
+    public static NumericPreconditionLoop.runBad():void                 [inherits from a non-terminating callee]
+```
+
+`-Dbcterm.reportJson=true` emits the same facts as dependency-free JSON (stable
+bucket names, whole-program verdict code, per-bucket counts) for a CI or deploy
+gate. The closed-world tier (guarded ITS entry + KoAT control-flow refinement)
+runs with `--complexity`; without it, `stride` above stays a plain UNKNOWN.
 
 ### Complexity bounds (KoAT2)
 
@@ -180,8 +228,8 @@ proof shape the CPF exporter does not yet emit (it is not a failure of the proof
 ### Inspecting the generated artifacts
 
 ```bash
-# CLP(PL) (always written next to the .class)
-bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
+# CLP(PL) (written next to the .class when a consumer needs it: --cti, --portfolio, --cross-check)
+bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc --cti
 cat target/classes/fr/univreunion/bcterm/examples/Exc.pl
 
 # KoAT integer transition system (with --koat)
@@ -198,22 +246,34 @@ docker run --rm -v "$PWD/target/classes/fr/univreunion/bcterm/examples/Exc.koat.
 The `--ranking` / `--portfolio` backends use **RaTI**
 (Ranking-based Termination Inference, <https://github.com/robotane/rati>), an
 in-house **sound** prover. It is a standalone tool with no bytecode or path-length
-coupling — it consumes a KoAT-format integer transition system and answers
-`TERMINATES` (Farkas/ADFG lexicographic-ranking certificate), `NONTERMINATES`
-(recurrent-set witness) or `UNKNOWN` — pinned here as the `solvers/rati` git
-submodule and invoked as an external process by `solver/RatiProver` (the same
-pattern as the cTI and iRankFinder backends). BCTerm writes one KoAT file per
-method (and per acyclic-input context) via `KoatPrinter` and runs RaTI on it. Only
-`TERMINATES` lifts to a program verdict (a sound over-approximation); RaTI's
-`NONTERMINATES` is about the ITS as given — the path-length ITS over-approximates,
-so it is **not** propagated to the program; it feeds `--cross-check`, which
-cross-validates verdicts across the backends.
+coupling — it consumes an integer transition system and answers `TERMINATES`
+(Farkas/ADFG lexicographic-ranking certificate), `NONTERMINATES` (recurrent-set
+witness) or `UNKNOWN` — pinned here as the `solvers/rati` git submodule.
+
+`solver/RatiProver` embeds the engine **in-process** by default: each method's ITS
+is handed to RaTI as an object (`solver/RatiItsBridge`), with no KoAT file or child
+JVM on the hot path, and verdicts are memoized per (ITS, entry, cut-set) so the
+proof cascade never re-proves an identical query. `-Dbcterm.ratiInProcess=false`
+restores the historical forked `rati.jar` invocation (also the automatic fallback
+if the in-process call fails). Either way the engine runs with **no wall-clock
+budget by default** — the search is bounded structurally (work budgets on LP/
+invariant operations), so verdicts are deterministic run-to-run and
+machine-independent.
+
+Only `TERMINATES` lifts to a method verdict (a sound over-approximation). RaTI's
+`NONTERMINATES` is a statement about the ITS as given, and BCTerm surfaces it in
+two guarded places: `--cross-check`, where it flags a backend disagreement on the
+same ITS, and the `-Dbcterm.report=true` probe, where a still-UNKNOWN method is
+reported `NONTERMINATES (proven via RaTI recurrent set)` — the recurrent set is
+Farkas-verified and the witness run re-checked by exact `BigInteger` replay, always
+on the unprojected system (a witness on an over-approximated transform would be
+spurious and is never accepted).
 
 Run RaTI directly on any `.koat` (e.g. one dumped by `--koat`):
 
 ```bash
 cd solvers/rati
-LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat> [--entry F] [--quiet]
+LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat> [--entry F] [--quiet] [--cpf out.xml]
 #   TERMINATES
 #   certificate:
 #     SCC [b_main_exc_3, … , b_main_exc_8]: lexicographic linear (ADFG, loop summary)
@@ -222,8 +282,10 @@ LD_LIBRARY_PATH=lib java -Djava.library.path=lib -jar target/rati.jar <file.koat
 ```
 
 `--entry` overrides the start functor (default: the file's `(STARTTERM …)`);
-`--quiet` suppresses the certificate. Exit code: `0` TERMINATES, `1` UNKNOWN,
-`2` usage / I/O error, `3` NONTERMINATES (with a recurrent-set witness).
+`--quiet` suppresses the certificate; `--cpf` exports the termination proof as a
+CPF certificate (what `--certify` feeds to CeTA). Exit code: `0` TERMINATES,
+`1` UNKNOWN, `2` usage / I/O error, `3` NONTERMINATES (with a recurrent-set
+witness).
 
 ## Running the tests
 
@@ -242,6 +304,13 @@ backend is absent.
 ```
 src/main/java/fr/univreunion/bcterm/
   Main.java                pipeline entry point + backend selection
+  VerdictLoop.java         per-method verdict loop (bottom-up over the call graph)
+  RankingCascade.java      RaTI proof cascade: default / closed-world / acyclic-input tiers
+  ItsExportPipeline.java   path-length → ITS export orchestration (fork isolation, reuse)
+  ReportAssembler.java     grouped termination report: buckets + cause notes
+  Certification.java       --certify pass (CPF export + CeTA)
+  CrossCheck.java          --cross-check pass (backend cross-validation)
+  Flags.java               registry of every -Dbcterm.* / -Drati.* switch (unknown flags rejected)
   bytecode/                pure-data bytecode instructions
   loader/                  ClassFileImporter: .class → BCTerm Program
   program/                 Program, Method, CFG, BasicBlock
@@ -259,15 +328,16 @@ src/main/java/fr/univreunion/bcterm/
   its/                     Integer Transition System pivot (no bytecode coupling)
                              IntegerTransitionSystem / ItsLocation / ItsTransition
                              ItsLinearConstraint / ItsLinearExpression
-                             KoatPrinter (ITS → KoAT, fed to the external provers)
-  solver/                  BinTermProver (cTI), IRankFinderProver (Docker),
-                           RatiProver (RaTI ranking), KoatProver (complexity),
-                           CetaProver (CPF export + CeTA certification),
-                           TerminationReporter
+                             KoatPrinter (ITS → KoAT: --koat dumps, KoAT2, fork fallback)
+  solver/                  RatiProver (in-process RaTI + fork fallback),
+                           RatiItsBridge (BCTerm ITS → RaTI ITS object handoff),
+                           BinTermProver (cTI), IRankFinderProver (Docker),
+                           KoatProver (complexity), CetaProver (CPF + CeTA),
+                           TerminationReport / TerminationReporter
   examples/                paper-aligned example sources
 
 solvers/rati/              RaTI ranking prover submodule (robotane/rati) — the
-                           standalone Farkas/ADFG engine, invoked by RatiProver
+                           standalone Farkas/ADFG engine, embedded by RatiProver
 solvers/cti/               cTI submodule (FredMesnard/cTI)
 solvers/irankfinder/       iRankFinder submodule (costa-group/iRankFinder)
 solvers/irankfinder.Dockerfile   slim CLI-only iRankFinder image

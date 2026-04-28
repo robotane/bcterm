@@ -43,8 +43,8 @@
           <!-- The standalone ranking solver formerly shaded here as rank.jar now
                lives in its own published repository, RaTI
                (https://github.com/robotane/rati), pinned as the solvers/rati git
-               submodule and invoked as an external process by
-               solver/RatiProver. -->
+               submodule, linked as the fr.univreunion:rati dependency below and
+               embedded in-process by solver/RatiProver (fork = fallback). -->
         </executions>
       </plugin>
       <plugin>
