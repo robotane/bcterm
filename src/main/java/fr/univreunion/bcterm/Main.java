@@ -40,9 +40,7 @@ import fr.univreunion.bcterm.solver.TerminationReporter;
  * <p>Usage: {@code bcterm <Example.class> [method] [--ranking|--portfolio|--cti|--irankfinder] [--koat]}
  * <ul>
  *   <li>{@code --ranking} (default): the in-house Farkas/ADFG lexicographic ranking
- *       synthesiser only (RaTI) — sound and self-contained (no external tool). It is
- *       the sole default backend: across the TPDB/Julia09 corpus it proves at least as
- *       much as the affine CLP(PL) backend on every case, so the latter is not needed.</li>
+ *       synthesiser only (RaTI) — sound and self-contained (no external tool).</li>
  *   <li>{@code --portfolio}: the in-house ranking, then iRankFinder, then the affine
  *       CLP(PL) backend, reporting a method TERMINATES as soon as a backend proves it
  *       (opt-in; the CLP(PL) fallback is not exercised by the default path).</li>
@@ -66,6 +64,14 @@ public final class Main {
     enum Backend { CTI, IRANKFINDER, RANKING, PORTFOLIO }
 
     public static void main(String[] args) throws IOException {
+        // -h/--help short-circuits before flag validation and class-file parsing: it
+        // must work even with a typo'd -D or no input file at all. -h: compact
+        // synopsis (like `git -h`); --help: the full option reference (`git help`).
+        for (String a : args) {
+            if (a.equals("-h")) { printShortHelp(); return; }
+            if (a.equals("--help")) { printHelp(); return; }
+        }
+
         // Fail fast on a misspelled -Dbcterm.*/rati.*/binterm.*/sct.* flag: the readers
         // are scattered getProperty calls that silently ignore unknown keys, which is
         // fatal for safety kill-switches. CLI entry only — tests set properties directly.
@@ -143,6 +149,14 @@ public final class Main {
         if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n", __msIts);
         if (opt.dumpKoat && its != null) dumpKoatIts(its, opt.classFile);
 
+        // --acyclic-stats/--cross-check/--certify are auxiliary read-only passes that
+        // each used to return unconditionally, silently dropping every OTHER flag also
+        // given on the line (a report/complexity request, or one of the other two
+        // passes — e.g. --cross-check --certify used to run cross-check and drop
+        // certify). Each pass now only returns once nothing else requested still
+        // needs to run; a single flag on its own keeps its original minimal output.
+        boolean wantsVerdictLoop = Boolean.getBoolean("bcterm.report") || opt.complexity;
+
         // --- T0 measurement (--acyclic-stats) ----------------------------------
         // How many methods terminate trivially: their entry location cannot reach any
         // control cycle in the COMPLETE inter-procedural ITS (no back-edge, no call or
@@ -150,7 +164,7 @@ public final class Main {
         // spawn we can skip — the count is the real ROI of the acyclic-skip optimisation.
         if (opt.acyclicStats && its != null) {
             reportAcyclicStats(its.its, its.entryByMethod, opt.methodFilter);
-            return;
+            if (!opt.crossCheck && !opt.certify && !wantsVerdictLoop) return;
         }
 
         BinTermProver cti = new BinTermProver();
@@ -174,17 +188,18 @@ public final class Main {
         // A separate read-only mode; it does not change any verdict.
         if (opt.crossCheck) {
             CrossCheck.run(program, plFile, its, cti, irf, rati, irfAvailable, opt.methodFilter);
-            return;
+            if (!opt.certify && !wantsVerdictLoop) return;
         }
 
         // --- Formal certification (--certify) ----------------------------------
         // A read-only assurance pass; it does not change any verdict.
         if (opt.certify) {
             Certification.run(program, its, opt.methodFilter);
-            return;
+            if (!wantsVerdictLoop) return;
         }
 
-        // --- Per-method verdicts (the default path) -----------------------------
+        // --- Per-method verdicts (the default path, or additionally after
+        // --acyclic-stats/--cross-check/--certify when --report or --complexity asked for it) -----
         VerdictLoop loop = new VerdictLoop(program, its, plFile, opt.backend, opt.complexity,
                 bottomUp, cti, irf, rati, irfAvailable);
         long __tLoop0 = System.nanoTime();
@@ -262,6 +277,152 @@ public final class Main {
         }
     }
 
+    /** Prints the compact {@code -h} synopsis to stdout (one screen, no descriptions). */
+    private static void printShortHelp() {
+        System.out.println(
+"""
+Usage: bcterm <Example.class|Program.jar> [method] [options]
+
+Backend     --ranking (default) | --portfolio | --cti | --irankfinder/--irf
+Output      --koat  --complexity  --report  --report-json
+            --acyclic-stats  --acyclic-list
+Assurance   --cross-check  --certify
+Other       -h  --help
+
+Examples
+  bcterm Example.class
+  bcterm Example.class run --portfolio
+  bcterm Example.class --report --complexity
+  bcterm Example.class --certify --report
+
+Run 'bcterm --help' for the full option reference (including -D tuning flags).""");
+    }
+
+    /** Prints the detailed {@code --help} usage text to stdout. */
+    private static void printHelp() {
+        System.out.println(
+"""
+BCTerm — Java bytecode termination analyser (path-length abstract domain)
+
+USAGE
+    bcterm <Example.class|Program.jar> [method] [options]
+
+ARGUMENTS
+    <Example.class|Program.jar>
+            A compiled .class file, or a .jar for whole-program analysis.
+    [method]
+            Optional: restrict output to this single method name (by simple
+            name, e.g. "run"). Omit to analyse every entry method (static
+            main-style methods) or, under --acyclic-stats, every method.
+
+BACKEND SELECTION (mutually exclusive; default: --ranking)
+    --ranking
+            RaTI, the in-house Farkas/ADFG lexicographic ranking prover
+            (sound, self-contained, no external tool). Proves TERMINATES
+            and, via a verified recurrent set, NONTERMINATES. The default
+            backend.
+    --portfolio
+            RaTI, then iRankFinder, then the affine CLP(PL) backend (cTI) —
+            reports TERMINATES as soon as any backend proves it.
+    --cti
+            The affine CLP(PL) backend only (Mesnard-Payet, paper-faithful).
+    --irankfinder, --irf
+            iRankFinder only — a second ranking engine (lexicographic /
+            multiphase / bounded up-counters / multi-location cycles).
+            Needs a local Docker image; see README.md.
+
+OUTPUT & ANALYSIS MODIFIERS (combine freely)
+    --koat
+            Also write each method's KoAT-format ITS next to the .class.
+    --complexity
+            Run KoAT2 on the same ITS to infer a worst-case runtime bound
+            (O(1), O(n), O(n^2), ...) — cTI/iRankFinder decide termination
+            only, not complexity.
+    --report
+            Grouped whole-program termination report: every method's
+            verdict sorted into four buckets — terminates (unconditionally),
+            terminates only as called here (closed-world, with the numeric
+            precondition), might not terminate (with the cause), and
+            non-terminating, proven (a verified recurrent set — RaTI
+            additionally probes still-UNKNOWN methods for divergence, so
+            proven non-termination is never hidden behind UNKNOWN).
+    --report-json
+            The same report as dependency-free JSON (stable bucket names,
+            whole-program verdict code, per-bucket counts) for a CI/deploy
+            gate. Implies --report.
+    --acyclic-stats
+            T0 measurement: how many methods are trivially acyclic (their
+            entry cannot reach a control cycle in the whole-program ITS,
+            so RaTI never needs to run on them) vs. cyclic (need a ranking
+            proof). Prints only the counts.
+    --acyclic-list
+            Same measurement, plus the full per-method trivial/cyclic
+            listing. Implies --acyclic-stats.
+
+ASSURANCE / VALIDATION PASSES (combine freely with each other and the above)
+    --cross-check
+            Cross-validate every TERMINATES verdict across backends (the
+            affine CLP(PL) prover vs. the in-house RaTI/iRankFinder
+            provers) and flag any disagreement. Read-only: never changes a
+            verdict.
+    --certify
+            Re-check every RaTI TERMINATES verdict with CeTA, an
+            Isabelle/HOL-verified certifier (IsaFoR) — turns the verdict
+            from *trusted* into *machine-checked*. Read-only.
+
+    A single one of these three flags on its own prints only its own
+    (minimal) block. Combine them with each other or with --report/
+    --complexity to also see the grouped report / bounds: nothing you ask
+    for on the command line is silently dropped.
+
+OTHER
+    -h, --help
+            Show this help and exit.
+
+EXAMPLES
+    bcterm Example.class
+            Default: RaTI verdict for every entry method.
+    bcterm Example.class run --portfolio
+            Widen to RaTI -> iRankFinder -> cTI for method "run" only.
+    bcterm Example.class --report --complexity
+            Grouped report with worst-case complexity bounds folded in.
+    bcterm Example.class --certify --report
+            Formal CeTA certification, then the grouped report.
+    bcterm Program.jar --cross-check --certify
+            Both assurance passes over a whole jar.
+
+ADVANCED TUNING (-D flags)
+    -Dbcterm.ratiTimeout=<seconds>   (default: 30)
+            Per-method CPU time cap for a forked RaTI process before it is
+            treated as UNKNOWN and the run moves on. In-process runs are
+            unaffected.
+    -Dbcterm.ratiWallCap=<seconds>   (default: 6x the CPU cap)
+            Wall-clock backstop for the same forked process, covering a
+            machine under load rather than a slow proof.
+    -Dbcterm.maxLocalsTracked=<n>   (default: 8)
+    -Dbcterm.localsHardCap=<n>      (default: 64)
+            Cap the number of local variables tracked precisely by the
+            path-length domain. Lower it to trade precision for RAM on a
+            very large program.
+    -Dbcterm.ratiJar=<path>
+    -Dbcterm.ratiLib=<path>
+            Override the RaTI jar / native Apron-GMP library directory, if
+            they are not at their default location under solvers/rati/.
+    -Dbcterm.timeMethods=true
+            Print per-method and per-phase wall-clock timing to stderr —
+            useful to see where a slow run is actually spending time.
+    -Dbcterm.allowUnknownFlags=true
+            Downgrade an unrecognised -Dbcterm.*/-Drati.*/-Dbinterm.*/
+            -Dsct.* flag from a startup error to a warning (e.g. running an
+            older build against a newer script).
+
+    This is the subset meant for everyday use; every -D flag actually read
+    (this set and a larger family of internal engine/perf-tuning knobs) is
+    validated at startup regardless — a misspelled one exits with an error
+    and the nearest known match, instead of being silently ignored.
+""");
+    }
+
     /** Parsed command line: input class, optional method filter, backend and mode flags. */
     private static final class Options {
         File classFile;
@@ -270,9 +431,9 @@ public final class Main {
         // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
         // then exits so the OS reclaims every native polyhedron. See ItsExportPipeline.
         String forkOut;
-        // Default: RaTI (in-house ranking) ALONE. It dominates the affine CLP(PL)
-        // backend across the TPDB/Julia09 corpus, so it is the sole default; cTI and
-        // the portfolio remain available opt-in (--cti / --portfolio).
+        // Default: RaTI (in-house ranking) ALONE — sound and self-contained (no
+        // external tool). cTI and the portfolio remain available opt-in
+        // (--cti / --portfolio).
         Backend backend = Backend.RANKING;
         boolean dumpKoat;
         boolean complexity;
@@ -293,6 +454,22 @@ public final class Main {
                 else if (a.equals("--cross-check")) opt.crossCheck = true;
                 else if (a.equals("--certify")) opt.certify = true;
                 else if (a.equals("--acyclic-stats")) opt.acyclicStats = true;
+                // CLI sugar for the -Dbcterm.* system properties below (Flags.java KNOWN):
+                // same read sites, just a friendlier front door for the flags a user is
+                // likely to reach for on an ad hoc run. The -D spelling keeps working.
+                else if (a.equals("--report")) System.setProperty("bcterm.report", "true");
+                else if (a.equals("--report-json")) {
+                    // reportJson is read only inside VerdictLoop.printReport(), which is
+                    // itself a no-op unless bcterm.report is set — imply it so this flag
+                    // alone does something, instead of silently requiring both -D's.
+                    System.setProperty("bcterm.report", "true");
+                    System.setProperty("bcterm.reportJson", "true");
+                }
+                else if (a.equals("--acyclic-list")) {
+                    // Same story: the listing only prints inside the opt.acyclicStats block.
+                    opt.acyclicStats = true;
+                    System.setProperty("bcterm.acyclicList", "true");
+                }
                 else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
                 else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
                 else if (classArg == null) classArg = a;
@@ -301,7 +478,9 @@ public final class Main {
             if (classArg == null) {
                 System.err.println("Usage: bcterm <Example.class> [method] "
                         + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity] "
-                        + "[--cross-check] [--certify]");
+                        + "[--cross-check] [--certify] [--report] [--report-json] "
+                        + "[--acyclic-stats] [--acyclic-list]");
+                System.err.println("Run 'bcterm --help' for a detailed option list.");
                 System.exit(64);
             }
             opt.classFile = new File(classArg);

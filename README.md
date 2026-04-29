@@ -24,7 +24,7 @@ By default BCTerm runs **RaTI** (`--ranking`), embedded in-process (see
 reporting a method as TERMINATES as soon as a backend proves it. `--complexity`
 additionally runs KoAT2 on the same ITS for a runtime bound; `--cross-check`
 cross-validates each TERMINATES verdict across the backends; `--certify` re-checks
-each RaTI verdict with CeTA. `-Dbcterm.report=true` adds a grouped whole-program
+each RaTI verdict with CeTA. `--report` adds a grouped whole-program
 termination report, including **proven non-termination** (see *Whole-program
 termination report* below).
 
@@ -142,7 +142,7 @@ bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
 
 ### Whole-program termination report
 
-`-Dbcterm.report=true` groups every method's verdict by the *assumption under
+`--report` (or `-Dbcterm.report=true`) groups every method's verdict by the *assumption under
 which it holds* — four buckets: **terminates** (for every input), **terminates
 only as called here** (closed-world: proved under the meet of the program's actual
 call-site contexts, shown as a numeric precondition), **might not terminate**
@@ -154,7 +154,7 @@ instead of hiding behind UNKNOWN:
 
 ```bash
 bcterm target/classes/fr/univreunion/bcterm/examples/NumericPreconditionLoop.class \
-    --complexity   # with -Dbcterm.report=true
+    --report --complexity
 ```
 ```
 [BCTerm] NumericPreconditionLoop.runBad():void : NONTERMINATES  (proven via RaTI recurrent set)
@@ -176,7 +176,8 @@ Termination report — NumericPreconditionLoop (5 methods)
     public static NumericPreconditionLoop.runBad():void                 [inherits from a non-terminating callee]
 ```
 
-`-Dbcterm.reportJson=true` emits the same facts as dependency-free JSON (stable
+`--report-json` (or `-Dbcterm.report=true -Dbcterm.reportJson=true` — the `-D` form needs
+both, `--report-json` implies `--report`) emits the same facts as dependency-free JSON (stable
 bucket names, whole-program verdict code, per-bucket counts) for a CI or deploy
 gate. The closed-world tier (guarded ITS entry + KoAT control-flow refinement)
 runs with `--complexity`; without it, `stride` above stays a plain UNKNOWN.
