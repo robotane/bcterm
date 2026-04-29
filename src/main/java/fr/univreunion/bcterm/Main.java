@@ -240,12 +240,17 @@ public final class Main {
         }
 
         // --- Article-style report (cTI-based), per main-style entry method ---
-        // Suppressed when the grouped RaTI report (-Dbcterm.report) is active: the cTI
-        // engine is intra-procedural here and does not follow a call into a divergent
-        // constructor / class initialiser (e.g. Init.n's `A.f = 13` triggers A.<clinit>'s
-        // infinite loop), so it would print an unsound "All calls … terminate" directly
-        // contradicting the sound grouped report. The grouped report supersedes it.
-        if (opt.backend != Backend.IRANKFINDER && !opt.complexity && !loop.report) {
+        // Only for the backends that actually produce the CLP(PL) program it reads
+        // (writeClpIfNeeded skips the .pl on the ITS paths, so on --ranking this
+        // could only print "cTI unavailable" — or worse, read a stale .pl from an
+        // earlier --cti run). Also suppressed when the grouped RaTI report
+        // (-Dbcterm.report) is active: the cTI engine is intra-procedural here and
+        // does not follow a call into a divergent constructor / class initialiser
+        // (e.g. Init.n's `A.f = 13` triggers A.<clinit>'s infinite loop), so it
+        // would print an unsound "All calls … terminate" directly contradicting
+        // the sound grouped report. The grouped report supersedes it.
+        if ((opt.backend == Backend.CTI || opt.backend == Backend.PORTFOLIO)
+                && !opt.complexity && !loop.report) {
             for (Method m : program.getMethods().values()) {
                 if (opt.methodFilter != null && !m.getName().equals(opt.methodFilter)) continue;
                 if (opt.methodFilter == null && !isEntryMethod(m)) continue;
