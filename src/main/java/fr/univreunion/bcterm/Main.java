@@ -428,6 +428,11 @@ ADVANCED TUNING (-D flags)
             witness, and the verdict) as JSON.
             -Dbcterm.proofExportOut=<file> overrides the
             output path (default: <input>.proof.json next to the input).
+    -Dbcterm.numericClosedWorld=false
+            Disable the closed-world numeric tier: by default, a method left
+            UNKNOWN by every ranking tier is re-proved under the convex hull
+            of the inputs its in-program call sites actually pass (reported
+            "closed-world", never as an unconditional guarantee).
     -Dbcterm.allowUnknownFlags=true
             Downgrade an unrecognised -Dbcterm.*/-Drati.*/-Dbinterm.*/
             -Dsct.* flag from a startup error to a warning (e.g. running an

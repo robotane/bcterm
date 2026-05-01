@@ -50,7 +50,11 @@ final class VerdictLoop {
     private final java.util.List<ReportAssembler.ReportFact> reportFacts;
     private final Set<String> cycleOwnerBases;
     private final KoatProver reportKoat;
-    private final Map<String, ItsExporter.NumericEntry> numericByMethod;
+    /** Whether the closed-world numeric tier runs on the DEFAULT verdict path (RaTI ranks
+     *  the guarded entry, no KoAT needed). Kill-switch {@code -Dbcterm.numericClosedWorld=false}. */
+    private final boolean numericTier;
+    /** Lazily attached ({@link #numericEntries()}): non-null once computed. */
+    private Map<String, ItsExporter.NumericEntry> numericByMethod;
 
     // Verdict-phase state, assigned at the top of run() (counted in the verdict-loop
     // phase timing, exactly as when this lived inline in main()).
@@ -115,13 +119,34 @@ final class VerdictLoop {
                 ? new KoatProver() : null;
         // Plan A — closed-world NUMERIC preconditions (presentationName -> guarded entry).
         // The convex hull of a method's in-program call-site input path-lengths, materialised
-        // as a synthetic guarded start functor on the ITS (see ItsExporter). Used as a report
-        // tier below: a still-UNKNOWN method whose loop ranks under that precondition is proved
-        // closed-world via KoAT's control-flow refinement. Needs KoAT (the bound IS the proof),
-        // so it is computed only when reportKoat is live; never on the default verdict path.
+        // as a synthetic guarded start functor on the ITS (see ItsExporter). Consumed by the
+        // numeric tier in proveOne: a still-UNKNOWN method whose loop ranks under that
+        // precondition is proved closed-world. Two provers can rank the guarded entry — KoAT
+        // with control-flow refinement when --report --complexity is live (a finite bound is
+        // also a termination proof), and RaTI directly (Apron propagates the entry guard as a
+        // reachability invariant into the loop), which needs no external tool and so runs on
+        // the DEFAULT verdict path too for the RaTI-backed backends. Kill-switch
+        // -Dbcterm.numericClosedWorld=false. Inert on a fork-exported ITS (state is transient:
+        // attachNumericPreconditions returns empty), so whole-jar runs are unaffected.
+        this.numericTier = (backend == Main.Backend.RANKING || backend == Main.Backend.PORTFOLIO)
+                && its != null
+                && !"false".equals(System.getProperty("bcterm.numericClosedWorld", "true"));
+        // Report path keeps its eager attach (before the loop, as always); the default path
+        // attaches lazily at the first still-UNKNOWN method, so a program whose methods all
+        // prove without it never pays the call-site hull computation.
         this.numericByMethod = reportKoat != null
                 ? ItsExporter.attachNumericPreconditions(its)
-                : java.util.Collections.<String, ItsExporter.NumericEntry>emptyMap();
+                : null;
+    }
+
+    /** The numeric closed-world entries, attaching them to the ITS on first use. The attach
+     *  only ever adds a separately-rooted guarded start location per method (no in-edge into
+     *  any existing location), so every already-proved sub-system — and the in-process RaTI
+     *  memo keyed on (ITS, entry, cut) — stays valid. */
+    private Map<String, ItsExporter.NumericEntry> numericEntries() {
+        if (numericByMethod == null)
+            numericByMethod = ItsExporter.attachNumericPreconditions(its);
+        return numericByMethod;
     }
 
     /** Proves every method (in bottom-up order when the summary cut is engaged) and prints
@@ -330,19 +355,23 @@ final class VerdictLoop {
                 }
             }
         }
-        // Plan A — closed-world NUMERIC tier (report path). A method still UNKNOWN after
-        // every backend may yet terminate because its in-program callers only ever pass
-        // inputs under which its loop ranks (countdownPos(5/10): while(n!=0)n-- is unbounded
-        // open-world but O(1) for n in [5,10]). Prove it from the synthetic guarded entry
-        // via KoAT's control-flow refinement, which propagates the entry precondition as a
-        // loop invariant; a FINITE bound is a sound closed-world termination proof. Holds at
-        // every actual entry (the convex hull over the call sites), so it is CLOSED_WORLD —
-        // never an open-world claim. Gated on reportKoat (the bound IS the proof).
-        if (reportKoat != null && result != TerminationResult.TERMINATES) {
-            ItsExporter.NumericEntry ne = numericByMethod.get(m.presentationName());
+        // Plan A — closed-world NUMERIC tier. A method still UNKNOWN after every backend
+        // may yet terminate because its in-program callers only ever pass inputs under
+        // which its loop ranks (stride: while(i<n)i+=step diverges for step<=0 open-world,
+        // but every caller passes step>=1). Prove it from the synthetic guarded entry,
+        // whose single in-edge carries the call-site hull. Holds at every actual entry
+        // (the convex hull over the call sites), so it is CLOSED_WORLD — never an
+        // open-world claim. On the --report --complexity path KoAT's control-flow
+        // refinement goes first (a FINITE bound proves termination AND yields the bound);
+        // on the default path — and as the fallback when the bound is genuinely infinite —
+        // RaTI ranks the guarded entry directly (see numericTier).
+        if (result != TerminationResult.TERMINATES && (reportKoat != null || numericTier)) {
+            ItsExporter.NumericEntry ne = numericEntries().get(m.presentationName());
             if (ne != null) {
-                ComplexityResult nc = KoatBounds.complexityForEntryCfr(reportKoat, its, ne.functor);
-                if (nc.isFinite()) {
+                ComplexityResult nc = reportKoat != null
+                        ? KoatBounds.complexityForEntryCfr(reportKoat, its, ne.functor)
+                        : null;
+                if (nc != null && nc.isFinite()) {
                     result = TerminationResult.TERMINATES;
                     via = "KoAT";
                     kind = ProofKind.CLOSED_WORLD;
