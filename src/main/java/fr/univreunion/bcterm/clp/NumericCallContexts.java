@@ -32,8 +32,10 @@ import fr.univreunion.bcterm.program.Program;
  * body cannot even be enumerated blinds the guarantee globally (empty result). A callee with
  * no recorded site, or whose join is {@code ⊤} (no constraint), carries no precondition.
  *
- * <p>This is an opt-in reporting aid: it runs only on the {@code -Dbcterm.report} complexity
- * path, never on the default verdict/export path, so it adds no work to ordinary analysis.
+ * <p>Feeds the numeric closed-world tier on the default verdict path (and the report /
+ * complexity paths); at whole-jar scale the export-fork child runs it once before
+ * serialising. Its cost is one path-length pass per caller that can reach a tier-relevant
+ * callee — callers of acyclic-only callees are skipped (see {@code wanted}).
  */
 public final class NumericCallContexts {
 
@@ -44,12 +46,25 @@ public final class NumericCallContexts {
      * analysable call site.
      *
      * @param table the converged {@link ReturnSummaries} callee-summary table (reused, not recomputed)
+     * @param wanted the callees whose hull is worth capturing (the tier-relevant methods,
+     *        see {@code ItsExporter.tierRelevantMethods}); a caller none of whose resolved
+     *        callees is wanted skips the per-caller path-length pass entirely — the pass,
+     *        not the joins, dominates the attach cost at whole-jar scale
      * @return method → precondition {@code PL_{argc,0→0,0}} over its input locals; methods with
      *         no non-trivial guarantee are absent
      */
     public static Map<Method, PLPolyhedron> compute(Program program,
             Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects,
-            CallTargetResolver resolver, Map<String, PLPolyhedron> table) {
+            CallTargetResolver resolver, Map<String, PLPolyhedron> table, Set<Method> wanted) {
+
+        // The observer never records a callee with a long/double parameter (the positional
+        // actual→input mapping is not 1:1), so such callees must not force their callers'
+        // capture pass either — refine the wanted set to what CAN be recorded.
+        Set<Method> recordable = new LinkedHashSet<Method>();
+        for (Method m : wanted) {
+            if (!ReturnSummaries.hasWideParam(m.getSignature())) recordable.add(m);
+        }
+        wanted = recordable;
 
         Map<Method, PLPolyhedron> hull = new LinkedHashMap<Method, PLPolyhedron>();
         Set<Method> tainted = new LinkedHashSet<Method>();
@@ -62,10 +77,16 @@ public final class NumericCallContexts {
                 tainted.addAll(callees);
                 continue;
             }
+            // The capture below re-runs the caller's whole path-length pass; skip it when
+            // no callee could ever consult its hull. A null callee set (unenumerable) is
+            // NOT a skip: fall through to the capture exactly as before, whose own failure
+            // handling taints — skipping here on null would silently un-taint.
+            Set<Method> reach = ClpPlExporter.resolvedCallees(program, caller);
+            if (reach != null && Collections.disjoint(reach, wanted)) continue;
             Map<Method, PLPolyhedron> sitePre;
             try {
                 sitePre = ReturnSummaries.captureCallSitePreconditions(
-                        program, caller, locals.intValue(), table, cycEffects, resolver);
+                        program, caller, locals.intValue(), table, cycEffects, resolver, wanted);
             } catch (RuntimeException ex) {
                 sitePre = null;
             }

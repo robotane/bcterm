@@ -512,12 +512,14 @@ public final class ReturnSummaries {
      * with from this caller. Returns callee → that hull, or {@code null} if the caller is
      * unanalysable (its body could pass anything, so the orchestrator must taint, never
      * discharge). Only callees with single-slot (no {@code long}/{@code double}) parameters
-     * are recorded, so the positional {@code li_j ← actual j} mapping is exact.
+     * are recorded, so the positional {@code li_j ← actual j} mapping is exact. Callees
+     * outside {@code wanted} (tier-irrelevant: their sub-system reaches no cycle, so their
+     * numeric entry could never be consulted) are not recorded, sparing their joins.
      */
     static Map<Method, PLPolyhedron> captureCallSitePreconditions(
             Program program, Method caller, int callerLocals,
             Map<String, PLPolyhedron> table, CyclicityEffects.Summary cycEffects,
-            CallTargetResolver resolver) {
+            CallTargetResolver resolver, java.util.Set<Method> wanted) {
         int n = PolyClpRelationBuilder.maxLocals(caller, callerLocals);
         boolean nonVoid = !"void".equals(caller.getOutputType());
         String functor = "m_" + caller.functorBase() + ClpPlContext.DEFAULT.suffix();
@@ -532,6 +534,7 @@ public final class ReturnSummaries {
                 Method callee = program.resolve(call.getImplementationClasses(),
                         call.getMethodName(), call.getSignature());
                 if (callee == null || callee.isUnsupported()) return;   // external: no koat_init to guard
+                if (!wanted.contains(callee)) return;   // tier-irrelevant: hull never consulted
                 if (argc <= 0 || hasWideParam(callee.getSignature())) return;   // mapping not 1:1 — skip (sound)
                 PLPolyhedron pre = stateBeforeCall.projectActualsOntoInputs(x, argc);
                 PLPolyhedron prev = acc.get(callee);
@@ -554,7 +557,7 @@ public final class ReturnSummaries {
 
     /** Whether {@code signature}'s parameter list contains a {@code long} or {@code double}
      *  (a two-slot value), for which the positional actual→input-slot mapping is not 1:1. */
-    private static boolean hasWideParam(String signature) {
+    static boolean hasWideParam(String signature) {
         if (signature == null) return false;
         int open = signature.indexOf('('), close = signature.indexOf(')');
         if (open < 0 || close <= open + 1) return false;

@@ -47,6 +47,12 @@ final class ItsExportPipeline {
         } else {
             r = ItsExporter.export(program);
         }
+        // Attach the numeric closed-world entries HERE, where the BuildState (transient,
+        // never serialised) is still live: the guarded koat_numinit locations travel
+        // inside the ITS and the entry map rides the Result, so the parent's verdict
+        // loop gets the same numeric tier a mono-class in-process run has.
+        if (!"false".equals(System.getProperty("bcterm.numericClosedWorld", "true")))
+            ItsExporter.attachNumericPreconditions(r);
         java.util.List<String> unsupported = new java.util.ArrayList<String>();
         for (Method m : program.getMethods().values()) {
             if (m.isUnsupported()) unsupported.add(m.presentationName());

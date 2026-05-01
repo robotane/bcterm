@@ -67,8 +67,11 @@ public final class ItsExporter {
 
         /** Cache making {@link #attachNumericPreconditions} idempotent: the verdict loop
          *  and the proof exporter both ask for the numeric entries, and a second attach
-         *  would add duplicate guarded locations. Null until first computed. */
-        transient Map<String, NumericEntry> numericEntries;
+         *  would add duplicate guarded locations. Null until first computed. Serialised
+         *  ON PURPOSE (unlike {@link #state}): the export-fork child attaches the numeric
+         *  entries before writing the payload, and this field carries them to the parent —
+         *  whose {@code state} is null, so it could never recompute them itself. */
+        Map<String, NumericEntry> numericEntries;
 
         /**
          * Location functor → owning method {@code presentationName()}, across ALL contexts
@@ -463,7 +466,8 @@ public final class ItsExporter {
     /** A method's numeric closed-world entry: the synthetic start functor whose guard
      *  restricts entry to the call-site path-length precondition, with the constraints also
      *  kept in {@code LI*} text form for the report. */
-    public static final class NumericEntry {
+    public static final class NumericEntry implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         /** Synthetic ITS start functor ({@code koat_numinit_<base>}) carrying the guard. */
         public final String functor;
         /** The exact call-site hull rendered over input locals, e.g. {@code ["LI1 >= 0"]} — the
@@ -476,8 +480,10 @@ public final class ItsExporter {
         public final List<String> boxConstraints;
         NumericEntry(String functor, List<String> liConstraints, List<String> boxConstraints) {
             this.functor = functor;
-            this.liConstraints = liConstraints;
-            this.boxConstraints = boxConstraints;
+            // Defensive copies guarantee a serialisable list implementation: the entry
+            // crosses the export-fork boundary inside the serialised Result.
+            this.liConstraints = new ArrayList<String>(liConstraints);
+            this.boxConstraints = new ArrayList<String>(boxConstraints);
         }
     }
 
@@ -493,15 +499,19 @@ public final class ItsExporter {
      * separately-rooted guarded entry is added. The guarded body is the method's guaranteed
      * (structural closed-world) sub-system when it has one, else its default sub-system.
      *
-     * <p>Opt-in: invoked only on the {@code -Dbcterm.report} path, never on the default
-     * verdict/export path.
+     * <p>Requires the transient {@link Result#state} (in-process build or the export-fork
+     * CHILD); on a state-less deserialised Result it returns whatever the child attached
+     * (the serialised {@link Result#numericEntries} cache) or empty. Invoked lazily by the
+     * default verdict path (first still-UNKNOWN method), by the report path, and eagerly by
+     * the fork child before serialisation.
      */
     public static Map<String, NumericEntry> attachNumericPreconditions(Result r) {
         if (r.numericEntries != null) return r.numericEntries;
         BuildState st = r.state;
         if (st == null) return Collections.emptyMap();
         Map<Method, PLPolyhedron> pre = NumericCallContexts.compute(
-                st.program, st.initLocals, st.cycEffects, st.resolver, st.returnSummaries);
+                st.program, st.initLocals, st.cycEffects, st.resolver, st.returnSummaries,
+                tierRelevantMethods(r, st));
         Map<String, NumericEntry> out = new LinkedHashMap<String, NumericEntry>();
         for (Map.Entry<Method, PLPolyhedron> e : pre.entrySet()) {
             Method m = e.getKey();
@@ -537,6 +547,59 @@ public final class ItsExporter {
         }
         r.numericEntries = out;
         return out;
+    }
+
+    /**
+     * The methods whose numeric closed-world tier could ever fire: those whose (guaranteed,
+     * else default) entry can reach a CYCLE in the ITS — an unsupported transition counts as
+     * one, conservatively. A method whose reachable sub-system is an acyclic, fully-supported
+     * graph is proved TERMINATES by the plain ranking tier unconditionally, so its numeric
+     * entry would never be consulted; skipping its call-site hull is verdict- and
+     * report-neutral and spares {@link NumericCallContexts} a per-caller path-length pass
+     * that dominated the attach cost at whole-jar scale.
+     *
+     * <p>Structural, not tuned: "reaches a cycle" is computed by iteratively peeling
+     * effectively-sink locations (out-degree 0 once removed successors are discounted); the
+     * survivors are exactly the locations with an infinite path, i.e. those reaching a cycle.
+     */
+    private static Set<Method> tierRelevantMethods(Result r, BuildState st) {
+        Map<String, Integer> outDeg = new LinkedHashMap<String, Integer>();
+        Map<String, List<String>> preds = new LinkedHashMap<String, List<String>>();
+        for (ItsLocation l : r.its.locations()) outDeg.put(l.name(), Integer.valueOf(0));
+        for (ItsTransition t : r.its.transitions()) {
+            String src = t.source().name();
+            outDeg.put(src, Integer.valueOf(outDeg.get(src).intValue() + 1));
+            if (t.isSupported()) {
+                List<String> p = preds.get(t.target().name());
+                if (p == null) preds.put(t.target().name(), p = new ArrayList<String>());
+                p.add(src);
+            }
+            // An unsupported transition's out-degree contribution is never discounted
+            // (no preds entry), pinning its source — and everything reaching it — as
+            // a survivor: over-approximated behaviour must stay tier-relevant.
+        }
+        java.util.ArrayDeque<String> sinks = new java.util.ArrayDeque<String>();
+        for (Map.Entry<String, Integer> e : outDeg.entrySet()) {
+            if (e.getValue().intValue() == 0) sinks.add(e.getKey());
+        }
+        while (!sinks.isEmpty()) {
+            List<String> p = preds.get(sinks.poll());
+            if (p == null) continue;
+            for (String q : p) {
+                int d = outDeg.get(q).intValue() - 1;
+                outDeg.put(q, Integer.valueOf(d));
+                if (d == 0) sinks.add(q);
+            }
+        }
+        Set<Method> wanted = new LinkedHashSet<Method>();
+        for (Method m : st.program.getMethods().values()) {
+            String name = m.presentationName();
+            String entry = r.guaranteedEntryByMethod.get(name);
+            if (entry == null) entry = r.entryByMethod.get(name);
+            Integer d = entry == null ? null : outDeg.get(entry);
+            if (d != null && d.intValue() > 0) wanted.add(m);
+        }
+        return wanted;
     }
 
     /** {@code [LI0…LI_{n-1}, SI0…SI_{m-1}]} — the uniform head argument names. */
