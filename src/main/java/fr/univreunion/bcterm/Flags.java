@@ -50,6 +50,8 @@ public final class Flags {
             "bcterm.maxLocalsTracked",
             "bcterm.memoBypass",
             "bcterm.methodBudget",
+            "bcterm.proofExport",
+            "bcterm.proofExportOut",
             "bcterm.proofSplit",
             "bcterm.rankGraceMs",
             "bcterm.rankParallel",

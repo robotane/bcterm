@@ -206,6 +206,11 @@ public final class Main {
         loop.run(opt.methodFilter);
         loop.printReport();
 
+        // Pedagogical proof export (-Dbcterm.proofExport=<method>): one JSON document
+        // (graph + invariants + ranking certificate + verdict).
+        // Additive and off by default — inert unless the flag is set.
+        ProofExporter.exportIfRequested(program, its, opt.classFile);
+
         if (timePhases) {
             double __msProof = (System.nanoTime() - __tLoop0) / 1e6;
             System.err.printf("[timePhase] %.0f verdictLoop%n", __msProof);
@@ -411,6 +416,12 @@ ADVANCED TUNING (-D flags)
     -Dbcterm.timeMethods=true
             Print per-method and per-phase wall-clock timing to stderr —
             useful to see where a slow run is actually spending time.
+    -Dbcterm.proofExport=<method>
+            Also write one method's termination proof (its loop/call graph,
+            per-location invariants, ranking certificate or recurrent-set
+            witness, and the verdict) as JSON.
+            -Dbcterm.proofExportOut=<file> overrides the
+            output path (default: <input>.proof.json next to the input).
     -Dbcterm.allowUnknownFlags=true
             Downgrade an unrecognised -Dbcterm.*/-Drati.*/-Dbinterm.*/
             -Dsct.* flag from a startup error to a warning (e.g. running an

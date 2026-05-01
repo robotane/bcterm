@@ -129,7 +129,7 @@ final class ReportAssembler {
      *  ({@code this} for an instance method's receiver, {@code arg0…} for the formals).
      *  Returns e.g. {@code "this acyclic; this,arg0 disjoint"}, or null when the functor
      *  carries no such suffix (an unconditional / unrefined context). */
-    private static String structuralPrecondition(String functor, Method m) {
+    static String structuralPrecondition(String functor, Method m) {
         if (functor == null) return null;
         int nc = functor.indexOf("__nc");
         int sj = functor.indexOf("__sj");
