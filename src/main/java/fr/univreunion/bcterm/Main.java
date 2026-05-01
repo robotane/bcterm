@@ -290,7 +290,7 @@ Usage: bcterm <Example.class|Program.jar> [method] [options]
 
 Backend     --ranking (default) | --portfolio | --cti | --irankfinder/--irf
 Output      --koat  --complexity  --report  --report-json
-            --acyclic-stats  --acyclic-list
+            --acyclic-stats  --acyclic-list  --proof-export=<method>
 Assurance   --cross-check  --certify
 Other       -h  --help
 
@@ -363,6 +363,12 @@ OUTPUT & ANALYSIS MODIFIERS (combine freely)
     --acyclic-list
             Same measurement, plus the full per-method trivial/cyclic
             listing. Implies --acyclic-stats.
+    --proof-export=<method>
+            Also write that method's termination proof (its loop/call
+            graph, per-location invariants, ranking certificate or
+            recurrent-set witness, and the verdict) as JSON next to the
+            input (<input>.proof.json). Same as -Dbcterm.proofExport=<method>;
+            -Dbcterm.proofExportOut=<file> overrides the output path.
 
 ASSURANCE / VALIDATION PASSES (combine freely with each other and the above)
     --cross-check
@@ -481,6 +487,10 @@ ADVANCED TUNING (-D flags)
                     opt.acyclicStats = true;
                     System.setProperty("bcterm.acyclicList", "true");
                 }
+                // Valued sugar (the `=` form, like --__its-fork): one method's proof
+                // as JSON. Same read site as the -D spelling.
+                else if (a.startsWith("--proof-export="))
+                    System.setProperty("bcterm.proofExport", a.substring("--proof-export=".length()));
                 else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
                 else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
                 else if (classArg == null) classArg = a;
@@ -490,7 +500,7 @@ ADVANCED TUNING (-D flags)
                 System.err.println("Usage: bcterm <Example.class> [method] "
                         + "[--ranking|--portfolio|--cti|--irankfinder] [--koat] [--complexity] "
                         + "[--cross-check] [--certify] [--report] [--report-json] "
-                        + "[--acyclic-stats] [--acyclic-list]");
+                        + "[--acyclic-stats] [--acyclic-list] [--proof-export=<method>]");
                 System.err.println("Run 'bcterm --help' for a detailed option list.");
                 System.exit(64);
             }
