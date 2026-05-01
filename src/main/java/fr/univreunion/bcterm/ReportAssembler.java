@@ -196,8 +196,9 @@ final class ReportAssembler {
      *  with the method's argument labels — so {@code "LI0 - 5 >= 0"} reads {@code "n >= 5"}
      *  ({@code n} the source name when available, else {@code arg0}). Each constraint is
      *  normalised to {@code <name> <op> <value>} for the common single-argument bound; a
-     *  multi-term constraint keeps its affine form with the names substituted. */
-    private static String numericPrecondLabel(Method m, java.util.List<String> liForm) {
+     *  multi-term constraint keeps its affine form with the names substituted.
+     *  Package-private: the proof exporter renders the same precondition. */
+    static String numericPrecondLabel(Method m, java.util.List<String> liForm) {
         if (liForm == null || liForm.isEmpty()) return null;
         java.util.List<String> parts = new java.util.ArrayList<String>();
         for (String c : liForm) parts.add(substituteLiLabels(prettifyAffine(c), m));

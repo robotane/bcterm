@@ -39,13 +39,14 @@ import fr.univreunion.rati.ranking.NonTermination;
  * never a new term for an existing concept.
  *
  * <p>Proof fidelity over coverage: the export re-proves the method through the
- * unconditional tier and, on UNKNOWN, the closed-world guaranteed-context tier
- * and the SCT last-resort fallback — the same precedence as {@link
- * RankingCascade}, minus the speculative acyclic-input specialisations and the
- * numeric KoAT tier (a method proved only by those is exported as MIGHT_NOT
- * with a note saying the full cascade may still prove it). Nothing shown is
- * approximated for display: the graph is the exact proved sub-system, and a
- * NONTERMINATES witness is only reported from the exact (unprojected) ITS.
+ * unconditional tier and, on UNKNOWN, the closed-world guaranteed-context
+ * tier, the acyclic-input specialisations, the numeric closed-world tier and
+ * the SCT last-resort fallback — the same precedence as the verdict loop,
+ * minus only the KoAT control-flow-refinement bound of the
+ * {@code --report --complexity} path (a method proved only by that is exported
+ * as MIGHT_NOT with a note saying so). Nothing shown is approximated for
+ * display: the graph is the exact proved sub-system, and a NONTERMINATES
+ * witness is only reported from the exact (unprojected) ITS.
  */
 final class ProofExporter {
 
@@ -191,6 +192,29 @@ final class ProofExporter {
                 }
             }
         }
+        // Tier 4 — the closed-world numeric tier the default cascade also runs (see
+        // VerdictLoop; kill-switch bcterm.numericClosedWorld): RaTI ranks the guarded
+        // entry carrying the convex hull of the method's in-program call-site inputs.
+        // attachNumericPreconditions is idempotent, so this reuses the entry the verdict
+        // loop already attached instead of adding a duplicate.
+        if (bucket == null
+                && !"false".equals(System.getProperty("bcterm.numericClosedWorld", "true"))) {
+            ItsExporter.NumericEntry ne =
+                    ItsExporter.attachNumericPreconditions(its).get(m.presentationName());
+            if (ne != null) {
+                Tier numeric = proveFrom(its, ne.functor, notes);
+                if (numeric.terminates()) {
+                    bucket = TerminationReport.Bucket.CLOSED_WORLD;
+                    tier = numeric;
+                    provedEntry = ne.functor;
+                    entryKind = "numeric";
+                    precondition = ReportAssembler.numericPrecondLabel(m,
+                            ne.boxConstraints != null && !ne.boxConstraints.isEmpty()
+                                    ? ne.boxConstraints : ne.liConstraints);
+                    if (precondition == null) precondition = "callers' input domain";
+                }
+            }
+        }
         if (bucket == null) {
             if (tier.cert != null
                     && tier.cert.verdict == FarkasRanking.Verdict.NONTERMINATES) {
@@ -199,9 +223,9 @@ final class ProofExporter {
                 bucket = TerminationReport.Bucket.NEVER;
             } else {
                 bucket = TerminationReport.Bucket.MIGHT_NOT;
-                notes.add("the full verdict cascade additionally tries the numeric "
-                        + "closed-world tier (--report --complexity), so the CLI verdict "
-                        + "for this method may be stronger");
+                notes.add("the --report --complexity cascade additionally tries a KoAT "
+                        + "control-flow-refinement bound on the numeric closed-world "
+                        + "entry, so that verdict may be stronger");
             }
         }
 

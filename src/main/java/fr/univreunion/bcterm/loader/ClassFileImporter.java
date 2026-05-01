@@ -411,7 +411,11 @@ public final class ClassFileImporter {
                 Method method = new Method(mn.name, sig, cfg, TypeEnvironment.empty(), returnType);
                 method.setAccessFlags(mn.access);
                 method.setDeclaringClass(declaringClass);
-                if (Boolean.getBoolean("bcterm.report"))
+                // Source parameter names feed the report's and the proof export's
+                // precondition rendering ("n >= 1" rather than "arg0 >= 1"); skipped on
+                // the plain verdict path, which never prints them.
+                if (Boolean.getBoolean("bcterm.report")
+                        || System.getProperty("bcterm.proofExport") != null)
                     method.setParamNamesBySlot(parameterNames(mn));
                 if (!unsupportedOps.isEmpty()) {
                     method.markUnsupported("unmodelled opcodes: " + String.join(", ", unsupportedOps));

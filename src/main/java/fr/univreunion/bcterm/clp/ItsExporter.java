@@ -65,6 +65,11 @@ public final class ItsExporter {
          */
         public transient BuildState state;
 
+        /** Cache making {@link #attachNumericPreconditions} idempotent: the verdict loop
+         *  and the proof exporter both ask for the numeric entries, and a second attach
+         *  would add duplicate guarded locations. Null until first computed. */
+        transient Map<String, NumericEntry> numericEntries;
+
         /**
          * Location functor → owning method {@code presentationName()}, across ALL contexts
          * (every fragment claims the locations it emits). Authoritative ownership — not
@@ -492,6 +497,7 @@ public final class ItsExporter {
      * verdict/export path.
      */
     public static Map<String, NumericEntry> attachNumericPreconditions(Result r) {
+        if (r.numericEntries != null) return r.numericEntries;
         BuildState st = r.state;
         if (st == null) return Collections.emptyMap();
         Map<Method, PLPolyhedron> pre = NumericCallContexts.compute(
@@ -529,6 +535,7 @@ public final class ItsExporter {
                 poly.dispose();
             }
         }
+        r.numericEntries = out;
         return out;
     }
 
