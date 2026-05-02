@@ -28,6 +28,12 @@ import fr.univreunion.rati.ranking.NonTermination;
  * no verdict, no report format and no CLI behaviour; when the flag is unset
  * the only cost is one {@code getProperty} read.
  *
+ * <p>{@code =all} exports every analysable method instead, as a single
+ * {@code bcterm-proofs/1} bundle ({@code <input>.proofs.json}) carrying
+ * a clickable per-bucket index. One file rather than a directory, so that a
+ * whole program's proofs travel as a single artefact. (A method literally
+ * named {@code all} remains reachable by its qualified presentation name.)
+ *
  * <p>The document carries the four artefacts a reader needs to follow the
  * analysis: (1) the method's reachable ITS sub-graph exactly as the prover
  * sees it (the {@link RatiItsBridge} object handoff, including the synthetic
@@ -61,6 +67,10 @@ final class ProofExporter {
                     + "available on this backend selection");
             return;
         }
+        if ("all".equals(selector)) {
+            exportAll(program, its, classFile);
+            return;
+        }
         Method m = resolve(program, selector);
         if (m == null) {
             System.err.println("[BCTerm] proofExport: no analysable method named '"
@@ -73,10 +83,46 @@ final class ProofExporter {
             return;
         }
         String json = build(program, its, m, entry);
-        File out = outputFile(classFile);
+        write(outputFile(classFile, ".proof.json"), json, "proof export written to: ");
+    }
+
+    /** The {@code =all} bundle: every analysable method with an ITS entry, in a
+     *  stable (presentation-name) order, each re-proved through the same tier
+     *  cascade as the single-method export. A method whose proof pass fails is
+     *  skipped with a stderr note rather than sinking the whole bundle. */
+    private static void exportAll(Program program, ItsExporter.Result its, File classFile) {
+        List<Method> methods = new ArrayList<Method>();
+        for (Method m : program.getMethods().values()) {
+            if (m.isUnsupported()) continue;
+            if (its.entryByMethod.get(m.presentationName()) == null) continue;
+            methods.add(m);
+        }
+        methods.sort(java.util.Comparator.comparing(Method::presentationName));
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n\"schema\": \"bcterm-proofs/1\",\n\"program\": ")
+                .append(Json.quote(program.getName())).append(",\n\"proofs\": [\n");
+        int n = 0;
+        for (Method m : methods) {
+            String doc;
+            try {
+                doc = build(program, its, m, its.entryByMethod.get(m.presentationName()));
+            } catch (LinkageError | RuntimeException e) {
+                System.err.println("[BCTerm] proofExport: skipping " + m.displayName()
+                        + " (" + e + ")");
+                continue;
+            }
+            if (n++ > 0) sb.append(",\n");
+            sb.append(doc.trim());
+        }
+        sb.append("\n]\n}\n");
+        write(outputFile(classFile, ".proofs.json"),
+                sb.toString(), "proof bundle (" + n + " methods) written to: ");
+    }
+
+    private static void write(File out, String json, String doneMsg) {
         try {
             Files.write(out.toPath(), json.getBytes(StandardCharsets.UTF_8));
-            System.out.println("[BCTerm] proof export written to: " + out.getAbsolutePath());
+            System.out.println("[BCTerm] " + doneMsg + out.getAbsolutePath());
         } catch (IOException e) {
             System.err.println("[BCTerm] proofExport: could not write " + out + ": "
                     + e.getMessage());
@@ -95,13 +141,13 @@ final class ProofExporter {
         return byName;
     }
 
-    private static File outputFile(File classFile) {
+    private static File outputFile(File classFile, String suffix) {
         String override = System.getProperty("bcterm.proofExportOut");
         if (override != null && !override.isEmpty()) return new File(override);
         String name = classFile.getName();
         int dot = name.lastIndexOf('.');
         String base = dot > 0 ? name.substring(0, dot) : name;
-        return new File(classFile.getParentFile(), base + ".proof.json");
+        return new File(classFile.getParentFile(), base + suffix);
     }
 
     // ---- proof -----------------------------------------------------------

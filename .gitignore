@@ -53,3 +53,6 @@ examples/fig16/jars/
 cp.txt
 # Memory-graph PNGs and CLP(PL) dumps emitted by a BCTerm run (large, reproducible)
 generated/
+# Proof-viewer exports emitted by --proof-export (reproducible from the input)
+*.proof.json
+*.proofs.json

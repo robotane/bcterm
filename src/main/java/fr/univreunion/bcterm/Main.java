@@ -369,6 +369,11 @@ OUTPUT & ANALYSIS MODIFIERS (combine freely)
             recurrent-set witness, and the verdict) as JSON next to the
             input (<input>.proof.json). Same as -Dbcterm.proofExport=<method>;
             -Dbcterm.proofExportOut=<file> overrides the output path.
+    --proof-export=all
+            The same, for every analysable method at once: one bundle
+            (<input>.proofs.json) carrying a clickable
+            per-verdict method index. Each method is re-proved for
+            display, so on a large jar this adds real time.
 
 ASSURANCE / VALIDATION PASSES (combine freely with each other and the above)
     --cross-check
@@ -428,6 +433,8 @@ ADVANCED TUNING (-D flags)
             witness, and the verdict) as JSON.
             -Dbcterm.proofExportOut=<file> overrides the
             output path (default: <input>.proof.json next to the input).
+            =all bundles every analysable method into <input>.proofs.json,
+            indexed by verdict.
     -Dbcterm.numericClosedWorld=false
             Disable the closed-world numeric tier: by default, a method left
             UNKNOWN by every ranking tier is re-proved under the convex hull
