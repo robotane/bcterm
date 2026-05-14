@@ -550,7 +550,7 @@ final class ProofExporter {
     private static String bucketHeader(TerminationReport.Bucket b) {
         switch (b) {
             case ALWAYS:       return "terminates";
-            case CLOSED_WORLD: return "terminates only as called here";
+            case CLOSED_WORLD: return "terminates under a precondition";
             case MIGHT_NOT:    return "might not terminate, unproven";
             default:           return "non-terminating, proven";
         }
@@ -563,9 +563,10 @@ final class ProofExporter {
             case ALWAYS:
                 return "This method terminates for every input (open-world, unconditional).";
             case CLOSED_WORLD:
-                return "This method terminates only as the program actually calls it"
+                return "This method terminates under a precondition"
                         + (precondition != null ? " — requires " + precondition : "")
-                        + "; that is not a guarantee for an arbitrary caller.";
+                        + "; a call that does not establish it is not covered, and this is "
+                        + "not a guarantee for an arbitrary caller.";
             case NEVER:
                 return "This method is proven to HAVE a non-terminating run (a verified "
                         + "recurrent set) — it can diverge for some input, not necessarily "

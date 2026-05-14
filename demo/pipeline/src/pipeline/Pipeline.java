@@ -3,7 +3,7 @@ package pipeline;
 /**
  * Entry point wiring the whole mini job-processing engine together. Its call sites are what
  * pin the closed-world preconditions of the callees (the positive backoff steps, the acyclic
- * task chain), so this class is where "terminates only as called here" gets its meaning.
+ * task chain), so this class is where "terminates under a precondition" gets its meaning.
  *
  * <p>Build and analyse (from the repo root):
  * <pre>{@code

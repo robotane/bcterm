@@ -335,12 +335,15 @@ final class ReportAssembler {
      *  the nearest callee that is itself NEVER ({@code "calls non-terminating X"}, a proven
      *  divergence) or MIGHT_NOT ({@code "calls X, which might not terminate"}, merely
      *  unproven). Failing that, a method can be left unproven purely because it calls a
-     *  CLOSED_WORLD callee — one proved terminating only as the program calls it: the caller's
-     *  own proof uses that callee's open-world (unbounded) summary, so it does not rank. That
-     *  is a computed fact (the callee IS closed-world; this method DOES reach it), reported as
-     *  {@code "calls X, which terminates only as called"} — honest and specific, unlike the
-     *  generic fallback it replaces. The suspect (may genuinely diverge) is a stronger cause,
-     *  so it is preferred; the generic phrasing remains only when nothing is attributable. */
+     *  CLOSED_WORLD callee — one proved terminating only under a precondition that THIS call
+     *  does not provably establish (had it been established, the caller's own proof would
+     *  cover the call; instead it sees the callee's open-world summary and does not rank).
+     *  That is a computed fact (the callee IS conditional; this method DOES reach it and is
+     *  NOT proven), reported as {@code "calls X, whose termination precondition is not
+     *  established here"} — never "which terminates only as called", which would wrongly
+     *  suggest this call is one of the covered ones. The suspect (may genuinely diverge) is
+     *  a stronger cause, so it is preferred; the generic phrasing remains only when nothing
+     *  is attributable. */
     private static String mightNotCause(Method m, Map<String, Set<String>> callees,
             Set<String> neverMethods, Set<String> mightNotMethods,
             Set<String> closedWorldMethods, Map<String, Method> byName) {
@@ -359,7 +362,7 @@ final class ReportAssembler {
         if (cw != null) {
             Method cm = byName.get(cw);
             return "calls " + (cm != null ? displaySig(cm) : cw)
-                    + ", which terminates only as called";
+                    + ", whose termination precondition is not established here";
         }
         return "calls a method that might not terminate";
     }

@@ -346,8 +346,9 @@ OUTPUT & ANALYSIS MODIFIERS (combine freely)
     --report
             Grouped whole-program termination report: every method's
             verdict sorted into four buckets — terminates (unconditionally),
-            terminates only as called here (closed-world, with the numeric
-            precondition), might not terminate (with the cause), and
+            terminates under a precondition (closed-world: the callers'
+            guaranteed context, or the acyclicity/disjointness the proof
+            needs), might not terminate (with the cause), and
             non-terminating, proven (a verified recurrent set — RaTI
             additionally probes still-UNKNOWN methods for divergence, so
             proven non-termination is never hidden behind UNKNOWN).
