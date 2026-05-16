@@ -87,6 +87,10 @@ final class CrossCheck {
             boolean irfAvailable, String methodFilter) {
         boolean ctiAvailable = BinTermProver.findCtiSrc() != null;
         System.out.println("=== Backend cross-validation (affine CLP(PL) vs in-house provers) ===");
+        if (its == null) {
+            System.out.println("[cross-check] no ITS available; aborting.");
+            return;
+        }
         if (!ctiAvailable) {
             System.out.println("[cross-check] affine backend (cTI) unavailable — nothing to cross-validate; aborting.");
             return;
