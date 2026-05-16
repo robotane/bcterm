@@ -345,10 +345,12 @@ OUTPUT & ANALYSIS MODIFIERS (combine freely)
             only, not complexity.
     --report
             Grouped whole-program termination report: every method's
-            verdict sorted into four buckets — terminates (unconditionally),
-            terminates under a precondition (closed-world: the callers'
-            guaranteed context, or the acyclicity/disjointness the proof
-            needs), might not terminate (with the cause), and
+            verdict sorted into five buckets — terminates (unconditionally),
+            terminates as called in this program (closed-world: every call
+            site satisfies the derived precondition), terminates under an
+            unverified precondition (the acyclicity/disjointness the proof
+            needs, not checked at the call sites), might not terminate
+            (with the cause), and
             non-terminating, proven (a verified recurrent set — RaTI
             additionally probes still-UNKNOWN methods for divergence, so
             proven non-termination is never hidden behind UNKNOWN).
@@ -636,10 +638,11 @@ ADVANCED TUNING (-D flags)
     }
 
     /**
-     * Whole-program coverage summary: how many classes/methods were loaded and how
-     * many could actually be modelled vs. reported UNKNOWN because of an unmodelled
-     * opcode or an analysis failure (the fail-safe). Makes the open-world / opcode
-     * gaps explicit instead of hiding them behind a clean-looking verdict list.
+     * Whole-program coverage summary: how many classes/methods were loaded and how many
+     * could actually be modelled vs. unsupported (an unmodelled opcode or an analysis
+     * failure — the fail-safe forces their verdict to UNKNOWN). Modelling coverage only:
+     * a modelled method whose proof fails is not counted here. Makes the opcode gaps
+     * explicit instead of hiding them behind a clean-looking verdict list.
      */
     private static void printCoverage(Program program) {
         java.util.Set<String> classes = new java.util.TreeSet<String>();
@@ -656,7 +659,7 @@ ADVANCED TUNING (-D flags)
             }
         }
         System.out.println();
-        System.out.printf("[BCTerm] Coverage: %d class(es), %d method(s) — %d modelled, %d UNKNOWN%n",
+        System.out.printf("[BCTerm] Coverage: %d class(es), %d method(s) — %d modelled, %d unsupported%n",
                 classes.size(), total, modelled, total - modelled);
         for (java.util.Map.Entry<String, Integer> e : unsupportedReasons.entrySet()) {
             System.out.printf("           %d × %s%n", e.getValue(), e.getKey());
