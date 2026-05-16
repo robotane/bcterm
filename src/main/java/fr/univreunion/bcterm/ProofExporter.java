@@ -228,7 +228,9 @@ final class ProofExporter {
                     if (!l.name().startsWith(prefix)) continue;
                     Tier spec = proveFrom(its, l.name(), notes);
                     if (!spec.terminates()) continue;
-                    bucket = TerminationReport.Bucket.CLOSED_WORLD;
+                    // Proof-demanded precondition, not checked at the call sites — the
+                    // report's PRECONDITION bucket, not CLOSED_WORLD.
+                    bucket = TerminationReport.Bucket.PRECONDITION;
                     tier = spec;
                     provedEntry = l.name();
                     entryKind = "acyclic";
@@ -550,7 +552,8 @@ final class ProofExporter {
     private static String bucketHeader(TerminationReport.Bucket b) {
         switch (b) {
             case ALWAYS:       return "terminates";
-            case CLOSED_WORLD: return "terminates under a precondition";
+            case CLOSED_WORLD: return "terminates as called in this program";
+            case PRECONDITION: return "terminates under an unverified precondition";
             case MIGHT_NOT:    return "might not terminate, unproven";
             default:           return "non-terminating, proven";
         }
@@ -563,10 +566,15 @@ final class ProofExporter {
             case ALWAYS:
                 return "This method terminates for every input (open-world, unconditional).";
             case CLOSED_WORLD:
-                return "This method terminates under a precondition"
+                return "This method terminates as this program calls it"
+                        + (precondition != null
+                                ? " — every call site satisfies: " + precondition : "")
+                        + "; that is not a guarantee for an arbitrary caller.";
+            case PRECONDITION:
+                return "This method terminates under a precondition its proof needs"
                         + (precondition != null ? " — requires " + precondition : "")
-                        + "; a call that does not establish it is not covered, and this is "
-                        + "not a guarantee for an arbitrary caller.";
+                        + "; the call sites are not checked against it, and a call that "
+                        + "does not establish it is not covered.";
             case NEVER:
                 return "This method is proven to HAVE a non-terminating run (a verified "
                         + "recurrent set) — it can diverge for some input, not necessarily "

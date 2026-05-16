@@ -2,8 +2,9 @@ package pipeline;
 
 /**
  * Entry point wiring the whole mini job-processing engine together. Its call sites are what
- * pin the closed-world preconditions of the callees (the positive backoff steps, the acyclic
- * task chain), so this class is where "terminates under a precondition" gets its meaning.
+ * pin the closed-world precondition of {@code backoff} (the positive steps), so this class is
+ * where "terminates as called in this program" gets its meaning; the acyclic task chain it
+ * builds keeps {@code totalCost}'s proof-demanded precondition honest, but unverified.
  *
  * <p>Build and analyse (from the repo root):
  * <pre>{@code
@@ -27,7 +28,8 @@ public final class Pipeline {
         int r1 = policy.backoff(100, 1);
         int r2 = policy.backoff(64, 8);
 
-        // --- CLOSED_WORLD (structural): an acyclic chain of sub-tasks --------------------
+        // --- PRECONDITION: an acyclic chain of sub-tasks; totalCost is proved only under
+        //     the proof-demanded "this acyclic", never checked at this call site ----------
         Task chain = new Task("compile", 3, new Task("test", 5, new Task("package", 7, null)));
         int total = chain.totalCost();
 

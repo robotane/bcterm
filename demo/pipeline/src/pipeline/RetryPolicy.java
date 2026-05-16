@@ -19,8 +19,8 @@ public final class RetryPolicy {
      * loop diverges. There is no defensive check here, so open-world the method is UNKNOWN.
      * Every call site in {@link Pipeline} passes a positive constant step, so the convex hull
      * of the actual call sites ({@code step >= 1}) is a NUMERIC precondition under which the
-     * loop ranks — the analyser reports it CLOSED_WORLD ("terminates under a precondition,
-     * bounded by callers"). That report line is exactly the implicit contract a reviewer must
+     * loop ranks — the analyser reports it CLOSED_WORLD ("terminates as called in this
+     * program, bounded by callers"). That report line is exactly the implicit contract a reviewer must
      * turn into a real guard before {@code backoff} is exposed.
      */
     public int backoff(int remaining, int step) {

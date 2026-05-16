@@ -21,9 +21,10 @@ public final class Task {
      *
      * <p>Terminates iff the {@code next}-chain is acyclic: a cyclic chain would recurse
      * forever. Open-world the heap could hold a cycle, so this is UNKNOWN; under the STRUCTURAL
-     * precondition "this acyclic" it ranks, and the analyser reports it CLOSED_WORLD
-     * ("bounded by callers: this acyclic"). {@link Pipeline#main} deliberately builds a cyclic
-     * chain elsewhere in the heap, which is what keeps the open-world proof out of reach.
+     * precondition "this acyclic" it ranks, and the analyser reports it "terminates under an
+     * unverified precondition" ("requires this acyclic") — the precondition is demanded by the
+     * proof, not checked against the call sites. {@link Pipeline#main} deliberately builds a
+     * cyclic chain elsewhere in the heap, which is what keeps the open-world proof out of reach.
      */
     int totalCost() {
         if (next == null) {

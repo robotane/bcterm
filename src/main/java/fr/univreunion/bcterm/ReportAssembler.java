@@ -85,8 +85,11 @@ final class ReportAssembler {
                         withBigO(head, bigO));
             }
             if (kind == ProofKind.ACYCLIC_INPUTS) {
+                // Unlike the closed-world tiers above, this precondition comes from the
+                // PROOF (the acyclic entry specialisation), not from the call sites — a
+                // call in this program may violate it. Hence the separate bucket.
                 String pre = structuralPrecondition(proofDetail, m);
-                return new ReportFact(m, TerminationReport.Bucket.CLOSED_WORLD,
+                return new ReportFact(m, TerminationReport.Bucket.PRECONDITION,
                         withBigO(pre != null ? "requires " + pre : "acyclic inputs", bigO));
             }
             return new ReportFact(m, TerminationReport.Bucket.ALWAYS, bigO);
@@ -253,6 +256,7 @@ final class ReportAssembler {
         Set<String> neverMethods = new java.util.HashSet<String>();
         Set<String> mightNotMethods = new java.util.HashSet<String>();
         Set<String> closedWorldMethods = new java.util.HashSet<String>();
+        Set<String> preconditionMethods = new java.util.HashSet<String>();
         for (ReportFact f : facts) {
             if (f.bucket == TerminationReport.Bucket.NEVER)
                 neverMethods.add(f.method.presentationName());
@@ -260,6 +264,8 @@ final class ReportAssembler {
                 mightNotMethods.add(f.method.presentationName());
             else if (f.bucket == TerminationReport.Bucket.CLOSED_WORLD)
                 closedWorldMethods.add(f.method.presentationName());
+            else if (f.bucket == TerminationReport.Bucket.PRECONDITION)
+                preconditionMethods.add(f.method.presentationName());
         }
         Map<String, Method> byName = new java.util.HashMap<String, Method>();
         for (Method m : program.getMethods().values()) byName.put(m.presentationName(), m);
@@ -284,7 +290,7 @@ final class ReportAssembler {
                 note = cycleOwnerBases.contains(f.method.functorBase())
                         ? "own loop"
                         : mightNotCause(f.method, callees, neverMethods, mightNotMethods,
-                                closedWorldMethods, byName);
+                                closedWorldMethods, preconditionMethods, byName);
             }
             out.add(new TerminationReport.Entry(reportSignature(f.method), f.bucket, note));
         }
@@ -335,18 +341,25 @@ final class ReportAssembler {
      *  the nearest callee that is itself NEVER ({@code "calls non-terminating X"}, a proven
      *  divergence) or MIGHT_NOT ({@code "calls X, which might not terminate"}, merely
      *  unproven). Failing that, a method can be left unproven purely because it calls a
-     *  CLOSED_WORLD callee — one proved terminating only under a precondition that THIS call
-     *  does not provably establish (had it been established, the caller's own proof would
-     *  cover the call; instead it sees the callee's open-world summary and does not rank).
-     *  That is a computed fact (the callee IS conditional; this method DOES reach it and is
-     *  NOT proven), reported as {@code "calls X, whose termination precondition is not
-     *  established here"} — never "which terminates only as called", which would wrongly
-     *  suggest this call is one of the covered ones. The suspect (may genuinely diverge) is
-     *  a stronger cause, so it is preferred; the generic phrasing remains only when nothing
-     *  is attributable. */
+     *  conditionally-terminating callee, and the two conditional buckets name DIFFERENT
+     *  situations at this call site:
+     *  <ul>
+     *    <li>a PRECONDITION callee's precondition comes from its proof and is NOT checked
+     *        against the call sites — this call may well violate it, so the note is
+     *        {@code "calls X, whose termination precondition is not established here"};</li>
+     *    <li>a CLOSED_WORLD callee's precondition is derived from the call sites, so THIS
+     *        call satisfies it by construction — the callee does terminate here, but that
+     *        closed-world proof is not one the caller's own ranking can reuse (it sees the
+     *        open-world summary), so the note is {@code "calls X, proven terminating only
+     *        as this program calls it"} — a computed fact that never blames the call.</li>
+     *  </ul>
+     *  The suspect (may genuinely diverge) is the strongest cause, then the possibly-violated
+     *  PRECONDITION, then CLOSED_WORLD; the generic phrasing remains only when nothing is
+     *  attributable. */
     private static String mightNotCause(Method m, Map<String, Set<String>> callees,
             Set<String> neverMethods, Set<String> mightNotMethods,
-            Set<String> closedWorldMethods, Map<String, Method> byName) {
+            Set<String> closedWorldMethods, Set<String> preconditionMethods,
+            Map<String, Method> byName) {
         Set<String> suspects = new java.util.HashSet<String>(neverMethods);
         suspects.addAll(mightNotMethods);
         suspects.remove(m.presentationName());
@@ -358,11 +371,17 @@ final class ReportAssembler {
                     ? "calls non-terminating " + label
                     : "calls " + label + ", which might not terminate";
         }
+        String pc = nearestCallee(m, callees, preconditionMethods, byName);
+        if (pc != null) {
+            Method cm = byName.get(pc);
+            return "calls " + (cm != null ? displaySig(cm) : pc)
+                    + ", whose termination precondition is not established here";
+        }
         String cw = nearestCallee(m, callees, closedWorldMethods, byName);
         if (cw != null) {
             Method cm = byName.get(cw);
             return "calls " + (cm != null ? displaySig(cm) : cw)
-                    + ", whose termination precondition is not established here";
+                    + ", proven terminating only as this program calls it";
         }
         return "calls a method that might not terminate";
     }

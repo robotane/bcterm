@@ -143,11 +143,13 @@ bcterm target/classes/fr/univreunion/bcterm/examples/Exc.class main_exc
 ### Whole-program termination report
 
 `--report` (or `-Dbcterm.report=true`) groups every method's verdict by the *assumption under
-which it holds* — four buckets: **terminates** (for every input), **terminates
-under a precondition** (closed-world: either the meet/hull of the program's actual
-call-site contexts, or the structural context the proof needs — acyclic/disjoint
-arguments; the note states it, and a call that does not establish it is not
-covered), **might not terminate**
+which it holds* — five buckets: **terminates** (for every input), **terminates as
+called in this program** (closed-world: the precondition is the meet/hull of the
+program's actual call-site contexts, so every call here satisfies it by
+construction), **terminates under an unverified precondition** (the structural
+context the proof needs — acyclic/disjoint arguments; the call sites are *not*
+checked against it, so a call that does not establish it is not covered),
+**might not terminate**
 (UNKNOWN, with the cause: own loop, or the offending callee), and
 **non-terminating, proven** (RaTI found a verified recurrent set — the method *can*
 diverge for some input). Under the report, a still-UNKNOWN method is additionally
@@ -167,11 +169,11 @@ Termination report — NumericPreconditionLoop (5 methods)
   terminates (1)
     private NumericPreconditionLoop.<init>()                            [O(1)]
 
-  terminates under a precondition (1)
+  terminates as called in this program (1)
     package static NumericPreconditionLoop.stride(int,int,int):void     [bounded by callers: i = 0, n >= 50, n <= 100, step >= 1, step <= 2; O(1)]
 
   might not terminate, unproven (2)
-    public static NumericPreconditionLoop.runGood():void                [calls NumericPreconditionLoop.stride(int,int,int):void, whose termination precondition is not established here]
+    public static NumericPreconditionLoop.runGood():void                [calls NumericPreconditionLoop.stride(int,int,int):void, proven terminating only as this program calls it]
     package static NumericPreconditionLoop.strideBad(int,int,int):void  [own loop]
 
   non-terminating, proven (1)

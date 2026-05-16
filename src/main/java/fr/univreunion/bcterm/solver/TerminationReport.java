@@ -7,7 +7,7 @@ import java.util.Map;
 
 /**
  * Grouped, human-readable termination report. A generic presentation of the per-method
- * verdicts the tool already prints on its {@code [BCTerm] … : …} lines, sorted into four
+ * verdicts the tool already prints on its {@code [BCTerm] … : …} lines, sorted into five
  * buckets that answer DIFFERENT questions (see {@link Bucket}). Opt-in
  * ({@code -Dbcterm.report=true}); the per-method lines are unchanged so the gate scripts
  * that parse them are unaffected.
@@ -25,13 +25,14 @@ public final class TerminationReport {
      * The assumption under which a method's verdict holds — the report's top-level grouping.
      * <ul>
      *   <li>{@code ALWAYS} — terminates for every input (the open-world, unconditional proof);</li>
-     *   <li>{@code CLOSED_WORLD} — terminates under a precondition, stated in the method's
-     *       note. The precondition comes from one of two places: the callers' guaranteed
-     *       context (call-site meet/hull — every call in this program satisfies it by
-     *       construction), or the structural context the PROOF needs (acyclic / disjoint
-     *       arguments — a call site in this very program may fail to establish it, in which
-     *       case that caller is NOT covered and lands in MIGHT_NOT). Either way it is never
-     *       a guarantee for an arbitrary caller;</li>
+     *   <li>{@code CLOSED_WORLD} — terminates as this program calls it: the precondition in
+     *       the note is DERIVED from the call sites (structural meet or numeric hull), so
+     *       every call in this program satisfies it by construction. Still not a guarantee
+     *       for an arbitrary caller;</li>
+     *   <li>{@code PRECONDITION} — terminates under a precondition the PROOF needs (acyclic /
+     *       disjoint arguments), which is NOT checked against the call sites: a call in this
+     *       very program may fail to establish it, in which case that caller is not covered
+     *       (and, being unproven itself, lands in MIGHT_NOT);</li>
      *   <li>{@code MIGHT_NOT} — not proven to terminate (UNKNOWN: no ranking found, sound
      *       over-approximation);</li>
      *   <li>{@code NEVER} — proven to HAVE a non-terminating run (RaTI exit-3, a verified
@@ -42,7 +43,8 @@ public final class TerminationReport {
      */
     public enum Bucket {
         ALWAYS("terminates"),
-        CLOSED_WORLD("terminates under a precondition"),
+        CLOSED_WORLD("terminates as called in this program"),
+        PRECONDITION("terminates under an unverified precondition"),
         MIGHT_NOT("might not terminate, unproven"),
         NEVER("non-terminating, proven");
 
@@ -127,6 +129,7 @@ public final class TerminationReport {
         sb.append("  \"counts\": {")
           .append("\"terminates\": ").append(byBucket.get(Bucket.ALWAYS).size())
           .append(", \"closedWorld\": ").append(byBucket.get(Bucket.CLOSED_WORLD).size())
+          .append(", \"precondition\": ").append(byBucket.get(Bucket.PRECONDITION).size())
           .append(", \"mightNot\": ").append(byBucket.get(Bucket.MIGHT_NOT).size())
           .append(", \"nonTerminating\": ").append(byBucket.get(Bucket.NEVER).size())
           .append("},\n");
@@ -148,13 +151,16 @@ public final class TerminationReport {
     /** A stable machine token for the whole-program verdict, parallel to the prose of
      *  {@link #programVerdict}: {@code HAS_NON_TERMINATING_RUN} (some method proven to
      *  diverge), {@code MAY_NOT_TERMINATE} (some method unproven), {@code
-     *  TERMINATES_CLOSED_WORLD} (all terminate, some only under a precondition — which
-     *  every call here provably meets, or its caller would be unproven), or {@code
+     *  TERMINATES_CLOSED_WORLD} (all terminate, some only under a precondition — CLOSED_WORLD
+     *  or PRECONDITION bucket; in both cases every call here provably meets it, or its
+     *  caller would be unproven and preempt this code), or {@code
      *  TERMINATES_OPEN_WORLD} (all terminate for every input). */
     private static String programVerdictCode(Map<Bucket, List<Entry>> byBucket) {
         if (!byBucket.get(Bucket.NEVER).isEmpty())     return "HAS_NON_TERMINATING_RUN";
         if (!byBucket.get(Bucket.MIGHT_NOT).isEmpty()) return "MAY_NOT_TERMINATE";
-        if (!byBucket.get(Bucket.CLOSED_WORLD).isEmpty()) return "TERMINATES_CLOSED_WORLD";
+        if (!byBucket.get(Bucket.CLOSED_WORLD).isEmpty()
+                || !byBucket.get(Bucket.PRECONDITION).isEmpty())
+            return "TERMINATES_CLOSED_WORLD";
         return "TERMINATES_OPEN_WORLD";
     }
 
@@ -190,7 +196,8 @@ public final class TerminationReport {
     private static String programVerdict(Map<Bucket, List<Entry>> byBucket, int total) {
         int never = byBucket.get(Bucket.NEVER).size();
         int mightNot = byBucket.get(Bucket.MIGHT_NOT).size();
-        int closed = byBucket.get(Bucket.CLOSED_WORLD).size();
+        int closed = byBucket.get(Bucket.CLOSED_WORLD).size()
+                + byBucket.get(Bucket.PRECONDITION).size();
         if (never > 0) {
             StringBuilder sb = new StringBuilder("Program: HAS A NON-TERMINATING RUN (")
                     .append(never).append(" proven non-terminating");
@@ -200,9 +207,10 @@ public final class TerminationReport {
         if (mightNot > 0)
             return "Program: MAY NOT TERMINATE (" + mightNot
                     + (mightNot == 1 ? " method unproven)" : " methods unproven)");
-        // "as called here" is exact at PROGRAM level (unlike the per-method bucket header):
-        // this branch is only reached with zero NEVER/MIGHT_NOT methods, so every caller of
-        // a conditional method is itself proven — its calls provably meet the precondition.
+        // "every call here meets" is exact at PROGRAM level even for the PRECONDITION
+        // bucket (whose per-method header claims nothing about call sites): this branch is
+        // only reached with zero NEVER/MIGHT_NOT methods, so every caller of a conditional
+        // method is itself proven — its calls provably meet the precondition.
         if (closed > 0)
             return "Program: TERMINATES (closed-world — " + closed
                     + (closed == 1 ? " method" : " methods")
