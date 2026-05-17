@@ -28,10 +28,13 @@ jobs:
       - name: Checkout rati submodule
         run: git submodule update --init solvers/rati
 
+      # JDK 25 runs the build; both poms compile with <release>17, so the produced
+      # bytecode stays 17. The newer JDK is required to READ the committed japron
+      # jar (rati lib-repo, classfile 69 / Java 25) — javac 17 cannot open it.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '25'
           cache: maven
 
       - name: Native deps for Apron (jgmp/japron are committed in rati)
