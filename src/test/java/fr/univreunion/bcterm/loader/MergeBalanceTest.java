@@ -26,7 +26,7 @@ import fr.univreunion.bcterm.program.Program;
  * negation-target of two different conditionals had its prefix test dropped
  * ({@code ambiguous}), leaving each predecessor's compare operands unconsumed
  * (e.g. {@code SimplePyramid.invest}: a merge reached at depth 1 from one edge and
- * 2 from the other). {@code ClassFileImporter.splitConflictingConditionalJoins}
+ * 2 from the other). {@code CfgBuilder.splitConflictingConditionalJoins}
  * restores balance by bridging each conditional edge with its own test. This test
  * asserts ZERO imbalanced merges across the example corpus (it was 3 before the
  * fix), guarding against regression and certifying the model the four stack

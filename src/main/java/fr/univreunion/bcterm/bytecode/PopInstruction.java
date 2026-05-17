@@ -9,7 +9,7 @@ package fr.univreunion.bcterm.bytecode;
  * discarded value lingers on the abstract stack, where — because pair-sharing is
  * tracked transitively — it can spuriously link two otherwise-disjoint operands
  * (and so contaminate cyclicity). {@code count} is 1 for {@code pop}; for
- * {@code pop2} it is width-resolved in {@code ClassFileImporter.pop2For} from the
+ * {@code pop2} it is width-resolved in {@code OpcodeTranslator.pop2For} from the
  * verifier frame — 1 when the top is a category-2 value (a {@code long}/{@code double},
  * one element in the abstract stack), 2 when it is two category-1 values.
  */
