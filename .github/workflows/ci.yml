@@ -1,0 +1,63 @@
+# Guard-rail CI (TEST-01): build the RaTI submodule, run the whole BCTerm suite,
+# and fail if tests are skipped beyond the environmental budget. Failures and
+# errors already fail the mvn step; the skip guard is what catches a silently
+# disabled test (an Assume that starts failing everywhere) from landing green.
+#
+# Only the rati submodule is needed to build: cTI / iRankFinder / KoAT / CeTA are
+# optional backends whose tests self-skip when the tool is absent — that absence
+# is exactly what SKIP_BUDGET accounts for. Tighten the budget once the first
+# green run shows the real CI baseline.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      SKIP_BUDGET: 45
+      # surefire passes -Djava.library.path=<module>/lib; the dynamic linker still
+      # needs the directory for the libjapron -> libjgmp dependency (no rpath).
+      LD_LIBRARY_PATH: ${{ github.workspace }}/lib
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout rati submodule
+        run: git submodule update --init solvers/rati
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Native deps for Apron (jgmp/japron are committed in rati)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgmp10 libmpfr6
+
+      - name: Build and install RaTI
+        run: mvn -q -f solvers/rati/pom.xml -DskipTests install
+
+      - name: RaTI tests
+        run: mvn -q -f solvers/rati/pom.xml test
+
+      - name: BCTerm tests
+        run: mvn -q test
+
+      - name: Skip guard
+        run: |
+          total=0; skipped=0
+          for f in target/surefire-reports/TEST-*.xml solvers/rati/target/surefire-reports/TEST-*.xml; do
+            [ -f "$f" ] || continue
+            t=$(grep -oP '(?<=tests=")[0-9]+' "$f" | head -1)
+            s=$(grep -oP '(?<=skipped=")[0-9]+' "$f" | head -1)
+            total=$((total + ${t:-0})); skipped=$((skipped + ${s:-0}))
+          done
+          echo "tests=$total skipped=$skipped (budget $SKIP_BUDGET)"
+          if [ "$total" -eq 0 ]; then echo "no test reports found"; exit 1; fi
+          if [ "$skipped" -gt "$SKIP_BUDGET" ]; then
+            echo "skipped tests ($skipped) exceed the budget ($SKIP_BUDGET) — a guard Assume is failing wholesale"
+            exit 1
+          fi

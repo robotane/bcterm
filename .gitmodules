@@ -6,4 +6,4 @@
 	url = https://github.com/costa-group/iRankFinder
 [submodule "rati"]
 	path = solvers/rati
-	url = git@github.com:robotane/rati.git
+	url = https://github.com/robotane/rati.git
