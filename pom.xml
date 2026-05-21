@@ -19,6 +19,19 @@
     <cti.tests>false</cti.tests>
   </properties>
 
+  <!-- The patched japron jars (Abstract1.dispose) are published by the rati
+       submodule's file repository. Same repository id as rati's own pom, so
+       both builds cache the artifacts identically; without this declaration a
+       fresh clone (CI) cannot resolve fr.inria.apron even after building rati,
+       because the ~/.m2 copy is tagged as coming from a repo this pom does not
+       declare. -->
+  <repositories>
+    <repository>
+      <id>project-lib-repo</id>
+      <url>file://${project.basedir}/solvers/rati/lib-repo</url>
+    </repository>
+  </repositories>
+
   <build>
     <plugins>
       <plugin>
