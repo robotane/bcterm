@@ -15,13 +15,13 @@ import fr.univreunion.bcterm.denotational.Interpretation;
  * <p>All methods are pure factories: they return {@link AbstractDenotation}
  * lambdas over {@link Sh} and carry no mutable state.
  *
- * <h3>Variable naming</h3>
+ * <h2>Variable naming</h2>
  * Expression denotations introduce a special result variable {@code "res"}
  * (paper notation: {@code res}).  Command denotations consume it via
  * {@link #setVar} / {@link #setField}. The caller must pass SVtau computed for
  * the appropriate type environment (with or without {@code "res"} as needed).
  *
- * <h3>Call denotation (§5.3, p.12-13)</h3>
+ * <h2>Call denotation (§5.3, p.12-13)</h2>
  * <pre>
  *   sh† = sh|_{pars}[v↦this, vi↦wi]
  *   sh‡ = ∪_κ I(κ.m)(sh†)[out↦res]

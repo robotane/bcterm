@@ -5,7 +5,7 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Termination prover backed by cTI (Mesnard & Payet, Université de La Réunion).
+ * Termination prover backed by cTI (Mesnard &amp; Payet, Université de La Réunion).
  *
  * cTI is a constraint-based Termination Inference tool for CLP programs.
  * It uses convex polyhedra, local/global affine ranking functions, and

@@ -17,7 +17,7 @@ import fr.univreunion.bcterm.analysis.aliasing.ArcUtils;
  *
  * <p>Fig 4 rule #15 of Nikolić &amp; Spoto ICTAC 2012, p.82:
  * <pre>
- *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r < i
+ *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r &lt; i
  *   A'_i = ∅                                 (implicit exception: no known aliases)
  * </pre>
  * Symmetric to {@link CallArc}: the JVM-thrown exception (e.g.

@@ -17,7 +17,7 @@ import fr.univreunion.bcterm.analysis.aliasing.ArcUtils;
  *
  * <p>Fig 4 rule #13 of Nikolić &amp; Spoto ICTAC 2012, p.82:
  * <pre>
- *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r < i
+ *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r &lt; i
  *   A'_i = ∅                                 (thrown exception: no known aliases)
  * </pre>
  * The exception node τ' has i locals and 1 exception slot; the thrown object

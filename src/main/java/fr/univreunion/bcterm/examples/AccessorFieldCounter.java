@@ -5,7 +5,7 @@ package fr.univreunion.bcterm.examples;
  * trivial accessor calls</em> {@code getF()}/{@code setF(x)} on a parameter
  * (B-field "field-through-summary", mirrors costa09-example_4). The counter never
  * appears as a local — it lives behind the getter/setter — so the loop is
- * unrankable until {@link AccessorFieldGhostPromotion} promotes the field to a
+ * unrankable until {@link fr.univreunion.bcterm.clp.AccessorFieldGhostPromotion} promotes the field to a
  * ghost local. See {@code AccessorFieldCounterTest}.
  */
 public class AccessorFieldCounter {

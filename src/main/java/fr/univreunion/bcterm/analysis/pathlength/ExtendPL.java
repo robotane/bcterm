@@ -51,9 +51,9 @@ public final class ExtendPL {
      * @param p               number of non-receiver arguments (callee takes {@code p+1} args)
      * @param pl              callee denotation in {@code PL_{p+1, 0 → lo_c, so_c}}
      * @param modifiedParams  indices {@code k} of callee params written by a {@code store k}
-     * @param stackShares     caller stack indices {@code i} (0 ≤ i < x) that might share
+     * @param stackShares     caller stack indices {@code i} (0 ≤ i &lt; x) that might share
      *                        with any possibly-updated parameter
-     * @param localShares     caller local indices {@code i} (0 ≤ i < lq) that might share
+     * @param localShares     caller local indices {@code i} (0 ≤ i &lt; lq) that might share
      *                        with any possibly-updated parameter
      * @param stackAliases    map: caller stack index {@code i} → callee param index {@code k}
      *                        (definite alias, used for MSA constraints)

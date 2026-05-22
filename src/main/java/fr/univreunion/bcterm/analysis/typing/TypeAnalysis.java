@@ -3,7 +3,7 @@ package fr.univreunion.bcterm.analysis.typing;
 import java.util.Set;
 
 /**
- * NC_τ membership check (Definition 9, Rossignoli & Spoto VMCAI 2006).
+ * NC_τ membership check (Definition 9, Rossignoli &amp; Spoto VMCAI 2006).
  *
  * A type is in NC_τ when it is structurally guaranteed to never appear as part
  * of a cyclic heap structure: primitive types and String have no self-referential
@@ -40,7 +40,7 @@ public final class TypeAnalysis {
 
     /**
      * Returns true iff variables of types t1 and t2 may point to the same heap object
-     * (conservative SV_τ check, Definition 16 of Secci & Spoto SAS 2005).
+     * (conservative SV_τ check, Definition 16 of Secci &amp; Spoto SAS 2005).
      *
      * Two variables can never share when either is of a JVM primitive type (primitives
      * are value types, not heap references). Unknown types (null) are conservative: we

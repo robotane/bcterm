@@ -28,10 +28,10 @@ import apron.Polka;
  *
  * <p>Variable naming convention:
  * <ul>
- *   <li>{@code "li" + k} — input local k ({@code l_k^i}, 0 ≤ k < li)</li>
- *   <li>{@code "si" + k} — input stack k ({@code s_k^i}, 0 ≤ k < si)</li>
- *   <li>{@code "lo" + k} — output local k ({@code l_k^o}, 0 ≤ k < lo)</li>
- *   <li>{@code "so" + k} — output stack k ({@code s_k^o}, 0 ≤ k < so)</li>
+ *   <li>{@code "li" + k} — input local k ({@code l_k^i}, 0 ≤ k &lt; li)</li>
+ *   <li>{@code "si" + k} — input stack k ({@code s_k^i}, 0 ≤ k &lt; si)</li>
+ *   <li>{@code "lo" + k} — output local k ({@code l_k^o}, 0 ≤ k &lt; lo)</li>
+ *   <li>{@code "so" + k} — output stack k ({@code s_k^o}, 0 ≤ k &lt; so)</li>
  * </ul>
  * Temporaries used in {@link #seqCompose}: {@code "tl" + k}, {@code "ts" + k}.
  *

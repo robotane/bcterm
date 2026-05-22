@@ -86,6 +86,19 @@
           </systemPropertyVariables>
         </configuration>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-javadoc-plugin</artifactId>
+        <version>3.6.3</version>
+        <configuration>
+          <!-- Keep full HTML/reference validation, but silence the "missing"
+               group (no @param / @return / no comment): the public analysis
+               API is documented at the type and design level, not tag-by-tag. -->
+          <doclint>all,-missing</doclint>
+          <notimestamp>true</notimestamp>
+          <quiet>true</quiet>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 

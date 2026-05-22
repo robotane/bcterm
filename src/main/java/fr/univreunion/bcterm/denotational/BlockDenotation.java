@@ -17,7 +17,6 @@ import java.util.List;
  *       incoming edges or non-deterministic control-flow.</li>
  * </ul>
  *
- * @param <D> abstract domain carrier
  */
 public final class BlockDenotation {
 

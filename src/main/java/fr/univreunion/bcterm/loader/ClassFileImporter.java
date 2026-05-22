@@ -49,7 +49,7 @@ import fr.univreunion.bcterm.program.TypeEnvironment;
  * classes in {@link fr.univreunion.bcterm.bytecode} are pure data; the
  * importer carries the burden of decoding ASM opcodes into them.
  *
- * <h3>Supported JVM opcodes</h3>
+ * <h2>Supported JVM opcodes</h2>
  * The modelled subset has grown well beyond the original core and now covers,
  * besides loads/stores, constants and arithmetic: long/float/double constants
  * and arithmetic, numeric conversions, {@code iinc}, shifts and the opaque
@@ -65,7 +65,7 @@ import fr.univreunion.bcterm.program.TypeEnvironment;
  * (reported UNKNOWN, body skipped) — see {@link CfgBuilder}. The authoritative,
  * always-current list is the {@link OpcodeTranslator} {@code translate} switch.
  *
- * <h3>Conditional branches</h3>
+ * <h2>Conditional branches</h2>
  * BCTerm encodes a conditional test as the first instruction of each
  * successor block rather than as an explicit branch. {@code IFNULL target}
  * becomes:

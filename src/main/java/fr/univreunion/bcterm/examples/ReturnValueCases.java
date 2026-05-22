@@ -8,7 +8,7 @@ package fr.univreunion.bcterm.examples;
  * result can be ranked.
  *
  * <p>{@code getTail} is non-recursive, so its polyhedral exit block captures the
- * exact bound RET <= len(this) - 1; {@code useGetTail} traverses that result and
+ * exact bound RET &lt;= len(this) - 1; {@code useGetTail} traverses that result and
  * terminates. {@code lastTail} is the simple recursive traversal.
  */
 public class ReturnValueCases {

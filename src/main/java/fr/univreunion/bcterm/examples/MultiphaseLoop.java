@@ -9,7 +9,7 @@ public final class MultiphaseLoop {
 
     private MultiphaseLoop() {}
 
-    /** Ben-Amram-Genaim two-phase loop: x grows while y>0, then falls once y<0. */
+    /** Ben-Amram-Genaim two-phase loop: x grows while y>0, then falls once y&lt;0. */
     public static void twoPhase(int x, int y) {
         while (x > 0) {
             x = x + y;

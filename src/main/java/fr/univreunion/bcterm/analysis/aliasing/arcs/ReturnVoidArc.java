@@ -16,7 +16,7 @@ import fr.univreunion.bcterm.analysis.aliasing.ArcUtils;
  *
  * <p>Fig 4 rule #11 of Nikolić &amp; Spoto ICTAC 2012, p.82:
  * <pre>
- *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r < i
+ *   A'_r = {E ∈ A_r | noStackElements(E)}   for 0 ≤ r &lt; i
  * </pre>
  * The exit node τ' has i locals and 0 stack slots; all expressions referencing
  * stack variables are removed since stack slots no longer exist at the exit.
