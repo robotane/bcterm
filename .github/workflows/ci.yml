@@ -5,8 +5,8 @@
 #
 # Only the rati submodule is needed to build: cTI / iRankFinder / KoAT / CeTA are
 # optional backends whose tests self-skip when the tool is absent — that absence
-# is exactly what SKIP_BUDGET accounts for. Tighten the budget once the first
-# green run shows the real CI baseline.
+# is exactly what SKIP_BUDGET accounts for. First green run (28638139630):
+# tests=296 skipped=38, so the budget is pinned just above that baseline.
 name: CI
 
 on:
@@ -18,7 +18,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      SKIP_BUDGET: 45
+      SKIP_BUDGET: 40
       # surefire passes -Djava.library.path=<module>/lib; the dynamic linker still
       # needs the directory for the libjapron -> libjgmp dependency (no rpath).
       LD_LIBRARY_PATH: ${{ github.workspace }}/lib
