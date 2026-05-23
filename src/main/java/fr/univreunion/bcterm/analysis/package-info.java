@@ -28,12 +28,17 @@
  * <ul>
  *   <li>{@code sharing.BytecodeSharingAnalysis} (pinned to the Layer-1 closures by
  *       {@code BytecodeSharingFaithfulnessTest}),</li>
- *   <li>{@code cyclicity.BytecodeCyclicityAnalysis} (+ the interprocedural
- *       {@code cyclicity.CyclicityEffects} summary — the only one that reuses its
- *       Layer-1 twin, {@code CyclicityDenotation}),</li>
- *   <li>{@code aliasing.BytecodeAliasingAnalysis} (its result is currently
- *       discarded at the path-length join — {@code al = null} — because injecting
- *       Def 36 equalities over-reported at loop heads; see the fidelity-debt note),</li>
+ *   <li>{@code cyclicity.BytecodeCyclicityAnalysis} — the one live solver that
+ *       reuses its Layer-1 twin as a library: it applies the faithful
+ *       {@code CyclicityDenotation.nce*} transfer functions directly (plus the
+ *       interprocedural {@code cyclicity.CyclicityEffects} summary),</li>
+ *   <li>{@code aliasing.BytecodeAliasingAnalysis} (pinned to the Layer-1 ICTAC
+ *       closures by {@code BytecodeAliasingFaithfulnessTest}); its definite-alias
+ *       result is deliberately dropped at the path-length join — {@code al = null}
+ *       — a <em>sound</em> weakening of Def 36 (fewer equalities = larger
+ *       polyhedron): injecting the alias conjunct was measured to bloat the CLP
+ *       with zero verdict gain, since value numbering and the polyhedral fixpoint
+ *       already recover the equalities that matter,</li>
  *   <li>{@code typing.BytecodeTypeAnalysis}, {@code nullness.BytecodeNonNullAnalysis}.</li>
  * </ul>
  *
@@ -43,9 +48,13 @@
  * Apron polyhedra ({@code PLPolyhedron}) <em>is</em> what the live builder runs
  * ({@code ExampleSpotoMesnardPayetTest}).
  *
- * <p>Open debt (not a correctness bug): the Layer-1 sharing/aliasing references are
- * unwired duplicates of the live engine, and the live aliasing result is unused.
- * Unifying or retiring them is future work; until then this note is the contract
- * for which class is authoritative on the export path.
+ * <p>Open debt (not a correctness bug): the Layer-1 sharing and aliasing references
+ * are paper-validated specs (each has its {@code Example*Test}) that the live engine
+ * does not call — unlike cyclicity, whose live solver reuses its twin as a library.
+ * Both live twins are now pinned faithful to the paper closures by their
+ * {@code Bytecode*FaithfulnessTest}; the live aliasing result additionally goes
+ * unused at the path-length join (a measured, sound choice, see above). Unifying or
+ * retiring the duplicate references is future work; until then this note is the
+ * contract for which class is authoritative on the export path.
  */
 package fr.univreunion.bcterm.analysis;

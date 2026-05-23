@@ -101,6 +101,8 @@ public final class NumericCallContexts {
                 if (prev == null) { hull.put(e.getKey(), e.getValue()); continue; }
                 PLPolyhedron joined = prev.join(e.getValue());
                 hull.put(e.getKey(), joined);
+                // join() copies both operands into a fresh result; prev (the running hull
+                // entry, now superseded) and this call site's capture are both dead.
                 prev.dispose();
                 e.getValue().dispose();
             }
@@ -111,6 +113,8 @@ public final class NumericCallContexts {
         Map<Method, PLPolyhedron> out = new LinkedHashMap<Method, PLPolyhedron>();
         for (Map.Entry<Method, PLPolyhedron> e : hull.entrySet()) {
             if (tainted.contains(e.getKey()) || e.getValue().isTop() || e.getValue().isBottom()) {
+                // Dropped from the output map (tainted callee, or a trivial ⊤/⊥ hull with
+                // nothing to inject) — free it here since it never reaches `out`.
                 e.getValue().dispose();
                 continue;
             }
