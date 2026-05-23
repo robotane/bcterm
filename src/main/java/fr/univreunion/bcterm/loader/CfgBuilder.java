@@ -62,6 +62,65 @@ final class CfgBuilder {
 
         // Phase 1 — identify jump-target labels (and exception-handler labels, which
         // are block leaders too even though no jump instruction targets them)
+        IdentityHashMap<LabelNode, Boolean> jumpTargets = findJumpTargets(mn);
+
+        // Phase 2 — partition instruction stream into raw blocks
+        IdentityHashMap<LabelNode, Integer> labelToIdx = new IdentityHashMap<>();
+        // insnToRawBlock maps each ASM instruction to the raw-block index it lands in —
+        // used to wire exceptional edges from a throwing instruction to its handler block.
+        IdentityHashMap<AbstractInsnNode, Integer> insnToRawBlock = new IdentityHashMap<>();
+        List<List<AbstractInsnNode>> rawBlocks =
+                partitionRawBlocks(mn, jumpTargets, labelToIdx, insnToRawBlock);
+        if (rawBlocks == null) return null;
+
+        // Phase 3 — analyse branches: edges + condition prefixes
+        BytecodeInstruction[] prefix = new BytecodeInstruction[rawBlocks.size()];
+        boolean[] ambiguous = new boolean[rawBlocks.size()];
+        // edgeGuards: per conditional edge (fromIdx → toIdx) the test it should carry.
+        // Kept for EVERY conditional edge, even when prefix[to] is dropped as `ambiguous`
+        // (two predecessors with different guards — short-circuit &&/||). Such a join
+        // would otherwise leave each predecessor's operands unconsumed, giving the merge
+        // inconsistent stack depths; Phase 5b splits a per-edge bridge carrying this
+        // guard so every edge consumes its own operands.
+        Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards = new LinkedHashMap<>();
+        Map<Integer, List<Integer>> cfgEdges = new LinkedHashMap<>();
+        analyseBranches(rawBlocks, labelToIdx, prefix, ambiguous, edgeGuards, cfgEdges);
+
+        // Phase 3b — exceptional edges
+        Set<Integer> handlerRawIdx =
+                wireExceptionalEdges(mn, labelToIdx, insnToRawBlock, cfgEdges);
+
+        // Phase 4 — translate raw ASM instructions to BCTerm BasicBlocks
+        Map<Integer, BasicBlock> idxToBlock = new LinkedHashMap<>();
+        CFG cfg = translateBlocks(mn, rawBlocks, frames, handlerRawIdx, ambiguous, prefix,
+                cfgEdges, lambdaLinks, unsupportedOps, idxToBlock);
+
+        // Phase 5 — wire CFG edges
+        wireCfgEdges(cfg, cfgEdges, idxToBlock);
+
+        // Phase 5b — split conflicting-guard conditional joins (short-circuit &&/||).
+        // When a block is the conditional target of predecessors with DIFFERENT
+        // guards, its prefix test was dropped (`ambiguous`), leaving each
+        // predecessor's operands on the stack → the merge has inconsistent depths.
+        // Restore balance: give each conditional edge its own bridge carrying that
+        // edge's test, so every edge consumes its operands before the join.
+        splitConflictingConditionalJoins(cfg, idxToBlock, edgeGuards, ambiguous, handlerRawIdx);
+
+        // Phase 6 — normalize condition-prefixed join blocks
+        normalizePrefixedJoins(cfg);
+
+        // Phase 7 — null-pointer pruning
+        pruneImpossibleCatchEdges(mn, cfg, idxToBlock, handlerRawIdx);
+
+        return cfg;
+    }
+
+    /**
+     * Phase 1 — the labels that start a basic block: every jump/switch target plus
+     * every exception-handler entry (a leader even though no jump instruction targets
+     * it).
+     */
+    private static IdentityHashMap<LabelNode, Boolean> findJumpTargets(MethodNode mn) {
         IdentityHashMap<LabelNode, Boolean> jumpTargets = new IdentityHashMap<>();
         for (AbstractInsnNode insn : mn.instructions) {
             if (insn instanceof JumpInsnNode) {
@@ -75,13 +134,20 @@ final class CfgBuilder {
                 jumpTargets.put(tcb.handler, Boolean.TRUE);
             }
         }
+        return jumpTargets;
+    }
 
-        // Phase 2 — partition instruction stream into raw blocks
+    /**
+     * Phase 2 — partitions the instruction stream into raw blocks, filling
+     * {@code labelToIdx} (leader label → block index) and {@code insnToRawBlock}
+     * (instruction → block index). Returns the raw blocks, or {@code null} when the
+     * method has no modellable instructions.
+     */
+    private static List<List<AbstractInsnNode>> partitionRawBlocks(MethodNode mn,
+            IdentityHashMap<LabelNode, Boolean> jumpTargets,
+            IdentityHashMap<LabelNode, Integer> labelToIdx,
+            IdentityHashMap<AbstractInsnNode, Integer> insnToRawBlock) {
         List<List<AbstractInsnNode>> rawBlocks = new ArrayList<>();
-        IdentityHashMap<LabelNode, Integer> labelToIdx = new IdentityHashMap<>();
-        // Maps each ASM instruction to the raw-block index it lands in — used to
-        // wire exceptional edges from a throwing instruction to its handler block.
-        IdentityHashMap<AbstractInsnNode, Integer> insnToRawBlock = new IdentityHashMap<>();
         List<AbstractInsnNode> current = new ArrayList<>();
         rawBlocks.add(current);
 
@@ -125,19 +191,19 @@ final class CfgBuilder {
             rawBlocks.remove(rawBlocks.size() - 1);
         }
         if (rawBlocks.isEmpty()) return null;
+        return rawBlocks;
+    }
 
-        // Phase 3 — analyse branches: edges + condition prefixes
-        BytecodeInstruction[] prefix = new BytecodeInstruction[rawBlocks.size()];
-        boolean[] ambiguous = new boolean[rawBlocks.size()];
-        // Per conditional edge (fromIdx → toIdx) the test it should carry. Kept for
-        // EVERY conditional edge, even when prefix[to] is dropped as `ambiguous`
-        // (two predecessors with different guards — short-circuit &&/||). Such a
-        // join would otherwise leave each predecessor's operands unconsumed, giving
-        // the merge inconsistent stack depths; Phase 5b splits a per-edge bridge
-        // carrying this guard so every edge consumes its own operands.
-        Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards = new LinkedHashMap<>();
-        Map<Integer, List<Integer>> cfgEdges = new LinkedHashMap<>();
-
+    /**
+     * Phase 3 — for each raw block, adds its outgoing CFG edges to {@code cfgEdges}
+     * and records the condition prefix each conditional target/fall-through carries
+     * ({@code prefix}/{@code ambiguous}/{@code edgeGuards}).
+     */
+    private static void analyseBranches(List<List<AbstractInsnNode>> rawBlocks,
+            IdentityHashMap<LabelNode, Integer> labelToIdx,
+            BytecodeInstruction[] prefix, boolean[] ambiguous,
+            Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards,
+            Map<Integer, List<Integer>> cfgEdges) {
         for (int i = 0; i < rawBlocks.size(); i++) {
             List<AbstractInsnNode> raw = rawBlocks.get(i);
             if (raw.isEmpty()) continue;
@@ -273,14 +339,22 @@ final class CfgBuilder {
                     break;
             }
         }
+    }
 
-        // Phase 3b — exceptional edges (TOPLAS 2010 §5). For every try/catch region,
-        // each instruction inside it that can throw gets an edge to the handler block
-        // (the article's `catch` entry). The handler's stack is reset to the single
-        // exception slot by the prepended CatchInstruction (Phase 4). This makes a
-        // catch-retry loop visible to termination analysis instead of dropping the
-        // handler as dead code. A later null-pointer analysis prunes the edges of
-        // instructions proven not to throw (the article's precision step).
+    /**
+     * Phase 3b — exceptional edges (TOPLAS 2010 §5). For every try/catch region,
+     * each instruction inside it that can throw gets an edge to the handler block
+     * (the article's {@code catch} entry). The handler's stack is reset to the single
+     * exception slot by the prepended CatchInstruction (Phase 4). This makes a
+     * catch-retry loop visible to termination analysis instead of dropping the
+     * handler as dead code. A later null-pointer analysis prunes the edges of
+     * instructions proven not to throw (the article's precision step). Returns the
+     * set of raw-block indices that are handler entries.
+     */
+    private static Set<Integer> wireExceptionalEdges(MethodNode mn,
+            IdentityHashMap<LabelNode, Integer> labelToIdx,
+            IdentityHashMap<AbstractInsnNode, Integer> insnToRawBlock,
+            Map<Integer, List<Integer>> cfgEdges) {
         Set<Integer> handlerRawIdx = new java.util.HashSet<>();
         if (mn.tryCatchBlocks != null) {
             for (TryCatchBlockNode tcb : mn.tryCatchBlocks) {
@@ -302,10 +376,22 @@ final class CfgBuilder {
                 }
             }
         }
+        return handlerRawIdx;
+    }
 
-        // Phase 4 — translate raw ASM instructions to BCTerm BasicBlocks
+    /**
+     * Phase 4 — translates each raw block's ASM instructions into a BCTerm
+     * {@link BasicBlock}, filling {@code idxToBlock} (raw-block index → block) and
+     * appending any opcode it cannot model to {@code unsupportedOps}. Returns the
+     * (still edge-less) CFG.
+     */
+    private static CFG translateBlocks(MethodNode mn, List<List<AbstractInsnNode>> rawBlocks,
+            Frame<BasicValue>[] frames, Set<Integer> handlerRawIdx,
+            boolean[] ambiguous, BytecodeInstruction[] prefix,
+            Map<Integer, List<Integer>> cfgEdges,
+            Map<AbstractInsnNode, LambdaLinks.ImplRef> lambdaLinks,
+            Set<String> unsupportedOps, Map<Integer, BasicBlock> idxToBlock) {
         CFG cfg = new CFG();
-        Map<Integer, BasicBlock> idxToBlock = new LinkedHashMap<>();
 
         for (int i = 0; i < rawBlocks.size(); i++) {
             List<AbstractInsnNode> raw = rawBlocks.get(i);
@@ -388,8 +474,12 @@ final class CfgBuilder {
         if (cfg.getBlocks().isEmpty()) {
             cfg.addBlock(new BasicBlock(1, new ArrayList<>()));
         }
+        return cfg;
+    }
 
-        // Phase 5 — wire CFG edges
+    /** Phase 5 — wires the collected raw-block edges into {@code cfg}. */
+    private static void wireCfgEdges(CFG cfg, Map<Integer, List<Integer>> cfgEdges,
+            Map<Integer, BasicBlock> idxToBlock) {
         for (Map.Entry<Integer, List<Integer>> entry : cfgEdges.entrySet()) {
             BasicBlock from = idxToBlock.get(entry.getKey());
             if (from == null) continue;
@@ -398,22 +488,16 @@ final class CfgBuilder {
                 if (to != null) cfg.addEdge(from, to);
             }
         }
+    }
 
-        // Phase 5b — split conflicting-guard conditional joins (short-circuit &&/||).
-        // When a block is the conditional target of predecessors with DIFFERENT
-        // guards, its prefix test was dropped (`ambiguous`), leaving each
-        // predecessor's operands on the stack → the merge has inconsistent depths.
-        // Restore balance: give each conditional edge its own bridge carrying that
-        // edge's test, so every edge consumes its operands before the join.
-        splitConflictingConditionalJoins(cfg, idxToBlock, edgeGuards, ambiguous, handlerRawIdx);
-
-        // Phase 6 — normalize condition-prefixed join blocks
-        normalizePrefixedJoins(cfg);
-
-        // Phase 7 — null-pointer pruning (TOPLAS 2010 §5). Remove the exceptional
-        // edge of any throwing instruction whose receiver is definitely non-null:
-        // it cannot raise a NullPointerException, so its catch block is unreachable.
-        // This is what lets Exc.main terminate (the article's result).
+    /**
+     * Phase 7 — null-pointer pruning (TOPLAS 2010 §5). Removes the exceptional edge of
+     * any throwing instruction whose receiver is definitely non-null: it cannot raise a
+     * NullPointerException, so its catch block is unreachable. This is what lets
+     * Exc.main terminate (the article's result).
+     */
+    private static void pruneImpossibleCatchEdges(MethodNode mn, CFG cfg,
+            Map<Integer, BasicBlock> idxToBlock, Set<Integer> handlerRawIdx) {
         if (!handlerRawIdx.isEmpty()) {
             java.util.Set<BasicBlock> handlerBlocks = new java.util.HashSet<BasicBlock>();
             for (Integer hi : handlerRawIdx) {
@@ -423,8 +507,6 @@ final class CfgBuilder {
             boolean isStatic = (mn.access & Opcodes.ACC_STATIC) != 0;
             BytecodeNonNullAnalysis.pruneCatchEdges(cfg, handlerBlocks, 0, isStatic);
         }
-
-        return cfg;
     }
 
     /**
