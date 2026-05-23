@@ -50,6 +50,9 @@ public final class TerminationReporter {
 
     private TerminationReporter() {}
 
+    private static final java.util.logging.Logger logger =
+            fr.univreunion.bcterm.util.Logger.getLogger(TerminationReporter.class);
+
     /** Per-method verdict bucket. */
     public enum Kind { TERMINATES, INTRODUCES, INHERITS }
 
@@ -317,6 +320,11 @@ public final class TerminationReporter {
 
     private static String readOrEmpty(File f) {
         try { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8); }
-        catch (IOException e) { return ""; }
+        catch (IOException e) {
+            // The report degrades gracefully to an empty precondition suffix; still
+            // surface the read failure so a silently missing file is diagnosable.
+            logger.warning("Could not read report input " + f + " — " + e.getMessage());
+            return "";
+        }
     }
 }
