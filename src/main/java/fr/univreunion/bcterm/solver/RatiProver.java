@@ -100,6 +100,11 @@ public final class RatiProver {
     // -Dbcterm.ratiCache=false.
     private static final boolean CACHE_ENABLED =
             !"false".equalsIgnoreCase(System.getProperty("bcterm.ratiCache", "true"));
+    // Unbounded on purpose: in a one-shot CLI run the number of distinct keys is
+    // capped by the program's method count (each method's ITS hashes to one entry,
+    // re-proved a handful of times across tiers), so the map is small and lives for
+    // the process. It would need an LRU bound only if RatiProver were ever reused
+    // across many programs inside a long-lived JVM (e.g. a server or batch driver).
     private static final Map<String, Integer> EXIT_CACHE = new ConcurrentHashMap<>();
     // One-shot marker (under -Dbcterm.ratiDebug) confirming the in-process path engaged.
     private static final java.util.concurrent.atomic.AtomicBoolean IN_PROC_SEEN =
