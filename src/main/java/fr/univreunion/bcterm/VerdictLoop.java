@@ -497,7 +497,11 @@ final class VerdictLoop {
                 java.util.regex.Matcher mt = head.matcher(line);
                 if (mt.find()) preds.add(mt.group(1));
             }
-        } catch (IOException ignored) {}
+        } catch (IOException e) {
+            // Empty list degrades to "no acyclic-context predicates" (the T0 skip
+            // just doesn't fire); still surface the read failure.
+            System.err.println("[Main] could not read " + plFile + " for acyclic-context scan — " + e.getMessage());
+        }
         return new java.util.ArrayList<String>(preds);
     }
 }

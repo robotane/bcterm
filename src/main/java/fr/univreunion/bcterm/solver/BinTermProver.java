@@ -193,7 +193,11 @@ public class BinTermProver implements TerminationProver {
                 }
                 return count;
             }
-        } catch (IOException ignored) { }
+        } catch (IOException e) {
+            // -1 degrades to the arity-agnostic match; still surface the read
+            // failure so a missing/unreadable .pl file is diagnosable.
+            System.err.println("[cTI] could not read " + plFile + " for arity scan — " + e.getMessage());
+        }
         return -1;
     }
 
