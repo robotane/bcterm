@@ -45,7 +45,7 @@ import fr.univreunion.bcterm.program.CFG;
  */
 final class CfgBuilder {
 
-    private static final Logger logger = Logger.getLogger(ClassFileImporter.class.getName());
+    private static final Logger logger = Logger.getLogger(CfgBuilder.class.getName());
 
     private CfgBuilder() {}
 

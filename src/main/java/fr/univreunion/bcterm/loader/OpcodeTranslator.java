@@ -61,7 +61,7 @@ import fr.univreunion.bcterm.bytecode.SubInstruction;
  */
 final class OpcodeTranslator {
 
-    private static final Logger logger = Logger.getLogger(ClassFileImporter.class.getName());
+    private static final Logger logger = Logger.getLogger(OpcodeTranslator.class.getName());
 
     private OpcodeTranslator() {}
 
