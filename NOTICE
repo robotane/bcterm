@@ -1,0 +1,28 @@
+BCTerm — Bytecode Termination Prover
+Copyright 2026 robotane
+
+This product's own source code is licensed under the Apache License, Version 2.0
+(see LICENSE).
+
+This product bundles several third-party components, each under its own licence:
+
+  - fr.univreunion:rati — RaTI ranking-based termination inference (Apache-2.0),
+    shaded into bcterm.jar. Own source, published separately at
+    https://github.com/robotane/rati .
+
+  - org.ow2.asm:asm, asm-tree, asm-analysis — the ASM bytecode framework,
+    licensed under the 3-Clause BSD License. See https://asm.ow2.io/ .
+
+This product also bundles, UNMODIFIED as to their licence terms and as
+separately-replaceable components, the Apron numerical abstract domain library
+and the GMP bindings:
+
+  - fr.inria.apron:apron  (lib/apron-0.9.13.jar, lib/libjapron.so)
+  - fr.inria.apron:gmp    (lib/gmp-0.9.13.jar,   lib/libjgmp.so)
+
+Apron and GMP are licensed under the GNU Lesser General Public License (LGPL).
+See https://antoinemine.github.io/Apron/doc/ for their upstream sources and
+licences. They are loaded dynamically (JNI, -Djava.library.path=lib); to use a
+different build, replace the jars and the native libraries in lib/. The Parma
+Polyhedra Library (PPL, GPLv3) is deliberately NOT used, so no GPL obligation
+attaches to this product.

@@ -367,3 +367,12 @@ docs/references/           PDFs of the reference papers
 ## Contributors
 
 - BAYE Serge Olivier ([John ROBOTANE](https://github.com/robotane)), Université de La Réunion
+
+## License
+
+BCTerm's own source code is licensed under the **Apache License, Version 2.0**
+(see [`LICENSE`](LICENSE)). Bundled third-party components keep their own
+licences — RaTI (Apache-2.0), ASM (BSD-3-Clause), and the Apron/GMP numerical
+libraries (LGPL, loaded via JNI and separately replaceable). See [`NOTICE`](NOTICE)
+for attributions. The GPLv3 Parma Polyhedra Library (PPL) is deliberately not
+used, so no GPL obligation attaches to BCTerm.
