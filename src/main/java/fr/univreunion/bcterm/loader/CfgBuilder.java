@@ -107,7 +107,7 @@ final class CfgBuilder {
         splitConflictingConditionalJoins(cfg, idxToBlock, edgeGuards, ambiguous, handlerRawIdx);
 
         // Phase 6 — normalize condition-prefixed join blocks
-        normalizePrefixedJoins(cfg);
+        normalizePrefixedJoins(cfg, idxToBlock, edgeGuards);
 
         // Phase 7 — null-pointer pruning
         pruneImpossibleCatchEdges(mn, cfg, idxToBlock, handlerRawIdx);
@@ -555,12 +555,45 @@ final class CfgBuilder {
         }
     }
 
-    private static void normalizePrefixedJoins(CFG cfg) {
+    /**
+     * Phase 6 — for each join block that still carries a conditional prefix, drop
+     * the prefix from the join and re-emit it on a per-edge bridge, so the compare
+     * operands are consumed on the edge that pushed them and the join is reached at
+     * one consistent stack depth.
+     *
+     * <p>A bridge is inserted only on the edges that actually carry that guard —
+     * the conditional target/fall edges recorded in {@code edgeGuards}. An edge
+     * that reaches the join for another reason (an exception handler as the
+     * predecessor's second successor, a switch arm, a plain fall-through loop
+     * entry) does <em>not</em> establish the guard; asserting it there would cut
+     * reachable states and could prove a diverging program terminating. Keying the
+     * choice on {@code edgeGuards} rather than "the predecessor has &gt;1
+     * successor" is what keeps a do-while whose body sits behind a
+     * possibly-throwing statement sound.
+     */
+    private static void normalizePrefixedJoins(CFG cfg,
+            Map<Integer, BasicBlock> idxToBlock,
+            Map<Integer, Map<Integer, BytecodeInstruction>> edgeGuards) {
         int nextId = 0;
         for (BasicBlock b : cfg.getBlocks()) nextId = Math.max(nextId, b.getId());
         nextId++;
 
+        // Inverse of idxToBlock (by identity): a translated block -> its raw-block
+        // index, so each incoming edge can be looked up in edgeGuards.
+        Map<BasicBlock, Integer> blockToIdx = new IdentityHashMap<>();
+        for (Map.Entry<Integer, BasicBlock> e : idxToBlock.entrySet()) {
+            blockToIdx.put(e.getValue(), e.getKey());
+        }
+
         List<BasicBlock> snapshot = new ArrayList<>(cfg.getBlocks());
+        // The method-entry block (index 0) has an implicit incoming path — the call
+        // itself — that supplies no operands, so it never carries a guard. It counts
+        // as an extra, guard-free predecessor: a do-while whose body IS the entry
+        // block (no statement before the loop) reaches itself only on the back edge,
+        // so its sole CFG predecessor is that self-edge, yet the entry path still
+        // reaches the prefixed body at stack depth 0. Without this its prefix is
+        // never split off and pops an empty stack at entry.
+        BasicBlock startBlock = snapshot.isEmpty() ? null : snapshot.get(0);
         for (BasicBlock join : snapshot) {
             List<BytecodeInstruction> instrs = join.getInstructions();
             if (instrs.isEmpty()) continue;
@@ -570,18 +603,27 @@ final class CfgBuilder {
                     && !(first instanceof IfCmpInstruction)) {
                 continue;
             }
+            boolean isEntry = (join == startBlock);
+
+            Integer joinIdx = blockToIdx.get(join);
+            Map<Integer, BytecodeInstruction> guardsIntoJoin =
+                    (joinIdx == null) ? null : edgeGuards.get(joinIdx);
 
             List<BasicBlock> conditionalPreds = new ArrayList<>();
             List<BasicBlock> allPreds = new ArrayList<>();
             for (Map.Entry<BasicBlock, Set<BasicBlock>> e : cfg.getEdges().entrySet()) {
-                if (e.getValue().contains(join)) {
-                    allPreds.add(e.getKey());
-                    if (e.getValue().size() > 1) {
-                        conditionalPreds.add(e.getKey());
-                    }
+                if (!e.getValue().contains(join)) continue;
+                BasicBlock pred = e.getKey();
+                allPreds.add(pred);
+                if (guardsIntoJoin == null) continue;
+                Integer predIdx = blockToIdx.get(pred);
+                BytecodeInstruction edgeGuard =
+                        (predIdx == null) ? null : guardsIntoJoin.get(predIdx);
+                if (edgeGuard != null && sameGuard(edgeGuard, first)) {
+                    conditionalPreds.add(pred);
                 }
             }
-            if (allPreds.size() <= 1) continue;
+            if (allPreds.size() + (isEntry ? 1 : 0) <= 1) continue;
             if (conditionalPreds.isEmpty()) continue;
 
             // BasicBlock.getInstructions() now returns an unmodifiable list — build
@@ -590,50 +632,35 @@ final class CfgBuilder {
             withoutPrefix.remove(0);
             BasicBlock newJoin = new BasicBlock(join.getId(), withoutPrefix);
 
-            // Replace join in blocks list, edges keys, and edges values.
-            replaceBlock(cfg, join, newJoin);
+            cfg.replaceBlock(join, newJoin);
+            // Keep both index maps pointing at the replacement: a later join may
+            // have this block as its guard-carrying predecessor, and its edge is
+            // resolved through blockToIdx -> edgeGuards. Missing the update makes
+            // that lookup return null, silently skipping the later join (leaving a
+            // prefix that pops an empty stack).
+            if (joinIdx != null) {
+                idxToBlock.put(joinIdx, newJoin);
+                blockToIdx.put(newJoin, joinIdx);
+            }
 
             for (BasicBlock condPred : conditionalPreds) {
+                // The join can be its own conditional predecessor: a do-while whose
+                // body and bottom test are one block reaches itself on the taken
+                // branch (a self-edge). After replaceBlock that predecessor is
+                // newJoin.
+                BasicBlock actualPred = (condPred == join) ? newJoin : condPred;
+                Set<BasicBlock> succs = cfg.getEdges().get(actualPred);
+                if (succs == null || !succs.contains(newJoin)) continue;
+
                 List<BytecodeInstruction> bridgeInstrs = new ArrayList<>();
                 bridgeInstrs.add(first);
                 BasicBlock bridge = new BasicBlock(nextId++, bridgeInstrs);
                 cfg.addBlock(bridge);
 
-                Set<BasicBlock> succs = cfg.getEdges().get(condPred);
                 succs.remove(newJoin);
                 succs.add(bridge);
                 cfg.addEdge(bridge, newJoin);
             }
-        }
-    }
-
-    /**
-     * Swaps {@code oldBlock} for {@code newBlock} in the CFG, preserving
-     * incoming and outgoing edges. The new block is appended (we cannot
-     * reorder the unmodifiable backing list cheaply), and the old block is
-     * removed from all edge maps.
-     */
-    private static void replaceBlock(CFG cfg, BasicBlock oldBlock, BasicBlock newBlock) {
-        // Snapshot edges referencing oldBlock
-        Set<BasicBlock> outgoing = cfg.getEdges().getOrDefault(oldBlock, java.util.Collections.emptySet());
-        List<BasicBlock> outSnap = new ArrayList<>(outgoing);
-        List<BasicBlock> incoming = new ArrayList<>();
-        for (Map.Entry<BasicBlock, Set<BasicBlock>> e : cfg.getEdges().entrySet()) {
-            if (e.getValue().contains(oldBlock)) incoming.add(e.getKey());
-        }
-
-        cfg.addBlock(newBlock);
-
-        // Re-wire outgoing
-        cfg.getEdges().get(oldBlock).clear();
-        for (BasicBlock dst : outSnap) {
-            cfg.addEdge(newBlock, dst);
-        }
-        // Re-wire incoming
-        for (BasicBlock pred : incoming) {
-            Set<BasicBlock> ps = cfg.getEdges().get(pred);
-            ps.remove(oldBlock);
-            ps.add(newBlock);
         }
     }
 

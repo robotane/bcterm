@@ -48,6 +48,38 @@ public final class CFG {
         if (succ != null) succ.remove(to);
     }
 
+    /**
+     * Replaces {@code oldBlock} with {@code newBlock} <em>in place</em>: the new
+     * block takes the old one's slot in the block list and inherits its incoming
+     * and outgoing edges, and {@code oldBlock} is dropped entirely. No-op if
+     * {@code oldBlock} is not present.
+     *
+     * <p>Dropping the old block from the list — not merely clearing its edges — is
+     * what keeps {@link #getBlocks} free of a stale duplicate. Blocks are compared
+     * by identity, so a leftover object with the same id would be a second,
+     * edgeless block that every downstream pass iterating {@link #getBlocks}
+     * (relation building, export) would still emit, at a clamped stack depth its
+     * prefix instruction cannot pop from. Keeping the same list position preserves
+     * block order (and hence {@link Method#getStartBlock}).
+     */
+    public void replaceBlock(BasicBlock oldBlock, BasicBlock newBlock) {
+        int idx = -1;
+        for (int i = 0; i < blocks.size(); i++) {
+            if (blocks.get(i) == oldBlock) { idx = i; break; }
+        }
+        if (idx < 0) return;
+        blocks.set(idx, newBlock);
+
+        Set<BasicBlock> outgoing = edges.remove(oldBlock);
+        edges.put(newBlock, outgoing != null ? outgoing : new LinkedHashSet<>());
+
+        // Redirect every incoming edge (including a self-edge, now carried by
+        // newBlock's own outgoing set) from oldBlock to newBlock.
+        for (Set<BasicBlock> succ : edges.values()) {
+            if (succ.remove(oldBlock)) succ.add(newBlock);
+        }
+    }
+
     public List<BasicBlock> getBlocks() {
         return Collections.unmodifiableList(blocks);
     }
