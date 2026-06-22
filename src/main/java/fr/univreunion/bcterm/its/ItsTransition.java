@@ -35,36 +35,61 @@ public final class ItsTransition implements java.io.Serializable {
     private final List<ItsLinearExpression> updates;
     private final int cost;
     private final boolean supported;
+    private final boolean exact;
 
-    /** Full constructor. {@code updates.size()} must equal {@code target.arity()}. */
+    /**
+     * Full constructor. {@code updates.size()} must equal {@code target.arity()}.
+     *
+     * @param exact whether the block relation this transition encodes is a tight
+     *        {@code α ∘ (concrete step)} rather than an over-approximation (see
+     *        {@link #isExact()} and {@code TransitionExactness}). Defaults to
+     *        {@code false} (LOSSY) on every other constructor — the conservative
+     *        bias for the non-termination realizability check that consults it.
+     */
     public ItsTransition(ItsLocation source, ItsLocation target,
                          List<ItsLinearConstraint> constraints,
-                         List<ItsLinearExpression> updates, int cost, boolean supported) {
+                         List<ItsLinearExpression> updates, int cost, boolean supported,
+                         boolean exact) {
         this.source = source;
         this.target = target;
         this.constraints = Collections.unmodifiableList(constraints);
         this.updates = Collections.unmodifiableList(updates);
         this.cost = cost;
         this.supported = supported;
+        this.exact = exact;
     }
 
-    /** Supported, unit-cost transition with explicit updates. */
+    /** Full constructor with the default (LOSSY) exactness. */
+    public ItsTransition(ItsLocation source, ItsLocation target,
+                         List<ItsLinearConstraint> constraints,
+                         List<ItsLinearExpression> updates, int cost, boolean supported) {
+        this(source, target, constraints, updates, cost, supported, false);
+    }
+
+    /** Supported, unit-cost transition with explicit updates (LOSSY exactness). */
     public ItsTransition(ItsLocation source, ItsLocation target,
                          List<ItsLinearConstraint> constraints,
                          List<ItsLinearExpression> updates) {
-        this(source, target, constraints, updates, 1, true);
+        this(source, target, constraints, updates, 1, true, false);
+    }
+
+    /** Supported, unit-cost transition with explicit updates and an explicit exactness. */
+    public ItsTransition(ItsLocation source, ItsLocation target,
+                         List<ItsLinearConstraint> constraints,
+                         List<ItsLinearExpression> updates, boolean exact) {
+        this(source, target, constraints, updates, 1, true, exact);
     }
 
     /** Supported, unit-cost transition with identity updates (target's own vars). */
     public ItsTransition(ItsLocation source, ItsLocation target,
                          List<ItsLinearConstraint> constraints) {
-        this(source, target, constraints, identity(target), 1, true);
+        this(source, target, constraints, identity(target), 1, true, false);
     }
 
     /** Unit-cost transition with identity updates and an explicit supported flag. */
     public ItsTransition(ItsLocation source, ItsLocation target,
                          List<ItsLinearConstraint> constraints, int cost, boolean supported) {
-        this(source, target, constraints, identity(target), cost, supported);
+        this(source, target, constraints, identity(target), cost, supported, false);
     }
 
     private static List<ItsLinearExpression> identity(ItsLocation target) {
@@ -84,6 +109,18 @@ public final class ItsTransition implements java.io.Serializable {
 
     /** False when the source clause could not be faithfully modelled (see class doc). */
     public boolean isSupported() { return supported; }
+
+    /**
+     * Whether the block relation this transition encodes is a tight
+     * {@code α ∘ (concrete step)} of the path-length abstraction (EXACT), rather
+     * than an over-approximation (LOSSY: havoc, a free primitive {@code getfield},
+     * a division/opaque envelope, a call/{@code extend^PL}, …). Only a recurrent
+     * non-termination witness whose stem and cycle are entirely EXACT lifts to a
+     * sound program-level non-termination proof; every other transition — the
+     * synthetic entry/sink, call and continuation edges, and anything unclassified
+     * — is LOSSY by default. Set at emission from {@code TransitionExactness}.
+     */
+    public boolean isExact() { return exact; }
 
     @Override
     public String toString() {

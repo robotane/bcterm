@@ -245,11 +245,18 @@ final class PolyItsEmitter {
             // bound. Emit the two convex halves as separate transitions instead — the
             // union is exactly the disequality (sound), and the backend ranks the two
             // sign-regions independently (e.g. |x| sign-split loops become provable).
+            // Faithfulness of this call-free block relation for the non-termination
+            // realizability check: EXACT iff every instruction denotes tightly. The
+            // sign/disequality regions above all narrow the SAME instruction sequence
+            // with a convex guard, so they share the block's exactness (a division
+            // block is LOSSY in every region — the envelope is never functional).
+            boolean exact = TransitionExactness.ofBlock(b, 0, instrs.size(), constLocals, fieldGhosts)
+                    == TransitionExactness.Exactness.EXACT;
             for (PLPolyhedron rel : rels) {
                 List<ItsLinearConstraint> guard = ItsConstraints.extract(rel, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                 for (BasicBlock s : succs) {
                     ItsLocation tgt = loc.get(s);
-                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc));
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, guard, havoc, exact));
                 }
             }
         }

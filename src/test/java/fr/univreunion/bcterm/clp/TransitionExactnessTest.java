@@ -12,6 +12,7 @@ import org.junit.Test;
 
 import fr.univreunion.bcterm.bytecode.BytecodeInstruction;
 import fr.univreunion.bcterm.bytecode.GetFieldInstruction;
+import fr.univreunion.bcterm.its.ItsTransition;
 import fr.univreunion.bcterm.loader.ClassFileImporter;
 import fr.univreunion.bcterm.program.BasicBlock;
 import fr.univreunion.bcterm.program.CFG;
@@ -96,5 +97,65 @@ public class TransitionExactnessTest {
         BasicBlock b = m.getCfg().getBlocks().get(0);
         assertEquals(TransitionExactness.Exactness.EXACT,
                 TransitionExactness.ofBlock(b, 0, 0, NO_CONST, NO_GHOST));
+    }
+
+    // ---- Emission wiring: the tag reaches the exported ITS transitions ----
+
+    private static int[] tagCounts(ItsExporter.Result r, String methodTag) {
+        int total = 0, lossy = 0;
+        for (ItsTransition t : r.its.transitions()) {
+            String src = t.source().name();
+            String tgt = t.target().name();
+            if (src.contains(methodTag) || tgt.contains(methodTag)) {
+                total++;
+                if (!t.isExact()) lossy++;
+            }
+        }
+        return new int[] { total, lossy };
+    }
+
+    /** A stationary all-EXACT method exports only EXACT block transitions. */
+    @Test
+    public void stuckExportsOnlyExactTransitions() throws Exception {
+        ItsExporter.Result r = ItsExporter.export(load());
+        int[] c = tagCounts(r, "stuck");
+        assertTrue("stuck must have transitions", c[0] > 0);
+        assertEquals("stuck: every block transition must be tagged EXACT, got " + c[1] + " LOSSY of " + c[0],
+                0, c[1]);
+    }
+
+    /** The exact down-counter likewise exports only EXACT block transitions. */
+    @Test
+    public void downExportsOnlyExactTransitions() throws Exception {
+        ItsExporter.Result r = ItsExporter.export(load());
+        int[] c = tagCounts(r, "down");
+        assertTrue("down must have transitions", c[0] > 0);
+        assertEquals("down: every block transition must be tagged EXACT, got " + c[1] + " LOSSY of " + c[0],
+                0, c[1]);
+    }
+
+    /** An integer-division guard (range envelope, never functional) exports a LOSSY edge. */
+    @Test
+    public void divGuardExportsALossyTransition() throws Exception {
+        ItsExporter.Result r = ItsExporter.export(load());
+        int[] c = tagCounts(r, "divGuard");
+        assertTrue("divGuard must have transitions", c[0] > 0);
+        assertTrue("divGuard: the division block must be tagged LOSSY (envelope, not functional)",
+                c[1] > 0);
+    }
+
+    /**
+     * A this-rooted int field read is ghost-promoted, so at emission {@code fieldLoop}
+     * is all-EXACT — the sound existential-input case (diverges for a receiver with the
+     * field positive), not a barrier. (The classifier alone, with no ghost map, still
+     * treats a bare {@code getfield} as LOSSY — see {@link #primitiveFieldGuardIsLossy}.)
+     */
+    @Test
+    public void fieldLoopExportsExactViaGhostPromotion() throws Exception {
+        ItsExporter.Result r = ItsExporter.export(load());
+        int[] c = tagCounts(r, "fieldLoop");
+        assertTrue("fieldLoop must have transitions", c[0] > 0);
+        assertEquals("fieldLoop: promoted stable field must export EXACT, got " + c[1] + " LOSSY of " + c[0],
+                0, c[1]);
     }
 }

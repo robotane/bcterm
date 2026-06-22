@@ -37,14 +37,28 @@ public class NonTermShapes {
     }
 
     /**
-     * Guard reads a primitive instance field ({@code getfield g}), which the
-     * path-length abstraction leaves a free integer — the block relation is LOSSY,
-     * so this loop can never be certified non-terminating by the realizability check
-     * (honest: the abstraction cannot know the field stays positive).
+     * Guard reads a primitive instance field. On its own ({@code TransitionExactness}
+     * with no ghost map) a {@code getfield} is a free integer — LOSSY. But a this-rooted
+     * int field is promoted to a stable ghost local by {@code FieldGhostPromotion}, so in
+     * the exported ITS the read is an EXACT load of a free-but-fixed ghost — modelling
+     * exactly the legitimate existential input of non-termination (this loop diverges for
+     * a receiver with {@code g > 0}, which is a sound program-level non-termination).
      */
     public void fieldLoop() {
         while (this.g > 0) {
             // no progress
+        }
+    }
+
+    /**
+     * Guard depends on an integer division, whose path-length denotation is a range
+     * envelope ({@code c·so ≤ si ≤ c·so+(c-1)}) — never a function, so the block
+     * relation is LOSSY and can never be part of a certifiable non-termination witness.
+     * (The abstraction cannot know the true quotient.)
+     */
+    public static void divGuard(int i) {
+        while (i / 3 > 0) {
+            i = i - 1;
         }
     }
 }
