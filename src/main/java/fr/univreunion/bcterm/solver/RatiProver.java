@@ -590,4 +590,28 @@ public final class RatiProver {
         // NONTERMINATES. (prove() uses the projected run, cached under a separate key.)
         return runRati(koatFile, 0, false) == 3;
     }
+
+    /**
+     * Whether RaTI's non-termination of the in-process ITS lifts to a SOUND
+     * <em>program-level</em> NONTERMINATES — the realizability certificate of
+     * {@link NonTermRealizability}: an all-{@link fr.univreunion.bcterm.its.ItsTransition#isExact()
+     * EXACT}, stationary recurrent witness reached from a concrete entry, so the
+     * infinite ITS run is a genuine concrete one despite the path-length
+     * over-approximation. Runs only on the in-process object-handoff path (the
+     * exactness map is keyed by the translated transition identities), returning
+     * {@code false} otherwise or on any fault — so it can only ever ADD a proven
+     * non-termination, never turn a terminating verdict unsound.
+     */
+    public boolean certifiesNonTermination(IntegerTransitionSystem bcIts, String entry) {
+        if (bcIts == null || entry == null || !inProcess()) return false;
+        try {
+            RatiItsBridge.Tagged tg = RatiItsBridge.toRatiTagged(bcIts, entry, cutEntries);
+            fr.univreunion.rati.ranking.FarkasRanking.Certificate cert =
+                    fr.univreunion.rati.ranking.FarkasRanking.proveWithCertificate(
+                            tg.its, RatiItsBridge.INIT);
+            return NonTermRealizability.certify(cert, tg.exact);
+        } catch (LinkageError | RuntimeException e) {
+            return false;   // rati/Apron not loadable in-process, or a prover fault
+        }
+    }
 }

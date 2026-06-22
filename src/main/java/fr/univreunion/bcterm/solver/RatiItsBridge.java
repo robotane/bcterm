@@ -81,8 +81,43 @@ public final class RatiItsBridge {
      * carries the callee's input→output summary on its continuation edge (Def 51), so the
      * inlined body is redundant for the caller's own termination.
      */
+    /**
+     * A translated RaTI ITS together with the per-transition exactness of its
+     * source path-length block relation (see {@link ItsTransition#isExact()}),
+     * keyed by RaTI transition object identity so a non-termination witness's
+     * transitions can be classified. The synthetic {@code koat_init} entry rule is
+     * absent from the map (it is the input-freedom entry, allowed by the
+     * realizability check on the witness stem).
+     */
+    public static final class Tagged {
+        public final fr.univreunion.rati.its.IntegerTransitionSystem its;
+        public final java.util.Map<fr.univreunion.rati.its.ItsTransition, Boolean> exact;
+        Tagged(fr.univreunion.rati.its.IntegerTransitionSystem its,
+               java.util.Map<fr.univreunion.rati.its.ItsTransition, Boolean> exact) {
+            this.its = its;
+            this.exact = exact;
+        }
+    }
+
     public static fr.univreunion.rati.its.IntegerTransitionSystem toRati(
             IntegerTransitionSystem bc, String startFunctor, Set<String> cutEntries) {
+        return toRati(bc, startFunctor, cutEntries, null);
+    }
+
+    /** As {@link #toRati(IntegerTransitionSystem, String, Set)}, also returning the
+     *  per-transition exactness map (RaTI transition identity → EXACT). */
+    public static Tagged toRatiTagged(
+            IntegerTransitionSystem bc, String startFunctor, Set<String> cutEntries) {
+        java.util.Map<fr.univreunion.rati.its.ItsTransition, Boolean> exact =
+                new java.util.IdentityHashMap<fr.univreunion.rati.its.ItsTransition, Boolean>();
+        fr.univreunion.rati.its.IntegerTransitionSystem its =
+                toRati(bc, startFunctor, cutEntries, exact);
+        return new Tagged(its, exact);
+    }
+
+    private static fr.univreunion.rati.its.IntegerTransitionSystem toRati(
+            IntegerTransitionSystem bc, String startFunctor, Set<String> cutEntries,
+            java.util.Map<fr.univreunion.rati.its.ItsTransition, Boolean> exactOut) {
         Set<String> reachable = reachableFrom(bc, startFunctor, cutEntries);
         List<String> stateVars = stateVariables(bc, startFunctor);
 
@@ -131,15 +166,20 @@ public final class RatiItsBridge {
             fr.univreunion.rati.its.ItsLocation src = locs.get(t.source().name());
             fr.univreunion.rati.its.ItsLocation tgt = locs.get(t.target().name());
             List<fr.univreunion.rati.its.ItsLinearConstraint> guard = guard(t.constraints());
+            fr.univreunion.rati.its.ItsTransition rt;
             if (t.isSupported()) {
                 List<fr.univreunion.rati.its.ItsLinearExpression> updates =
                         new ArrayList<fr.univreunion.rati.its.ItsLinearExpression>();
                 for (ItsLinearExpression e : t.updates()) updates.add(expr(e));
-                out.addTransition(new fr.univreunion.rati.its.ItsTransition(src, tgt, guard, updates));
+                rt = new fr.univreunion.rati.its.ItsTransition(src, tgt, guard, updates);
             } else {
                 // Mirror KoatParser's unsupported encoding: identity updates, unit cost.
-                out.addTransition(new fr.univreunion.rati.its.ItsTransition(src, tgt, guard, 1, false));
+                rt = new fr.univreunion.rati.its.ItsTransition(src, tgt, guard, 1, false);
             }
+            out.addTransition(rt);
+            // An unsupported transition is never faithful (identity updates drop the
+            // real relation), so it can only be LOSSY regardless of the block tag.
+            if (exactOut != null) exactOut.put(rt, t.isSupported() && t.isExact());
         }
         return out;
     }
