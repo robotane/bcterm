@@ -3,8 +3,12 @@ package fr.univreunion.bcterm.analysis.pathlength;
 import java.util.ArrayList;
 import java.util.List;
 
+import apron.Abs0Bridge;
+import apron.Abstract0;
 import apron.Abstract1;
 import apron.ApronException;
+import apron.Dimchange;
+import apron.Dimperm;
 import apron.Environment;
 import apron.Lincons1;
 import apron.Linexpr1;
@@ -80,6 +84,24 @@ public final class PLPolyhedron {
      * (the property sets the default; production reads it once and never flips it).
      */
     static boolean THIN_MEET = Boolean.parseBoolean(System.getProperty("bcterm.thinMeet", "true"));
+
+    /**
+     * Abstract0 (integer-dimension) composition fast path (-Dbcterm.abs0Compose, default OFF).
+     * The default {@link #seqCompose} drives Apron at the {@link Abstract1} level, where every
+     * {@code renameCopy}/{@code changeEnvironment} re-derives its dimension map from the variable
+     * <em>names</em> ({@code StringVar.compareTo}, {@code Environment.rename}/{@code dimchange2}) —
+     * the dominant leaf in the whole-jar path-length profile. But the entire map sequence of a
+     * composition depends only on the six dimension counts {@code (li, si, lo, so, other.lo,
+     * other.so)} (plus the thin flag), which recur across the fixpoint. This path memoises the
+     * exact {@code Dimperm}/{@code Dimchange} objects Apron itself computes from the (memoised)
+     * environments into a {@link ComposePlan} and replays them once at the {@code Abstract0}
+     * level, so the per-compose name resolution vanishes while the native polyhedral math is
+     * byte-for-byte the same one the Abstract1 ops would have driven. Off by default and guarded
+     * by an A/B byte-identity corpus check; enable with {@code -Dbcterm.abs0Compose=true}.
+     *
+     * <p>Non-final/package-visible so the equivalence test can A/B both paths in one JVM.
+     */
+    static boolean ABS0_COMPOSE = Boolean.parseBoolean(System.getProperty("bcterm.abs0Compose", "false"));
 
     /**
      * Diagnostic profile of seqCompose (-Dbcterm.composeProfile). Splits the hot path into the
@@ -428,6 +450,7 @@ public final class PLPolyhedron {
      * @return polyhedron over {@code (li, si) → (other.lo, other.so)}
      */
     public PLPolyhedron seqCompose(PLPolyhedron other) {
+        if (ABS0_COMPOSE) return seqComposeAbs0(other);
         // Step 1: rename this's output lo_k/so_k → tl_k/ts_k
         String[] thisOutFrom = new String[lo + so];
         String[] thisOutTo   = new String[lo + so];
@@ -558,6 +581,159 @@ public final class PLPolyhedron {
 
             return new PLPolyhedron(li, si, other.lo, other.so, a1);
         } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    // -------------------------------------------------------------------------
+    // Abstract0 (integer-dimension) fast path — see ABS0_COMPOSE.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The full dimension-map program of one {@code this ;^PL other} composition, precomputed from
+     * the six dimension counts (and the thin flag) so the millions of compositions that share a
+     * shape reuse it. Every {@link Dimperm}/{@link Dimchange} here is the object Apron derives from
+     * the (memoised) environments — the same maps {@link #seqCompose}'s Abstract1 ops compute
+     * internally — so replaying them at the {@code Abstract0} level in {@link #seqComposeAbs0} is
+     * byte-identical to the Abstract1 path while doing zero per-compose name resolution.
+     */
+    private static final class ComposePlan {
+        final Dimperm permThis;        // rename this outputs lo/so → tl/ts (null if none)
+        final Dimperm permOther;       // rename other inputs li/si → tl/ts (null if none)
+        final Dimchange[] liftThis;    // renamed(this) env → full joint env (add ⊤)
+        final Dimchange[] liftOther;   // renamed(other) env → full joint env (add ⊤)
+        final boolean thinProject;
+        final Dimchange[] thinProj;    // full joint → capped joint (remove high locals), both operands
+        final Dimchange[] resultProj;  // meet env → result env (remove temporaries)
+        final boolean reexpand;
+        final Dimchange[] reexpandDc;  // result env → full frame (re-add high locals as ⊤)
+        final int[] capDims;           // non-thin §8 cap: dims to forget in the result env (or null)
+        final Environment finalEnv;    // env of the produced value = buildEnv(li, si, other.lo, other.so)
+        ComposePlan(Dimperm permThis, Dimperm permOther, Dimchange[] liftThis, Dimchange[] liftOther,
+                boolean thinProject, Dimchange[] thinProj, Dimchange[] resultProj,
+                boolean reexpand, Dimchange[] reexpandDc, int[] capDims, Environment finalEnv) {
+            this.permThis = permThis; this.permOther = permOther;
+            this.liftThis = liftThis; this.liftOther = liftOther;
+            this.thinProject = thinProject; this.thinProj = thinProj; this.resultProj = resultProj;
+            this.reexpand = reexpand; this.reexpandDc = reexpandDc;
+            this.capDims = capDims; this.finalEnv = finalEnv;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, ComposePlan> PLAN_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<Long, ComposePlan>();
+
+    /** Applies one memoised env transform at the Abstract0 level, mirroring {@code changeEnvironment}
+     *  (add the new dims — {@code project} sets them to 0 vs ⊤ — then remove the gone dims). */
+    private static void applyDc(Manager m, Abstract0 a, Dimchange[] dc, boolean project) throws ApronException {
+        if (dc == null) return;
+        if (dc[0] != null) a.addDimensions(m, dc[0], project);
+        if (dc[1] != null) a.removeDimensions(m, dc[1]);
+    }
+
+    /**
+     * Abstract0 replay of {@link #seqCompose}: identical native polyhedral operations (permute,
+     * add/remove dims, meet, forget) driven by the memoised {@link ComposePlan}, with the result
+     * re-attached to its positional names exactly once. See {@link #ABS0_COMPOSE}.
+     */
+    private PLPolyhedron seqComposeAbs0(PLPolyhedron other) {
+        try {
+            ComposePlan plan = planFor(other);
+            final Manager m = mgr();
+            // First op must COPY (abs/other.abs are shared immutable fields, never mutated).
+            Abstract0 a1 = plan.permThis != null
+                    ? abs.getAbstract0Ref().permuteDimensionsCopy(m, plan.permThis)
+                    : new Abstract0(m, abs.getAbstract0Ref());
+            Abstract0 a2 = plan.permOther != null
+                    ? other.abs.getAbstract0Ref().permuteDimensionsCopy(m, plan.permOther)
+                    : new Abstract0(m, other.abs.getAbstract0Ref());
+            applyDc(m, a1, plan.liftThis, false);   // lift to joint env as ⊤ (add-only ⇒ project=false)
+            applyDc(m, a2, plan.liftOther, false);
+            if (plan.thinProject) {                 // project high locals out before the meet (thin)
+                applyDc(m, a1, plan.thinProj, true);
+                applyDc(m, a2, plan.thinProj, true);
+            }
+            a1.meet(m, a2);                         // a1 := a1 ⊓ a2
+            a2.dispose();                           // free the spent operand now
+            if (GC_EVERY_COMPOSES > 0 && (COMPOSES.incrementAndGet() % GC_EVERY_COMPOSES) == 0) System.gc();
+            applyDc(m, a1, plan.resultProj, true);  // project temporaries out
+            if (plan.reexpand) {
+                applyDc(m, a1, plan.reexpandDc, false);   // thin: re-add high locals as ⊤
+            } else if (plan.capDims != null) {
+                a1.forget(m, plan.capDims, false);        // non-thin: §8 worst-case cap
+            }
+            Abstract1 out = Abs0Bridge.wrap(m, plan.finalEnv, a1);
+            return new PLPolyhedron(li, si, other.lo, other.so, out);
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    /** Memoised {@link ComposePlan} for {@code this ;^PL other}, keyed by the six dim counts + thin. */
+    private ComposePlan planFor(PLPolyhedron other) throws ApronException {
+        final int K = LOCALS_TRACKED;
+        final boolean thin = THIN_MEET && K > 0;
+        long key = (li & 0x3FFL) | ((si & 0x3FFL) << 10) | ((lo & 0x3FFL) << 20)
+                | ((so & 0x3FFL) << 30) | ((long)(other.lo & 0x3FFL) << 40)
+                | ((long)(other.so & 0x3FFL) << 50) | ((thin ? 1L : 0L) << 62);
+        ComposePlan p = PLAN_CACHE.get(key);
+        if (p != null) return p;
+        p = buildPlan(li, si, lo, so, other.li, other.si, other.lo, other.so, thin, K);
+        PLAN_CACHE.putIfAbsent(key, p);
+        return p;
+    }
+
+    /** Builds a {@link ComposePlan} by deriving each map through the very {@link Environment} methods
+     *  that {@code renameCopy}/{@code changeEnvironment}/{@code forget} call internally, so the replay
+     *  is provably the same transformation. {@code oLi==lo} and {@code oSi==so} (seqCompose precondition). */
+    private static ComposePlan buildPlan(int li, int si, int lo, int so,
+            int oLi, int oSi, int oLo, int oSo, boolean thin, int K) throws ApronException {
+        // Rename maps (mirror seqCompose steps 1–2).
+        String[] tf = new String[lo + so], tt = new String[lo + so];
+        for (int k = 0; k < lo; k++) { tf[k] = "lo" + k; tt[k] = "tl" + k; }
+        for (int k = 0; k < so; k++) { tf[lo + k] = "so" + k; tt[lo + k] = "ts" + k; }
+        String[] of = new String[oLi + oSi], ot = new String[oLi + oSi];
+        for (int k = 0; k < oLi; k++) { of[k] = "li" + k; ot[k] = "tl" + k; }
+        for (int k = 0; k < oSi; k++) { of[oLi + k] = "si" + k; ot[oLi + k] = "ts" + k; }
+
+        Dimperm permThis = null; Environment renThisEnv;
+        if (tf.length > 0) { Dimperm[] ph = new Dimperm[1]; renThisEnv = buildEnv(li, si, lo, so).rename(tf, tt, ph); permThis = ph[0]; }
+        else renThisEnv = buildEnv(li, si, lo, so);
+        Dimperm permOther = null; Environment renOtherEnv;
+        if (of.length > 0) { Dimperm[] po = new Dimperm[1]; renOtherEnv = buildEnv(oLi, oSi, oLo, oSo).rename(of, ot, po); permOther = po[0]; }
+        else renOtherEnv = buildEnv(oLi, oSi, oLo, oSo);
+
+        Environment fullJoint = jointEnv(li, si, lo, so, oLo, oSo);
+        Dimchange[] liftThis = renThisEnv.dimchange2(fullJoint);
+        Dimchange[] liftOther = renOtherEnv.dimchange2(fullJoint);
+
+        int jli = thin ? Math.min(li, K) : li;
+        int jlo = thin ? Math.min(lo, K) : lo;
+        int jolo = thin ? Math.min(oLo, K) : oLo;
+        boolean thinProject = thin && (jli < li || jlo < lo || jolo < oLo);
+        Environment meetEnv = fullJoint;
+        Dimchange[] thinProj = null;
+        if (thinProject) {
+            Environment redJoint = jointEnv(jli, si, jlo, so, jolo, oSo);
+            thinProj = fullJoint.dimchange2(redJoint);
+            meetEnv = redJoint;
+        }
+
+        Environment resultEnv = buildEnv(jli, si, jolo, oSo);
+        Dimchange[] resultProj = meetEnv.dimchange2(resultEnv);
+
+        Environment fullFrame = buildEnv(li, si, oLo, oSo);
+        boolean reexpand = false; Dimchange[] reexpandDc = null; int[] capDims = null;
+        if (thin) {
+            if (jli < li || jolo < oLo) { reexpand = true; reexpandDc = resultEnv.dimchange2(fullFrame); }
+        } else if (K > 0) {
+            // capLocalsInPlace(a1, li, oLo): forget li_k and lo_k for k ≥ K (resultEnv == fullFrame here).
+            List<Integer> ds = new ArrayList<Integer>();
+            for (int k = K; k < li; k++) ds.add(Integer.valueOf(resultEnv.dimOfVar("li" + k)));
+            for (int k = K; k < oLo; k++) ds.add(Integer.valueOf(resultEnv.dimOfVar("lo" + k)));
+            if (!ds.isEmpty()) {
+                capDims = new int[ds.size()];
+                for (int i = 0; i < capDims.length; i++) capDims[i] = ds.get(i).intValue();
+            }
+        }
+        return new ComposePlan(permThis, permOther, liftThis, liftOther,
+                thinProject, thinProj, resultProj, reexpand, reexpandDc, capDims, fullFrame);
     }
 
     // =========================================================================

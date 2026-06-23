@@ -29,6 +29,7 @@ public final class Flags {
 
     private static final Set<String> KNOWN = new LinkedHashSet<String>(Arrays.asList(
             // --- bcterm.* : pipeline, budgets, kill-switches, diagnostics
+            "bcterm.abs0Compose",
             "bcterm.acyclicList",
             "bcterm.acyclicSkip",
             "bcterm.allowUnknownFlags",
