@@ -443,6 +443,13 @@ ADVANCED TUNING (-D flags)
             UNKNOWN by every ranking tier is re-proved under the convex hull
             of the inputs its in-program call sites actually pass (reported
             "closed-world", never as an unconditional guarantee).
+    -Dbcterm.nonTermRealizable=true
+            Opt in to SOUND program-level non-termination: a method left
+            UNKNOWN by every ranking tier is reported NONTERMINATES when RaTI's
+            recurrent-set witness is an EXACT, bounded run reachable from a
+            concrete entry (the path-length over-approximation discharged).
+            Default off — the over-approximation makes an ITS-level
+            non-termination unsound for the program unless so certified.
     -Dbcterm.allowUnknownFlags=true
             Downgrade an unrecognised -Dbcterm.*/-Drati.*/-Dbinterm.*/
             -Dsct.* flag from a startup error to a warning (e.g. running an

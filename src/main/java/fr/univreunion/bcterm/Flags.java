@@ -50,6 +50,7 @@ public final class Flags {
             "bcterm.maxLocalsTracked",
             "bcterm.memoBypass",
             "bcterm.methodBudget",
+            "bcterm.nonTermRealizable",
             "bcterm.numericClosedWorld",
             "bcterm.proofExport",
             "bcterm.proofExportOut",

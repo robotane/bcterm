@@ -380,6 +380,17 @@ final class RankingCascade {
         }
     }
 
+    /** Asks the realizability checker to SOUNDLY certify program-level non-termination:
+     *  RaTI's recurrent-set witness lifted to the program only when it is an EXACT +
+     *  bounded run reached from a concrete entry (see {@link RatiProver#certifiesNonTermination}
+     *  and {@code NonTermRealizability}). Unlike {@link #provesNonTerm}, this is sound for
+     *  the program — the path-length over-approximation is discharged — so it may set the
+     *  emitted verdict. In-process only; best-effort false on any failure. */
+    static boolean certifiesNonTerm(RatiProver rati, ItsExporter.Result its, String name) {
+        String entry = its.entryByMethod.get(name);
+        return entry != null && rati.certifiesNonTermination(its.its, entry);
+    }
+
     /** Waits at most {@code ms} for a tier's verdict: the result if it completes in time,
      *  or {@code null} if it is still running (leaving the future running for the caller to
      *  await later). Cancellation/interruption/failure map to UNKNOWN, as {@link #await}. */

@@ -419,18 +419,28 @@ final class VerdictLoop {
         // [BCTerm] line the gate parses is byte-identical.
         boolean nonTerm = report && result == TerminationResult.UNKNOWN
                 && RankingCascade.provesNonTerm(rati, its, m.presentationName());
-        if (nonTerm) {
-            // RaTI proved a recurrent set: show the verdict as NONTERMINATES outright,
+        // SOUND program-level non-termination (opt-in, -Dbcterm.nonTermRealizable): unlike
+        // the report probe above, this discharges the path-length over-approximation — the
+        // recurrent witness is EXACT, bounded and reached from a concrete entry — so it may
+        // change the EMITTED verdict, not just the report bucket, and it fires whether or not
+        // `--report` is on. Default OFF ⇒ the [BCTerm] line the gate parses is byte-identical.
+        boolean certifiedNonTerm = result == TerminationResult.UNKNOWN
+                && Boolean.getBoolean("bcterm.nonTermRealizable")
+                && RankingCascade.certifiesNonTerm(rati, its, m.presentationName());
+        if (nonTerm || certifiedNonTerm) {
+            // A recurrent set was proved: show the verdict as NONTERMINATES outright,
             // not "UNKNOWN … ; proven" — the word UNKNOWN alone reads as "no result".
-            System.out.printf("[BCTerm] %s : NONTERMINATES  (proven via RaTI recurrent set)%n",
-                    m.displayName());
+            // A realizable (sound) certificate outranks the report-only ITS-level probe.
+            String how = certifiedNonTerm ? "proven via realizable recurrent set"
+                                          : "proven via RaTI recurrent set";
+            System.out.printf("[BCTerm] %s : NONTERMINATES  (%s)%n", m.displayName(), how);
         } else {
             System.out.printf("[BCTerm] %s : %s  (%svia %s%s)%n",
                     m.displayName(), result,
                     qualifier, via,
                     reason != null ? "; " + reason : "");
         }
-        if (report) reportFacts.add(ReportAssembler.classifyForReport(m, result, kind, nonTerm, its, proofDetail, reportKoat, numericWin, numericBound));
+        if (report) reportFacts.add(ReportAssembler.classifyForReport(m, result, kind, nonTerm || certifiedNonTerm, its, proofDetail, reportKoat, numericWin, numericBound));
         if (Boolean.getBoolean("bcterm.timeMethods")) {
             System.err.printf("[timeMethod] %.1f %s %s%n",
                     (System.nanoTime() - __t0) / 1e6, result, m.displayName());
