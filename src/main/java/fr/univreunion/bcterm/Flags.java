@@ -38,6 +38,8 @@ public final class Flags {
             "bcterm.composeProfile",
             "bcterm.dimProbe",
             "bcterm.divergentDrop",
+            "bcterm.dumpRatiDir",
+            "bcterm.dumpRatiEntry",
             "bcterm.dumpSafeSkip",
             "bcterm.exportThreads",
             "bcterm.forkExport",

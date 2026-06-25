@@ -353,12 +353,49 @@ public final class RatiProver {
                     RatiItsBridge.toRati(bcIts, entry, cutEntries);
             if (Boolean.getBoolean("bcterm.ratiDebug") && IN_PROC_SEEN.compareAndSet(false, true))
                 System.err.println("[RaTI] in-process object handoff ENGAGED");
-            return fr.univreunion.rati.rank.RankMain.proveExitCode(rIts, RatiItsBridge.INIT);
+            maybeDumpEngineInput(rIts, entry);
+            Integer __rc = fr.univreunion.rati.rank.RankMain.proveExitCode(rIts, RatiItsBridge.INIT);
+            maybeDumpEngineVerdict(entry, __rc);
+            return __rc;
         } catch (LinkageError e) {
             return null;   // rati/Apron not loadable in-process → fork
         } catch (RuntimeException e) {
             return null;   // unexpected throw → fork (sound: never a wrong verdict)
         }
+    }
+
+    // TEMP diagnostic (-Dbcterm.dumpRatiDir=<dir> -Dbcterm.dumpRatiEntry=<substr,...>):
+    // writes the EXACT engine input (rati ITS after the bottom-up cut, KoAT text) and the
+    // raw exit code for every in-process prove whose entry functor matches a substring.
+    private static final String DUMP_DIR = System.getProperty("bcterm.dumpRatiDir");
+    private static final String[] DUMP_MATCH;
+    static {
+        String m = System.getProperty("bcterm.dumpRatiEntry", "");
+        DUMP_MATCH = m.isEmpty() ? new String[0] : m.split(",");
+    }
+    private static final java.util.concurrent.atomic.AtomicInteger DUMP_N =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static boolean dumpMatches(String entry) {
+        if (DUMP_DIR == null) return false;
+        for (String s : DUMP_MATCH) if (entry.contains(s)) return true;
+        return false;
+    }
+    private static void maybeDumpEngineInput(
+            fr.univreunion.rati.its.IntegerTransitionSystem rIts, String entry) {
+        if (!dumpMatches(entry)) return;
+        try {
+            String name = String.format("%03d_%s.koat", DUMP_N.incrementAndGet(),
+                    entry.replaceAll("[^A-Za-z0-9_.]", "-"));
+            Files.write(new File(DUMP_DIR, name).toPath(),
+                    fr.univreunion.rati.its.KoatPrinter.print(rIts)
+                            .getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            System.err.println("[dumpRati] cannot write: " + e.getMessage());
+        }
+    }
+    private static void maybeDumpEngineVerdict(String entry, Integer rc) {
+        if (!dumpMatches(entry)) return;
+        System.err.println("[dumpRati] rc=" + rc + " entry=" + entry);
     }
 
     /** Maps a raw RaTI exit code to a verdict (see {@link #prove(File, int)}'s switch). */
