@@ -176,9 +176,33 @@ public final class PolyClpRelationBuilder {
             Map<String, PLPolyhedron> returnSummaries,
             java.util.Set<String> droppableCallees,
             java.util.Set<String> candidateSink) {
+        addMethodToIts(its, method, initLocals, frameLocals, frameStack,
+                cyclicity, sharing, aliasing, typing, context, callResolver, program,
+                cycEffects, returnSummaries, droppableCallees, candidateSink, false);
+    }
+
+    /** As {@link #addMethodToIts}, with {@code skeleton = true} emitting the method's
+     *  structure (same locations, same edges, same call-target resolution — hence the
+     *  same context-specialised callee-entry names) with trivial guards/updates and no
+     *  Apron compose. See {@link PolyItsEmitter#addMethodToIts} for the observability
+     *  argument that makes this byte-identical for every consulted proof. */
+    public static void addMethodToIts(IntegerTransitionSystem its, Method method, int initLocals,
+            int frameLocals, int frameStack,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing,
+            BytecodeTypeAnalysis.Result typing,
+            ClpPlContext context,
+            CallTargetResolver callResolver,
+            Program program,
+            CyclicityEffects.Summary cycEffects,
+            Map<String, PLPolyhedron> returnSummaries,
+            java.util.Set<String> droppableCallees,
+            java.util.Set<String> candidateSink,
+            boolean skeleton) {
         PolyItsEmitter.addMethodToIts(its, method, initLocals, frameLocals, frameStack,
                 cyclicity, sharing, aliasing, typing, context, callResolver, program,
-                cycEffects, returnSummaries, droppableCallees, candidateSink);
+                cycEffects, returnSummaries, droppableCallees, candidateSink, skeleton);
     }
 
     // =========================================================================

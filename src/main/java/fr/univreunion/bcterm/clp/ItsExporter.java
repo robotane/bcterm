@@ -18,6 +18,7 @@ import fr.univreunion.bcterm.its.IntegerTransitionSystem;
 import fr.univreunion.bcterm.its.ItsLinearConstraint;
 import fr.univreunion.bcterm.its.ItsLinearExpression;
 import fr.univreunion.bcterm.its.ItsLocation;
+import fr.univreunion.bcterm.its.ItsReachability;
 import fr.univreunion.bcterm.its.ItsTransition;
 import fr.univreunion.bcterm.its.ItsVars;
 import fr.univreunion.bcterm.program.BasicBlock;
@@ -156,6 +157,40 @@ public final class ItsExporter {
             new java.util.concurrent.atomic.LongAdder();
     /** Global pre-pass phase times of the last {@link #buildFrom} (ms): cyclicity / return summaries. */
     private static volatile double lastGlobalPaMs, lastGlobalPlMs;
+
+    /**
+     * -Dbcterm.skipAcyclicFragments=&lt;file&gt; (acyclic-fragment pruning): presentation
+     * names (one per line; a leading "trivial :" from {@code -Dbcterm.acyclicList} is stripped)
+     * of methods whose per-method fragment is emitted as a SKELETON — identical structure
+     * (locations, order, edges, context-specialised callee-entry names), empty guards, havoc
+     * updates, zero Apron compose. Intended input: the SAFE set dumped by
+     * {@code -Dbcterm.plAttribution -Dbcterm.dumpSafeSkip} (acyclic-trivial AND not
+     * forward-reachable from any cycle-reaching location), for which the skeleton is
+     * byte-identical by construction (see {@link PolyItsEmitter#addMethodToIts}). Loaded
+     * once; empty/unset means build everything.
+     */
+    private static volatile Set<String> skipFragments;   // null = not yet loaded
+    private static Set<String> skipFragmentSet() {
+        Set<String> s = skipFragments;
+        if (s != null) return s;
+        s = new LinkedHashSet<String>();
+        String path = System.getProperty("bcterm.skipAcyclicFragments");
+        if (path != null && !path.isEmpty()) {
+            try {
+                for (String line : java.nio.file.Files.readAllLines(java.nio.file.Paths.get(path))) {
+                    String n = line.trim();
+                    int c = n.indexOf(':');            // strip "trivial : " / "cyclic : " prefixes
+                    if (c >= 0 && n.substring(0, c).trim().matches("[a-z]+")) n = n.substring(c + 1).trim();
+                    if (!n.isEmpty()) s.add(n);
+                }
+            } catch (java.io.IOException e) {
+                System.err.println("[BCTerm] WARNING: cannot read skipAcyclicFragments file '"
+                        + path + "': " + e.getMessage());
+            }
+        }
+        skipFragments = s;
+        return s;
+    }
 
     /** Preliminary-analysis work (sharing+cyclicity+aliasing+typing), summed over methods, ms. */
     public static double paLocalMillis() { return paNanos.sum() * 1e-6; }
@@ -347,6 +382,66 @@ public final class ItsExporter {
         // The shared non-terminating sink a call to an unanalysable (unsupported)
         // in-program callee diverges into (audit S1 / A1). Harmless if unreferenced.
         PolyClpRelationBuilder.addDivergentSink(its, frameLocals, frameStack);
+
+        // -Dbcterm.plAttribution (diagnostic): how much of the per-method fragment-PL time
+        // is spent on ACYCLIC-TRIVIAL methods (entry cannot reach any control cycle in the
+        // complete inter-procedural ITS — the reportAcyclicStats set) versus methods that
+        // actually need a ranking proof. Gross ceiling for a fragment-pruning lever; the
+        // truly-safe subset excludes acyclic methods whose body/summary feeds a caller's
+        // cycle, which this location-level classification does NOT subtract.
+        if (Boolean.getBoolean("bcterm.plAttribution")) {
+            java.util.Set<String> reachesCycle = ItsReachability.locationsReachingCycle(its);
+            // RaTI ranks each non-trivial method over its WHOLE (context-expanded) reachable
+            // subgraph, so pruning callee f can change a verdict if f is FORWARD-reachable from
+            // ANY location that reaches a cycle — every such location lies inside some non-trivial
+            // method's ranking scope, across all call contexts. Seed = all of reachesCycle (not
+            // just DEFAULT-context method entries, which miss the cross-context call edges);
+            // forward-close over the full ITS. A location outside the closure is reachable only
+            // from trivially-terminating computations and is byte-identically prunable BY
+            // CONSTRUCTION.
+            java.util.Map<String, java.util.List<String>> succ = new java.util.HashMap<String, java.util.List<String>>();
+            for (ItsTransition t : its.transitions())
+                succ.computeIfAbsent(t.source().name(), k -> new java.util.ArrayList<String>()).add(t.target().name());
+            java.util.Set<String> consumedEntries = new java.util.HashSet<String>(reachesCycle);  // needed locations
+            java.util.Deque<String> bfs = new java.util.ArrayDeque<String>(reachesCycle);
+            while (!bfs.isEmpty()) {
+                java.util.List<String> ss = succ.get(bfs.poll());
+                if (ss == null) continue;
+                for (String d : ss) if (consumedEntries.add(d)) bfs.add(d);
+            }
+            long cyclicNs = 0L, acyclicNs = 0L, safeNs = 0L, consumedNs = 0L;
+            int cyclicN = 0, acyclicN = 0, safeN = 0, consumedN = 0;
+            java.util.List<String> safeNames = new java.util.ArrayList<String>();
+            for (Fragment f : fragments) {
+                if (f == null || f.failed) continue;
+                boolean reachesCyc = f.entryFunctor != null && reachesCycle.contains(f.entryFunctor);
+                if (reachesCyc) { cyclicNs += f.plOwnNanos; cyclicN++; continue; }
+                acyclicNs += f.plOwnNanos; acyclicN++;
+                boolean consumed = f.entryFunctor != null && consumedEntries.contains(f.entryFunctor);
+                if (consumed) { consumedNs += f.plOwnNanos; consumedN++; }
+                else { safeNs += f.plOwnNanos; safeN++; if (f.entryKey != null) safeNames.add(f.entryKey); }
+            }
+            double ms = 1e-6;
+            long totNs = cyclicNs + acyclicNs;
+            System.err.printf("[plAttribution] fragment-PL=%.0fms | cyclic(needed)=%.0fms (%d) "
+                    + "| acyclic-trivial=%.0fms (%d, %.1f%% of fragment-PL) "
+                    + "| globalSummaries(unattributed)=%.0fms reused=%b%n",
+                    totNs * ms, cyclicNs * ms, cyclicN, acyclicNs * ms, acyclicN,
+                    totNs <= 0 ? 0.0 : 100.0 * acyclicNs / totNs, lastGlobalPlMs, !freshState);
+            System.err.printf("[plAttribution] refined: SAFE-skip(acyclic & not-reachable-from-cycle)=%.0fms (%d) "
+                    + "| consumed-by-cycle(must keep)=%.0fms (%d) | safe%%ofFragmentPL=%.1f%%%n",
+                    safeNs * ms, safeN, consumedNs * ms, consumedN,
+                    totNs <= 0 ? 0.0 : 100.0 * safeNs / totNs);
+            String dump = System.getProperty("bcterm.dumpSafeSkip");
+            if (dump != null && !dump.isEmpty()) {
+                try {
+                    java.nio.file.Files.write(java.nio.file.Paths.get(dump), safeNames);
+                    System.err.println("[plAttribution] wrote " + safeN + " safe-skip names to " + dump);
+                } catch (java.io.IOException e) {
+                    System.err.println("[plAttribution] WARNING: cannot write safe-skip dump: " + e.getMessage());
+                }
+            }
+        }
         long tEnd = System.nanoTime();
         if (TIME) {
             double ms = 1e-6;
@@ -388,6 +483,7 @@ public final class ItsExporter {
         boolean failed;
         String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
         String methodName;   // owning method presentationName (for methodByLocation)
+        long plOwnNanos;     // -Dbcterm.plAttribution: this method's own PL fragment time
         Fragment(boolean collectingSink) {
             this.sink = collectingSink ? new LinkedHashSet<String>() : null;
         }
@@ -404,6 +500,11 @@ public final class ItsExporter {
         frag.methodName = method.presentationName();
         List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
         Collections.sort(ordered);
+        // Safe-skip (acyclic-fragment pruning): the method's fragment is emitted as a
+        // SKELETON — same locations/edges/callee-entry names in the same order, empty
+        // guards, havoc updates, zero Apron compose (see PolyItsEmitter#addMethodToIts's
+        // skeleton contract for the byte-identity argument).
+        boolean skeleton = skipFragmentSet().contains(method.presentationName());
         try {
             for (ClpPlContext ctx : ordered) {
                 long _tPa = System.nanoTime();
@@ -425,8 +526,10 @@ public final class ItsExporter {
                 long _tPl = System.nanoTime();
                 PolyClpRelationBuilder.addMethodToIts(frag.its, method, locals, frameLocals, frameStack,
                         cyclicity, sharing, aliasing, typing, ctx, resolver, program,
-                        cycEffects, returnSummaries, droppableCallees, frag.sink);
-                plNanos.add(System.nanoTime() - _tPl);
+                        cycEffects, returnSummaries, droppableCallees, frag.sink, skeleton);
+                long _dPl = System.nanoTime() - _tPl;
+                plNanos.add(_dPl);
+                frag.plOwnNanos += _dPl;
             }
         } catch (RuntimeException ex) {
             // Second-line fail-safe (see ClpPlExporter): a body the opcode check

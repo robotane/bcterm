@@ -65,6 +65,25 @@ final class PolyItsEmitter {
      * <p>Uniform state vector {@code LI0..LI(frameLocals-1), SI0..SI(frameStack-1)}
      * — every location across the whole program shares it (the KoAT parser requires
      * a single arity); a method using fewer slots leaves the surplus unconstrained.
+     *
+     * <p><b>Skeleton mode</b> ({@code skeleton = true}, the acyclic-fragment pruning of
+     * {@code -Dbcterm.skipAcyclicFragments}): emits the method's exact STRUCTURE — the
+     * same locations in the same order, the same (source, target) edges including the
+     * clause-(5)/(6) descent edges with the same context-specialised callee-entry names
+     * (call-target resolution runs in full) — but every guard is empty and every update
+     * is havoc: no Apron compose is performed, which is the dominant fragment cost.
+     *
+     * <p><b>Why this is byte-identical for every consulted proof.</b> A skeleton method
+     * is acyclic-trivial AND not forward-reachable from any cycle-reaching location (the
+     * safe-skip criterion). Hence (a) no ranked SCC contains or is entered through one of
+     * its transitions (anything reachable from its body is itself cycle-free, else its
+     * entry would reach a cycle), (b) its body is a dead-end region of any proof subgraph
+     * that includes it: flows into it never rejoin a location whose invariant or ranking
+     * matters. The only observable facts about the fragment are its location NAMES,
+     * ORDER, arities, edge endpoints and supported flags — all preserved exactly; only
+     * the guard/update CONTENT differs, which the argument above makes invisible. In
+     * particular the acyclic-inputs tier keeps probing the same (possibly dangling)
+     * context-specialised entry locations in the same order as the full build.
      */
     static void addMethodToIts(IntegerTransitionSystem its, Method method, int initLocals,
             int frameLocals, int frameStack,
@@ -78,7 +97,8 @@ final class PolyItsEmitter {
             CyclicityEffects.Summary cycEffects,
             Map<String, PLPolyhedron> returnSummaries,
             java.util.Set<String> droppableCallees,
-            java.util.Set<String> candidateSink) {
+            java.util.Set<String> candidateSink,
+            boolean skeleton) {
 
         String mName = method.functorBase();
         CFG cfg = method.getCfg();
@@ -148,7 +168,7 @@ final class PolyItsEmitter {
                     // declared method would model the call as a terminating sink.
                     List<String> calleeEntries = resolveCalleeEntries(method, b, ci, call, n, mIn,
                             cyclicity, sharing, aliasing, typing, constLocals, callResolver,
-                            droppableCallees, candidateSink);
+                            droppableCallees, candidateSink, skeleton);
                     if (!calleeEntries.isEmpty()) {
                         // Bind the callee's entry arguments to the actual call arguments
                         // — exactly the CLP's b_callee(SO_argBase…). Without this the
@@ -156,12 +176,20 @@ final class PolyItsEmitter {
                         // decreasing argument and no ranking can prove it. The pre-call
                         // composition is the guard so the actuals (SO slots) are tied to
                         // the caller state. Same guard/binding for every target.
-                        PLPolyhedron cPre = PolyDenotations.compose(b, n, mIn, 0, ci,
-                                cyclicity, sharing, aliasing, typing, constLocals);
-                        List<ItsLinearConstraint> argGuard =
-                                ItsConstraints.extract(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
-                        List<ItsLinearExpression> argBind = divergentCallUpdates(
-                                cPre, call, frameLocals, frameStack, havoc);
+                        // Skeleton: same edges, empty guard, havoc binds (unobservable —
+                        // see the class-level skeleton contract).
+                        List<ItsLinearConstraint> argGuard;
+                        List<ItsLinearExpression> argBind;
+                        if (skeleton) {
+                            argGuard = noGuard;
+                            argBind = havoc;
+                        } else {
+                            PLPolyhedron cPre = PolyDenotations.compose(b, n, mIn, 0, ci,
+                                    cyclicity, sharing, aliasing, typing, constLocals);
+                            argGuard = ItsConstraints.extract(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
+                            argBind = divergentCallUpdates(
+                                    cPre, call, frameLocals, frameStack, havoc);
+                        }
                         for (String calleeEntry : calleeEntries) {
                             its.addTransition(new ItsTransition(src,
                                     new ItsLocation(calleeEntry, stateVars), argGuard, argBind));
@@ -192,7 +220,7 @@ final class PolyItsEmitter {
                 List<ItsLinearConstraint> contGuard = noGuard;
                 int otherCalls = 0;
                 for (BytecodeInstruction in : instrs) if (in instanceof CallInstruction) otherCalls++;
-                if (firstCall >= 0 && otherCalls == 1) {
+                if (!skeleton && firstCall >= 0 && otherCalls == 1) {
                     PLPolyhedron whole = onCycle.contains(b)
                             ? PolyCallComposition.composedCallContinuation(program, method, b,
                                     firstCall, n, mIn,
@@ -215,6 +243,17 @@ final class PolyItsEmitter {
             }
 
             if (succs.isEmpty()) continue;                          // terminal: trivially terminating
+            if (skeleton) {
+                // Structure only: one edge per successor, empty guard, havoc updates,
+                // LOSSY. Same (source, target) pairs as the full build's split loop —
+                // multiplicity differs but endpoints/registration order do not, and a
+                // skeleton body's transitions are never inside a ranked SCC.
+                for (BasicBlock s : succs) {
+                    ItsLocation tgt = loc.get(s);
+                    if (tgt != null) its.addTransition(new ItsTransition(src, tgt, noGuard, havoc, false));
+                }
+                continue;
+            }
             PLPolyhedron c = PolyDenotations.compose(b, n, mIn, 0, instrs.size(),
                     cyclicity, sharing, aliasing, typing, constLocals, false, fieldGhosts);
             // Constant-divisor integer division (x = x / c, c ≥ 2): the truncation
@@ -273,11 +312,18 @@ final class PolyItsEmitter {
             BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals, CallTargetResolver callResolver,
-            java.util.Set<String> droppableCallees, java.util.Set<String> candidateSink) {
+            java.util.Set<String> droppableCallees, java.util.Set<String> candidateSink,
+            boolean skeleton) {
         if (callResolver == null) return java.util.Collections.emptyList();
-        PLPolyhedron cPre = PolyDenotations.compose(b, n, mIn, 0, ci,
-                cyclicity, sharing, aliasing, typing, constLocals);
-        int mPre = cPre.getSo();
+        // Pre-call operand-stack height: the full build reads it off the pre-call
+        // composition's output frame; skeleton mode takes the identical value from the
+        // typing analysis (both are the verifier's stack map at (b, ci)) without
+        // touching Apron. The resolver args "S<argBase+k>" — and with them the derived
+        // callee context names — are therefore byte-identical across the two modes.
+        int mPre = skeleton
+                ? typing.before(b, ci).stackCount()
+                : PolyDenotations.compose(b, n, mIn, 0, ci,
+                        cyclicity, sharing, aliasing, typing, constLocals).getSo();
         int argc = call.getActualCount();
         int argBase = mPre - argc;
         if (argBase < 0) return java.util.Collections.emptyList();   // malformed frame

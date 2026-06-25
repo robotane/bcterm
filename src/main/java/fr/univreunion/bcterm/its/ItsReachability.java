@@ -97,6 +97,37 @@ public final class ItsReachability {
         return seed;
     }
 
+    /**
+     * Location names FORWARD-reachable from a location that lies on a control cycle
+     * (the {@link #locationsOnCycle} set), the on-cycle nodes included. A method whose
+     * body is reachable from a caller's loop appears here: its fragment is traversed by
+     * that caller's ranking proof, so it cannot be pruned without weakening the caller.
+     * Complements {@link #locationsReachingCycle} (backward closure): together they
+     * bound the "truly dead" locations — reachable from no cycle AND reaching no cycle.
+     */
+    public static Set<String> locationsReachableFromCycle(IntegerTransitionSystem its) {
+        Map<String, List<String>> succ = new HashMap<String, List<String>>();
+        for (ItsLocation l : its.locations()) succ.put(l.name(), new ArrayList<String>());
+        Set<String> onCycle = new HashSet<String>();
+        for (ItsTransition t : its.transitions()) {
+            String s = t.source().name();
+            String d = t.target().name();
+            succ.computeIfAbsent(s, k -> new ArrayList<String>()).add(d);
+            if (s.equals(d)) onCycle.add(s);
+            if (!t.isSupported()) onCycle.add(s);
+        }
+        markNonTrivialSccs(succ, onCycle);
+        Set<String> reachable = new HashSet<String>(onCycle);
+        Deque<String> work = new ArrayDeque<String>(onCycle);
+        while (!work.isEmpty()) {
+            String n = work.poll();
+            List<String> ss = succ.get(n);
+            if (ss == null) continue;
+            for (String d : ss) if (reachable.add(d)) work.add(d);
+        }
+        return reachable;
+    }
+
     /** Add to {@code seed} every node that belongs to a strongly connected component
      * of size &gt; 1 (i.e. lies on a multi-node control cycle). */
     private static void markNonTrivialSccs(Map<String, List<String>> succ, Set<String> seed) {
