@@ -142,8 +142,10 @@ final class RankingCascade {
             // have concluded UNKNOWN — preserving the sequential precedence exactly. The
             // winning specialisation's functor names the precondition for the report.
             for (int i = 0; i < f3.size(); i++) {
-                if (await(f3.get(i)) == TerminationResult.TERMINATES)
+                if (await(f3.get(i)) == TerminationResult.TERMINATES) {
+                    auditAcyclicWin(its, name, f3specs.get(i));
                     return CascadeOutcome.conditional(f3specs.get(i));
+                }
             }
             return CascadeOutcome.unknown();
         } finally {
@@ -181,9 +183,28 @@ final class RankingCascade {
         if (defaultEntry == null) return out;
         String prefix = defaultEntry + "__";
         for (ItsLocation l : its.its.locations()) {
-            if (l.name().startsWith(prefix)) out.add(l.name());
+            if (l.name().startsWith(prefix) && !skipDangling(its, l.name())) out.add(l.name());
         }
         return out;
+    }
+
+    /** Audit guard (-Dbcterm.acyclicBuiltOnly): drop tier-3 probe candidates whose fragment
+     *  was never built ({@link ItsExporter.Result#builtSpecEntries}) — a DANGLING location
+     *  existing only as a caller's descent-edge target. Its sub-system is empty, so RaTI
+     *  "proves" it vacuously: the resulting "TERMINATES (acyclic inputs)" attests nothing
+     *  about the method's body under that precondition. Default OFF (byte-id baseline). */
+    private static boolean skipDangling(ItsExporter.Result its, String entry) {
+        return Boolean.getBoolean("bcterm.acyclicBuiltOnly")
+                && !its.builtSpecEntries.contains(entry);
+    }
+
+    /** Audit trace (-Dbcterm.auditAcyclicWins): every tier-3 conditional win, flagged
+     *  {@code built=false} when the winning entry is dangling (vacuous proof). */
+    private static void auditAcyclicWin(ItsExporter.Result its, String method, String win) {
+        if (Boolean.getBoolean("bcterm.auditAcyclicWins")) {
+            System.err.println("[auditAcyclic] built=" + its.builtSpecEntries.contains(win)
+                    + " method=" + method + " win=" + win);
+        }
     }
 
     /** Runs RaTI on the KoAT sub-system reachable from the method's ITS entry. */
@@ -211,8 +232,11 @@ final class RankingCascade {
         String prefix = defaultEntry + "__";
         for (ItsLocation l : its.its.locations()) {
             if (l.name().startsWith(prefix)
-                    && proveRatiFrom(rati, its, l.name(), deadlineNanos) == TerminationResult.TERMINATES)
+                    && !skipDangling(its, l.name())
+                    && proveRatiFrom(rati, its, l.name(), deadlineNanos) == TerminationResult.TERMINATES) {
+                auditAcyclicWin(its, method, l.name());
                 return l.name();
+            }
         }
         return null;
     }

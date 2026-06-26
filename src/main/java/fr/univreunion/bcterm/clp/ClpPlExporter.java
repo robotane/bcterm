@@ -99,7 +99,7 @@ public final class ClpPlExporter {
         CyclicityEffects.Summary cycEffects =
                 CyclicityEffects.compute(program, initLocalsByName(initLocals));
         Map<Method, Set<ClpPlContext>> contexts = computeContexts(program, initLocals, cycEffects);
-        ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals);
+        ClpPlRelationBuilder.CallTargetResolver resolver = callResolver(program, initLocals, contexts);
         // Def 50/51 callee return summaries: per (method, context), the polyhedral
         // input→return path-length relation, injected at call sites so a caller
         // that traverses a recursive call's result can be ranked.
@@ -342,6 +342,27 @@ public final class ClpPlExporter {
 
     static ClpPlRelationBuilder.CallTargetResolver callResolver(
             final Program program, final Map<Method, Integer> initLocals) {
+        return callResolver(program, initLocals, null);
+    }
+
+    /**
+     * {@code builtContexts} (non-null + {@code -Dbcterm.descentCtxFallback=true}): the
+     * context-discovery table — exactly the (method, context) fragments that will be
+     * BUILT. The emission-side context derivation is broader than the discovery fixpoint
+     * (CHA enumerates every concrete override while discovery registers only the static
+     * resolution), so {@code targetFor} can derive a context whose fragment never gets
+     * built: the descent edge then targets a DANGLING, body-less location, (a) hiding the
+     * callee's cycles from every caller (falsely acyclic-trivial callers — unsound) and
+     * (b) handing the acyclic-inputs tier an empty, vacuously-provable sub-system (see
+     * the VacuousAcyclic fixture). The guard falls back to the callee's DEFAULT entry —
+     * always built, over-approximating the specialised context — so every descent edge
+     * lands on a real body. Default OFF (byte-id baseline).
+     */
+    static ClpPlRelationBuilder.CallTargetResolver callResolver(
+            final Program program, final Map<Method, Integer> initLocals,
+            final Map<Method, Set<ClpPlContext>> builtContexts) {
+        final boolean ctxFallback = builtContexts != null
+                && Boolean.getBoolean("bcterm.descentCtxFallback");
         return new ClpPlRelationBuilder.CallTargetResolver() {
             @Override
             public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
@@ -427,6 +448,10 @@ public final class ClpPlExporter {
                 ClpPlContext context = ClpPlContext.DEFAULT;
                 Integer locals = initLocals.get(callee);
                 if (locals != null) context = contextForCall(callArgs, ncBefore, shBefore, locals.intValue());
+                if (ctxFallback && !ClpPlContext.DEFAULT.equals(context)) {
+                    Set<ClpPlContext> known = builtContexts.get(callee);
+                    if (known == null || !known.contains(context)) context = ClpPlContext.DEFAULT;
+                }
                 String methodFunctor = "m_" + calleeName + context.suffix();
                 String firstBlock = callee.getStartBlock() == null
                         ? "b_" + calleeName + "_1" + context.suffix()
@@ -440,12 +465,29 @@ public final class ClpPlExporter {
             Program program, Map<Method, Integer> initLocals,
             Method method, int locals, ClpPlContext context,
             CyclicityEffects.Summary cycEffects) {
+        // -Dbcterm.symmetricCtxDiscovery: derive call-site contexts EXACTLY the way ITS
+        // emission does (PolyItsEmitter.resolveCalleeEntries -> targetFor), so every
+        // descent-edge target names a context that gets BUILT. The default derivation is
+        // narrower on three counts, each producing DANGLING callee entries: (1) CHA —
+        // emission targets every concrete override + pinned/escaped lambda bodies, while
+        // this fixpoint registered only the static resolution; (2) argument naming —
+        // emission queries NC/Sh with positional stack slots ("S<base+k>"), while the Sim
+        // passes symbolic values whose fresh temporaries ("T<n>") the analyses do not
+        // track; (3) the acyclicHeap relaxation — emission's cyclicity marks all reference
+        // inputs non-cyclic when the program builds no cyclic heap (ItsExporter
+        // buildFragment), which this discovery did not mirror. Default OFF (byte-id).
+        boolean symmetric = Boolean.getBoolean("bcterm.symmetricCtxDiscovery");
         Set<MethodContext> result = new LinkedHashSet<MethodContext>();
         BytecodeSharingAnalysis.Result sharing =
                 SharingCyclicityMemo.sharing(method, locals, context, cycEffects);
+        Set<Integer> ncInputs = context.nonCyclicInputs();
+        if (symmetric && !cycEffects.buildsCyclicHeap) {
+            ncInputs = new LinkedHashSet<Integer>(ncInputs);
+            ncInputs.addAll(referenceInputLocals(method));
+        }
         BytecodeCyclicityAnalysis.Result cyclicity =
                 SharingCyclicityMemo.cyclicity(
-                        method, locals, context, context.nonCyclicInputs(), sharing, cycEffects);
+                        method, locals, context, ncInputs, sharing, cycEffects);
         Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
 
         for (BasicBlock block : method.getCfg().getBlocks()) {
@@ -457,21 +499,70 @@ public final class ClpPlExporter {
                 BytecodeInstruction instr = instrs.get(i);
                 if (instr instanceof CallInstruction) {
                     CallInstruction call = (CallInstruction) instr;
-                    Method callee = program.resolve(call.getImplementationClasses(),
-                            call.getMethodName(), call.getSignature());
-                    Integer calleeLocals = callee == null ? null : initLocals.get(callee);
-                    if (calleeLocals != null) {
-                        List<String> callArgs = callArgs(sim, call);
-                        ClpPlContext calleeContext = contextForCall(
-                                callArgs, cyclicity.before(block, i), sharing.before(block, i),
-                                calleeLocals.intValue());
-                        result.add(new MethodContext(callee, calleeContext));
+                    if (symmetric) {
+                        for (Method callee : chaCallees(program, call)) {
+                            if (callee == null || callee.isUnsupported()) continue;
+                            Integer calleeLocals = initLocals.get(callee);
+                            if (calleeLocals == null) continue;
+                            ClpPlContext calleeContext = contextForCall(
+                                    positionalCallArgs(sim, call),
+                                    cyclicity.before(block, i), sharing.before(block, i),
+                                    calleeLocals.intValue());
+                            result.add(new MethodContext(callee, calleeContext));
+                        }
+                    } else {
+                        Method callee = program.resolve(call.getImplementationClasses(),
+                                call.getMethodName(), call.getSignature());
+                        Integer calleeLocals = callee == null ? null : initLocals.get(callee);
+                        if (calleeLocals != null) {
+                            List<String> callArgs = callArgs(sim, call);
+                            ClpPlContext calleeContext = contextForCall(
+                                    callArgs, cyclicity.before(block, i), sharing.before(block, i),
+                                    calleeLocals.intValue());
+                            result.add(new MethodContext(callee, calleeContext));
+                        }
                     }
                 }
                 apply(instr, sim);
             }
         }
         return result;
+    }
+
+    /** The callee set ITS emission dispatches to (mirror of the resolver's resolveAll):
+     *  a pinned closure body; else every concrete CHA override + escaped-lambda body of a
+     *  virtual call; else the static resolution. */
+    private static List<Method> chaCallees(Program program, CallInstruction call) {
+        String[] impl = call.getLambdaImpl();
+        if (impl != null) {
+            Method lambda = program.resolve(
+                    Collections.singletonList(impl[0]), impl[1], impl[2]);
+            if (lambda != null) return Collections.singletonList(lambda);
+        }
+        if (call.isVirtual() && !call.getImplementationClasses().isEmpty()) {
+            String staticType = call.getImplementationClasses().get(0);
+            List<Method> impls = new ArrayList<Method>(program.concreteImplementations(
+                    staticType, call.getMethodName(), call.getSignature()));
+            for (Method lam : program.lambdaImplementationsFor(
+                    staticType, call.getMethodName(), call.getSignature())) {
+                if (!impls.contains(lam)) impls.add(lam);
+            }
+            if (!impls.isEmpty()) return impls;
+        }
+        return Collections.singletonList(program.resolve(
+                call.getImplementationClasses(), call.getMethodName(), call.getSignature()));
+    }
+
+    /** Positional stack-slot names for the call's actuals — the argument encoding
+     *  emission hands the resolver ({@code "S" + (argBase + k)}), under which NC/Sh
+     *  track fresh temporaries that the Sim's symbolic values ({@code T<n>}) lose. */
+    private static List<String> positionalCallArgs(Sim sim, CallInstruction call) {
+        int argc = call.getActualCount();
+        int base = sim.stack.size() - argc;
+        if (base < 0) return Collections.emptyList();
+        List<String> args = new ArrayList<String>();
+        for (int k = 0; k < argc; k++) args.add("S" + (base + k));
+        return args;
     }
 
     private static ClpPlContext contextForCall(List<String> callArgs, NC ncBefore,

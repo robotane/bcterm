@@ -83,6 +83,16 @@ public final class ItsExporter {
          */
         public Map<String, String> methodByLocation = Collections.emptyMap();
 
+        /**
+         * Context-specialised entry functors ({@code <entry>__nc…__sj…}) whose fragment
+         * was actually built, across all methods. A location matching that shape but
+         * absent here is DANGLING: it exists only as a caller's clause-5 descent-edge
+         * target (the emission-side CHA/context derivation is broader than the
+         * context-discovery fixpoint), has no outgoing rules, and probing it proves an
+         * empty sub-system. Used by the acyclic-inputs tier audit/guard.
+         */
+        public Set<String> builtSpecEntries = Collections.emptySet();
+
         Result(IntegerTransitionSystem its, Map<String, String> entryByMethod,
                 Map<String, String> guaranteedEntryByMethod) {
             this.its = its;
@@ -233,7 +243,7 @@ public final class ItsExporter {
         }
         long tGuar = System.nanoTime();
         ClpPlRelationBuilder.CallTargetResolver resolver =
-                ClpPlExporter.callResolver(program, initLocals);
+                ClpPlExporter.callResolver(program, initLocals, contexts);
         // Def 50/51 callee return summaries — the SAME table the CLP(PL) export uses,
         // so the ITS composed-call continuation guard matches the .pl clause exactly.
         Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries =
@@ -368,6 +378,7 @@ public final class ItsExporter {
         // Deterministic merge in method iteration order — reproduces the sequential
         // insertion order of every location and transition, hence byte-identical output.
         Map<String, String> methodByLocation = new LinkedHashMap<String, String>();
+        Set<String> builtSpecEntries = new LinkedHashSet<String>();
         for (Fragment f : fragments) {
             if (f == null || f.failed) continue;
             for (fr.univreunion.bcterm.its.ItsLocation l : f.its.locations()) {
@@ -378,6 +389,7 @@ public final class ItsExporter {
             if (f.sink != null && candidateSink != null) candidateSink.addAll(f.sink);
             if (f.entryKey != null) entryByMethod.put(f.entryKey, f.entryFunctor);
             if (f.guaranteedKey != null) guaranteedEntryByMethod.put(f.guaranteedKey, f.guaranteedFunctor);
+            builtSpecEntries.addAll(f.specEntries);
         }
         // The shared non-terminating sink a call to an unanalysable (unsupported)
         // in-program callee diverges into (audit S1 / A1). Harmless if unreferenced.
@@ -458,6 +470,31 @@ public final class ItsExporter {
         }
         Result r = new Result(its, entryByMethod, guaranteedEntryByMethod);
         r.methodByLocation = methodByLocation;
+        r.builtSpecEntries = builtSpecEntries;
+        if (Boolean.getBoolean("bcterm.auditAcyclicWins")) {
+            // Whole-ITS dangling census (audit): context-specialised METHOD-ENTRY
+            // locations (defaultEntry + "__…", the exact tier-3 probe shape) that no
+            // fragment built — each one both hides its method's cycles from every caller
+            // that descends into it and hands the acyclic-inputs tier an empty,
+            // vacuously provable sub-system.
+            java.util.List<String> prefixes = new java.util.ArrayList<String>();
+            for (String e : entryByMethod.values()) prefixes.add(e + "__");
+            int dangling = 0;
+            StringBuilder sample = new StringBuilder();
+            for (fr.univreunion.bcterm.its.ItsLocation l : its.locations()) {
+                String nm = l.name();
+                if (builtSpecEntries.contains(nm)) continue;
+                for (String p : prefixes) {
+                    if (nm.startsWith(p)) {
+                        if (dangling++ < 5) sample.append(' ').append(nm);
+                        break;
+                    }
+                }
+            }
+            System.err.println("[auditAcyclic] danglingEntries=" + dangling
+                    + " builtSpecEntries=" + builtSpecEntries.size()
+                    + (dangling > 0 ? " sample:" + sample : ""));
+        }
         r.state = st;
         return r;
     }
@@ -480,6 +517,7 @@ public final class ItsExporter {
     private static final class Fragment {
         final IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
         final Set<String> sink;
+        final Set<String> specEntries = new LinkedHashSet<String>();
         boolean failed;
         String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
         String methodName;   // owning method presentationName (for methodByLocation)
@@ -543,6 +581,16 @@ public final class ItsExporter {
 
         BasicBlock entry = entryBlock(method);
         if (entry != null) {
+            // Context-specialised entry functors whose fragment was actually BUILT above —
+            // as opposed to a location that exists only as a caller's descent-edge target
+            // (see RankingCascade.proveAcyclicRankingWhich: probing such a dangling entry
+            // proves an EMPTY sub-system). Consumed by the acyclic-tier audit/guard.
+            for (ClpPlContext ctx : ordered) {
+                if (!ClpPlContext.DEFAULT.equals(ctx)) {
+                    frag.specEntries.add(ClpPlRelationBuilder.blockFunctor(
+                            method.functorBase(), entry, ctx));
+                }
+            }
             frag.entryKey = method.presentationName();
             frag.entryFunctor = ClpPlRelationBuilder.blockFunctor(
                     method.functorBase(), entry, ClpPlContext.DEFAULT);

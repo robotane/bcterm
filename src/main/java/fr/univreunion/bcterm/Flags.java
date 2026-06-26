@@ -30,12 +30,15 @@ public final class Flags {
     private static final Set<String> KNOWN = new LinkedHashSet<String>(Arrays.asList(
             // --- bcterm.* : pipeline, budgets, kill-switches, diagnostics
             "bcterm.abs0Compose",
+            "bcterm.acyclicBuiltOnly",
             "bcterm.acyclicList",
             "bcterm.acyclicSkip",
             "bcterm.allowUnknownFlags",
+            "bcterm.auditAcyclicWins",
             "bcterm.bottomUpSummary",
             "bcterm.ceta",
             "bcterm.composeProfile",
+            "bcterm.descentCtxFallback",
             "bcterm.dimProbe",
             "bcterm.divergentDrop",
             "bcterm.dumpRatiDir",
@@ -82,6 +85,7 @@ public final class Flags {
             "bcterm.sctMaxClosure",
             "bcterm.skipAcyclicFragments",
             "bcterm.speculativeAcyclic",
+            "bcterm.symmetricCtxDiscovery",
             "bcterm.thinMeet",
             "bcterm.timeCyclicity",
             "bcterm.timeExport",
