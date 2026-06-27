@@ -340,29 +340,25 @@ public final class ClpPlExporter {
                 || "float".equals(t) || "double".equals(t) || "void".equals(t);
     }
 
-    static ClpPlRelationBuilder.CallTargetResolver callResolver(
-            final Program program, final Map<Method, Integer> initLocals) {
-        return callResolver(program, initLocals, null);
-    }
-
     /**
-     * {@code builtContexts} (non-null + {@code -Dbcterm.descentCtxFallback=true}): the
-     * context-discovery table — exactly the (method, context) fragments that will be
-     * BUILT. The emission-side context derivation is broader than the discovery fixpoint
-     * (CHA enumerates every concrete override while discovery registers only the static
-     * resolution), so {@code targetFor} can derive a context whose fragment never gets
-     * built: the descent edge then targets a DANGLING, body-less location, (a) hiding the
-     * callee's cycles from every caller (falsely acyclic-trivial callers — unsound) and
-     * (b) handing the acyclic-inputs tier an empty, vacuously-provable sub-system (see
-     * the VacuousAcyclic fixture). The guard falls back to the callee's DEFAULT entry —
-     * always built, over-approximating the specialised context — so every descent edge
-     * lands on a real body. Default OFF (byte-id baseline).
+     * {@code builtContexts}: the context-discovery table — exactly the (method, context)
+     * fragments that will be BUILT. The emission-side context derivation is broader than
+     * the discovery fixpoint (CHA enumerates every concrete override while discovery
+     * registers only the static resolution), so {@code targetFor} can derive a context
+     * whose fragment never gets built: the descent edge then targets a DANGLING,
+     * body-less location, (a) hiding the callee's cycles from every caller (falsely
+     * acyclic-trivial callers — unsound) and (b) handing the acyclic-inputs tier an
+     * empty, vacuously-provable sub-system (see the VacuousAcyclic fixture). The guard
+     * falls back to the callee's DEFAULT entry — always built, over-approximating the
+     * specialised context — so every descent edge lands on a real body. Default ON
+     * (soundness fix); {@code -Dbcterm.descentCtxFallback=false}
+     * restores the unsound pre-audit baseline for A/B only.
      */
     static ClpPlRelationBuilder.CallTargetResolver callResolver(
             final Program program, final Map<Method, Integer> initLocals,
             final Map<Method, Set<ClpPlContext>> builtContexts) {
         final boolean ctxFallback = builtContexts != null
-                && Boolean.getBoolean("bcterm.descentCtxFallback");
+                && Boolean.parseBoolean(System.getProperty("bcterm.descentCtxFallback", "true"));
         return new ClpPlRelationBuilder.CallTargetResolver() {
             @Override
             public ClpPlRelationBuilder.CallTarget resolve(Method caller, CallInstruction call,
