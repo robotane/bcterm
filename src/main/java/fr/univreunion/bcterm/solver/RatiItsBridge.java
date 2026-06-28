@@ -77,9 +77,14 @@ public final class RatiItsBridge {
      * proven-terminating callee can never cause the caller to diverge, so its body
      * contributes only rankable sub-SCCs the caller does not need re-ranked, and removing
      * them cannot turn a TERMINATES into UNKNOWN (it only shrinks the SCC set). This is the
-     * relational-summary cut of TOPLAS2010 §7.3 applied at proof time: the caller already
-     * carries the callee's input→output summary on its continuation edge (Def 51), so the
-     * inlined body is redundant for the caller's own termination.
+     * relational-summary cut of TOPLAS2010 §7.3 applied at proof time. NOTE on precision
+     * (recover111 audit): the caller's continuation edge carries the callee's
+     * input→output summary (Def 51) only for a single-call block on an intraprocedural CFG
+     * cycle — and, under {@code -Dbcterm.recursiveContSummary}, for the single-call blocks
+     * of call-graph-recursive methods; every other continuation havocs the result slot. The
+     * cut stays SOUND either way (havoc over-approximates), but where the summary is absent
+     * a caller re-entering its recursion through a cut callee's return value loses the
+     * relation a ranking would need.
      */
     /**
      * A translated RaTI ITS together with the per-transition exactness of its

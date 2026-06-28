@@ -527,8 +527,10 @@ public final class ClpPlExporter {
 
     /** The callee set ITS emission dispatches to (mirror of the resolver's resolveAll):
      *  a pinned closure body; else every concrete CHA override + escaped-lambda body of a
-     *  virtual call; else the static resolution. */
-    private static List<Method> chaCallees(Program program, CallInstruction call) {
+     *  virtual call; else the static resolution. Package-visible: also the edge set of
+     *  {@link CallGraphRecursion}'s call graph, so its cycle test sees exactly the
+     *  dispatch edges the emitted ITS contains. */
+    static List<Method> chaCallees(Program program, CallInstruction call) {
         String[] impl = call.getLambdaImpl();
         if (impl != null) {
             Method lambda = program.resolve(

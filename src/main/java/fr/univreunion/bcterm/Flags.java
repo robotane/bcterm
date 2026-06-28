@@ -76,6 +76,7 @@ public final class Flags {
             "bcterm.ratiSpawnLog",
             "bcterm.ratiTimeout",
             "bcterm.ratiWallCap",
+            "bcterm.recursiveContSummary",
             "bcterm.report",
             "bcterm.reportJson",
             "bcterm.requireSolvers",

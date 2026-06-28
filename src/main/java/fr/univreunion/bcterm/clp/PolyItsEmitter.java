@@ -131,6 +131,8 @@ final class PolyItsEmitter {
         Map<BasicBlock, ReturnSummaries.Vn> entryVn =
                 ReturnSummaries.valueNumbering(cfg, entry, n, stackAt);
         Set<BasicBlock> onCycle = PolyClpRelationBuilder.blocksOnCycle(cfg);
+        // Read per method (not per class-load) so an in-process A/B can toggle it.
+        boolean recursiveContSummary = Boolean.getBoolean("bcterm.recursiveContSummary");
 
         List<String> stateVars = PolyClpRelationBuilder.headArgs(frameLocals, frameStack);
         List<ItsLinearExpression> havoc = exprs(PolyClpRelationBuilder.outArgs(frameLocals, frameStack));
@@ -216,12 +218,29 @@ final class PolyItsEmitter {
                 // with havoc updates — the same faithful shape the call-free loop edges
                 // use — surfacing the decrease the ranker needs. Multi-call blocks fall
                 // back to survivor threading (sound).
+                //
+                // A whole-program ITS cycle is either an intraprocedural CFG cycle
+                // (onCycle) or runs through a CALL-GRAPH cycle. -Dbcterm.
+                // recursiveContSummary (default OFF) extends the same faithful
+                // composition to the single-call blocks of a method on a CHA
+                // call-graph cycle (CallGraphRecursion): there the survivor-threaded
+                // continuation havocs the result slot, so the return of a bottom-up-
+                // cut callee re-enters the recursion with an unconstrained value and
+                // the caller's cycle carries no input/output relation at all — the
+                // dominant precision loss behind the Kitten TERMINATES exposed by
+                // descentCtxFallback (recover111 ventilation). Same
+                // summary table, same extend^PL, same fallbacks (a ⊤/⊥/unusable
+                // summary composes conservatively; null falls back to survivor
+                // threading), so soundness is unchanged.
                 List<ItsLinearExpression> contUpd = havoc;
                 List<ItsLinearConstraint> contGuard = noGuard;
                 int otherCalls = 0;
                 for (BytecodeInstruction in : instrs) if (in instanceof CallInstruction) otherCalls++;
                 if (!skeleton && firstCall >= 0 && otherCalls == 1) {
-                    PLPolyhedron whole = onCycle.contains(b)
+                    boolean onItsCycle = onCycle.contains(b)
+                            || (recursiveContSummary
+                                    && CallGraphRecursion.onCallCycle(program, method));
+                    PLPolyhedron whole = onItsCycle
                             ? PolyCallComposition.composedCallContinuation(program, method, b,
                                     firstCall, n, mIn,
                                     true, cyclicity, sharing, aliasing, typing, constLocals,
