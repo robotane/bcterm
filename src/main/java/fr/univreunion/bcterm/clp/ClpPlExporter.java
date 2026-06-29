@@ -239,6 +239,17 @@ public final class ClpPlExporter {
             } else {
                 CFG cfg = method.getCfg();
                 addSpec = cfg != null && !PolyClpRelationBuilder.blocksOnCycle(cfg).isEmpty();
+                // The gated-mode skip is justified by "a method without a CFG cycle
+                // never reaches tier 3" — which holds only while descent edges cannot
+                // target an acyclic entry. Under -Dbcterm.descentCtxValueNames a
+                // call-graph-recursive method's OWN recursive descent derives (and
+                // keeps) the nc context, so its acyclic entry IS consulted: the ITS
+                // cycle it terminates through is interprocedural (CallGraphRecursion,
+                // the same frontier recursiveContSummary uses). Extend the gate
+                // accordingly; without the flag this arm is dead code (byte-id).
+                if (!addSpec && Boolean.getBoolean("bcterm.descentCtxValueNames")) {
+                    addSpec = CallGraphRecursion.onCallCycle(program, method);
+                }
             }
             if (addSpec) {
                 ClpPlContext acyclic = maximalAcyclicContext(method);
@@ -254,7 +265,8 @@ public final class ClpPlExporter {
             Integer locals = initLocals.get(current.method);
             if (locals == null) continue;
             Set<MethodContext> discovered = discoverCallContexts(
-                    program, initLocals, current.method, locals.intValue(), current.context, cycEffects);
+                    program, initLocals, current.method, locals.intValue(), current.context,
+                    cycEffects, true);
             for (MethodContext mc : discovered) {
                 Set<ClpPlContext> known = contexts.get(mc.method);
                 if (known == null) {
@@ -461,6 +473,22 @@ public final class ClpPlExporter {
             Program program, Map<Method, Integer> initLocals,
             Method method, int locals, ClpPlContext context,
             CyclicityEffects.Summary cycEffects) {
+        return discoverCallContexts(program, initLocals, method, locals, context,
+                cycEffects, false);
+    }
+
+    /**
+     * @param mirrorEmission enables the {@code -Dbcterm.descentCtxValueNames}
+     *        emission-mirror arm (see below). {@code false} on the
+     *        guaranteed-context path: the mirror derives contexts under the
+     *        acyclic-heap-relaxed NC seed, and the guaranteed meet must never
+     *        absorb a fact that emission-side precision established — its
+     *        contract is the plain DEFAULT-context derivation.
+     */
+    private static Set<MethodContext> discoverCallContexts(
+            Program program, Map<Method, Integer> initLocals,
+            Method method, int locals, ClpPlContext context,
+            CyclicityEffects.Summary cycEffects, boolean mirrorEmission) {
         // -Dbcterm.symmetricCtxDiscovery: derive call-site contexts EXACTLY the way ITS
         // emission does (PolyItsEmitter.resolveCalleeEntries -> targetFor), so every
         // descent-edge target names a context that gets BUILT. The default derivation is
@@ -484,6 +512,27 @@ public final class ClpPlExporter {
         BytecodeCyclicityAnalysis.Result cyclicity =
                 SharingCyclicityMemo.cyclicity(
                         method, locals, context, ncInputs, sharing, cycEffects);
+        // -Dbcterm.descentCtxValueNames emission mirror: an ADDITIONAL derivation
+        // arm reproducing exactly the contexts ITS emission derives at descent
+        // edges under the flag (PolyItsEmitter.resolveCalleeEntries): the same CHA
+        // dispatch set (chaCallees = resolveAll), the same acyclic-heap-relaxed NC
+        // seed (ItsExporter.buildFragment), and the analysis's own value names for
+        // the actuals (valueNamedCallArgs) — so those contexts are BUILT and the
+        // descentCtxFallback does not degrade them to DEFAULT. Purely additive:
+        // the legacy arm below still registers everything it does today, so no
+        // context that another derivation site (PolyCallComposition,
+        // PolyClauseEmitter — still positional) relies on can start dangling.
+        boolean valueNames = mirrorEmission && Boolean.getBoolean("bcterm.descentCtxValueNames");
+        BytecodeCyclicityAnalysis.Result emissionCyc = null;
+        if (valueNames) {
+            Set<Integer> emissionNc = context.nonCyclicInputs();
+            if (!cycEffects.buildsCyclicHeap) {
+                emissionNc = new LinkedHashSet<Integer>(emissionNc);
+                emissionNc.addAll(referenceInputLocals(method));
+            }
+            emissionCyc = SharingCyclicityMemo.cyclicity(
+                    method, locals, context, emissionNc, sharing, cycEffects);
+        }
         Map<BasicBlock, int[]> frameAt = computeFrames(method.getCfg(), method.getStartBlock(), locals);
 
         for (BasicBlock block : method.getCfg().getBlocks()) {
@@ -495,6 +544,20 @@ public final class ClpPlExporter {
                 BytecodeInstruction instr = instrs.get(i);
                 if (instr instanceof CallInstruction) {
                     CallInstruction call = (CallInstruction) instr;
+                    if (valueNames) {
+                        List<String> named = valueNamedCallArgs(
+                                emissionCyc, block, i, call.getActualCount());
+                        if (named != null) {
+                            for (Method callee : chaCallees(program, call)) {
+                                if (callee == null || callee.isUnsupported()) continue;
+                                Integer calleeLocals = initLocals.get(callee);
+                                if (calleeLocals == null) continue;
+                                result.add(new MethodContext(callee, contextForCall(
+                                        named, emissionCyc.before(block, i),
+                                        sharing.before(block, i), calleeLocals.intValue())));
+                            }
+                        }
+                    }
                     if (symmetric) {
                         for (Method callee : chaCallees(program, call)) {
                             if (callee == null || callee.isUnsupported()) continue;
@@ -701,6 +764,39 @@ public final class ClpPlExporter {
             }
         }
         return may;
+    }
+
+    /**
+     * The call's actual arguments named by the CYCLICITY ANALYSIS's own value
+     * names ({@code "t3"} → {@code "T3"}), read off the analysis's recorded
+     * operand stack just before the call — the names under which
+     * {@link BytecodeCyclicityAnalysis} states its NC facts. The positional
+     * encoding ({@code "S<argBase+k>"}) names the BLOCK-ENTRY slot at that
+     * height, so a mid-block value — in particular a callee's freshly pushed
+     * return, whose non-cyclicity {@code applyCall} derives from the
+     * interprocedural {@code returnReaches} summary — is never found in NC and
+     * the derived callee context degrades to DEFAULT. That is the broken link
+     * of the recover111 ventilation: the nc premise dies at the first recursive
+     * descent whose actual is a callee return (e.g. {@code getDefiningClass()})
+     * or a getfield chain rather than an entry slot. The same names are valid
+     * for the sharing result ({@code provenDisjoint}): the cyclicity transfer
+     * already addresses the sharing state by its own value names
+     * (BytecodeCyclicityAnalysis.applyCall), an existing alignment invariant of
+     * the two analyses' identical frame naming. Returns {@code null} when the
+     * recorded stack is shallower than the call's actuals (unmodelled frame) —
+     * callers fall back to the positional names.
+     */
+    static List<String> valueNamedCallArgs(BytecodeCyclicityAnalysis.Result cyclicity,
+            BasicBlock block, int instructionIndex, int argc) {
+        List<String> stack = cyclicity.stackBefore(block, instructionIndex);
+        if (stack.size() < argc) return null;
+        List<String> args = new ArrayList<String>(argc);
+        for (int k = stack.size() - argc; k < stack.size(); k++) {
+            String v = stack.get(k);
+            if (v == null || v.isEmpty()) return null;
+            args.add(Character.toUpperCase(v.charAt(0)) + v.substring(1));
+        }
+        return args;
     }
 
     private static boolean isNonCyclic(String clpVar, NC nc) {

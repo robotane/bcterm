@@ -39,6 +39,7 @@ public final class Flags {
             "bcterm.ceta",
             "bcterm.composeProfile",
             "bcterm.descentCtxFallback",
+            "bcterm.descentCtxValueNames",
             "bcterm.dimProbe",
             "bcterm.divergentDrop",
             "bcterm.dumpRatiDir",

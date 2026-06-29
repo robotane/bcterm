@@ -348,6 +348,25 @@ final class PolyItsEmitter {
         if (argBase < 0) return java.util.Collections.emptyList();   // malformed frame
         List<String> resolverArgs = new ArrayList<String>();
         for (int k = 0; k < argc; k++) resolverArgs.add("S" + (argBase + k));
+        // -Dbcterm.descentCtxValueNames (default OFF): name the actuals by the
+        // cyclicity analysis's OWN value names (ClpPlExporter.valueNamedCallArgs)
+        // so the derived callee context sees the NC facts the analysis states for
+        // mid-block values — a cut callee's freshly pushed return (returnReaches),
+        // a getfield chain off `this`. The positional "S<argBase+k>" names the
+        // BLOCK-ENTRY slot at that height, under which those facts are invisible,
+        // which is what dropped every call-graph-recursive descent to the DEFAULT
+        // entry and let its non-strict getfields build recurrent sets (recover111
+        // ventilation). Context discovery mirrors this naming
+        // (discoverCallContexts), so the derived contexts are BUILT; any residual
+        // mismatch still degrades to DEFAULT via descentCtxFallback (sound).
+        // Skeleton mode takes the identical branch: stackBefore is a pure function
+        // of the cyclicity fixpoint (no Apron), preserving the byte-identity
+        // contract between the two modes. Read per call site, like
+        // recursiveContSummary, so an in-process A/B can toggle it.
+        if (Boolean.getBoolean("bcterm.descentCtxValueNames")) {
+            List<String> named = ClpPlExporter.valueNamedCallArgs(cyclicity, b, ci, argc);
+            if (named != null) resolverArgs = named;
+        }
         try {
             List<String> entries = new ArrayList<String>();
             for (CallTarget t : callResolver.resolveAll(method, call, resolverArgs,
