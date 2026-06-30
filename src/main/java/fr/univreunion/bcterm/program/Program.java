@@ -28,6 +28,10 @@ public final class Program {
     private final Map<String, Integer> bareNameCounts = new LinkedHashMap<>();
     /** Direct supertypes (superclass + interfaces, simple names) of each loaded class. */
     private final Map<String, List<String>> supertypes = new LinkedHashMap<>();
+    /** Loaded class → declared REFERENCE field descriptors (type-reachability oracle). */
+    private final Map<String, List<String>> classRefFieldDescs = new LinkedHashMap<>();
+    /** Loaded classes that are interfaces (their implementors are open-ended: proxies, lambdas). */
+    private final Set<String> interfaceClasses = new java.util.LinkedHashSet<>();
     /**
      * Closure bodies per functional-interface method (audit 1b). Key is the SAM
      * identity {@code interfaceInternal + "." + name + signature}; value is the set
@@ -317,6 +321,61 @@ public final class Program {
     public void addSupertypes(String cls, List<String> directSupertypes) {
         supertypes.put(cls, new ArrayList<>(directSupertypes));
         clearResolutionCaches();
+    }
+
+    /**
+     * Records a loaded class's heap shape for the type-reachability oracle
+     * ({@code TypeReachability}): whether it is an interface and the descriptors
+     * of its declared REFERENCE fields ({@code Lpkg/Cls;} / array descriptors —
+     * primitive fields carry no reachability and are not recorded).
+     */
+    public void registerClassShape(String cls, boolean isInterface, List<String> refFieldDescs) {
+        classRefFieldDescs.put(cls, new ArrayList<>(refFieldDescs));
+        if (isInterface) interfaceClasses.add(cls);
+        clearResolutionCaches();
+    }
+
+    /** Internal names of every loaded class whose shape was registered. */
+    public Set<String> loadedClassNames() {
+        return java.util.Collections.unmodifiableSet(classRefFieldDescs.keySet());
+    }
+
+    /** Declared reference-field descriptors of {@code cls}, or {@code null} if not loaded. */
+    public List<String> refFieldDescsOf(String cls) {
+        List<String> f = classRefFieldDescs.get(cls);
+        return f == null ? null : java.util.Collections.unmodifiableList(f);
+    }
+
+    /** Whether loaded class {@code cls} is an interface. */
+    public boolean isInterfaceClass(String cls) {
+        return interfaceClasses.contains(cls);
+    }
+
+    /** Direct supertypes of a loaded class, or {@code null} if not loaded. */
+    public List<String> directSupertypesOf(String cls) {
+        List<String> s = supertypes.get(cls);
+        return s == null ? null : java.util.Collections.unmodifiableList(s);
+    }
+
+    /**
+     * Whether every possible runtime target of a call with these implementation
+     * classes is a LOADED method: either the call resolves exactly, or its static
+     * type is a loaded non-interface class — under the pipeline's closed-world CHA
+     * (loaded classes only have loaded subtypes; cf. {@link #concreteImplementations})
+     * every override then lives in a loaded class. An INTERFACE static type stays
+     * open (dynamic proxies, unloaded closures), as does an external one. This is
+     * the guard under which a bare-name-merged effect summary (a sound union over
+     * the loaded homonyms) covers the call's actual targets (audit S2).
+     */
+    public boolean dispatchClosedOverLoaded(List<String> implClasses, String name, String signature) {
+        if (resolve(implClasses, name, signature) != null) return true;
+        if (implClasses == null) return false;
+        for (String impl : implClasses) {
+            if (classRefFieldDescs.containsKey(impl) && !interfaceClasses.contains(impl)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

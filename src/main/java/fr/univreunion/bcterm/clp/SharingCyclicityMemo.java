@@ -1,15 +1,19 @@
 package fr.univreunion.bcterm.clp;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
+import fr.univreunion.bcterm.analysis.Frames;
 import fr.univreunion.bcterm.analysis.aliasing.BytecodeAliasingAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.BytecodeCyclicityAnalysis;
 import fr.univreunion.bcterm.analysis.cyclicity.CyclicityEffects;
 import fr.univreunion.bcterm.analysis.sharing.BytecodeSharingAnalysis;
 import fr.univreunion.bcterm.analysis.typing.BytecodeTypeAnalysis;
+import fr.univreunion.bcterm.analysis.typing.TypeReachability;
 import fr.univreunion.bcterm.program.Method;
 
 /**
@@ -119,13 +123,47 @@ final class SharingCyclicityMemo {
     static BytecodeSharingAnalysis.Result sharing(
             Method method, int locals, ClpPlContext context, CyclicityEffects.Summary cycEffects) {
         if (BYPASS) {
-            return BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, context));
+            return BytecodeSharingAnalysis.analyze(method, locals, seed(method, locals, context));
         }
         if (cycEffects != scope) enterScope(cycEffects);
         Map<ClpPlContext, BytecodeSharingAnalysis.Result> byCtx =
                 SHARING.computeIfAbsent(method, k -> new ConcurrentHashMap<ClpPlContext, BytecodeSharingAnalysis.Result>());
         return byCtx.computeIfAbsent(context,
-                c -> BytecodeSharingAnalysis.analyze(method, locals, ClpPlExporter.maySharePairs(locals, c)));
+                c -> BytecodeSharingAnalysis.analyze(method, locals, seed(method, locals, c)));
+    }
+
+    /**
+     * Entry may-share seed for {@code method} in {@code context}: the context's
+     * non-disjoint pairs ({@link ClpPlExporter#maySharePairs}), optionally minus
+     * the pairs whose DECLARED types cannot reach a common heap location
+     * ({@code -Dbcterm.typeReachSharing=true}, default off — byte-identical).
+     * "Every pair of parameters may share, when their types allow them to share"
+     * (VMCAI 2006): a type-disjoint pair (visitor child vs. accumulator) then
+     * never poisons the Def 44 US/UL survivor tests or the NC call rule. An
+     * unknown type on either side keeps the pair (conservative), as does an
+     * absent program back-pointer (bare test methods).
+     */
+    private static Set<Long> seed(Method method, int locals, ClpPlContext context) {
+        Set<Long> pairs = ClpPlExporter.maySharePairs(locals, context);
+        if (!Boolean.getBoolean("bcterm.typeReachSharing")) return pairs;
+        if (method.getProgram() == null) return pairs;
+        List<String> types = Frames.initialLocalTypes(method, locals);
+        // Slot 0 of an instance method is the receiver: initialLocalTypes leaves
+        // it null (no signature entry), but its declared type is the declaring
+        // class — the receiver-vs-parameter pairs are the ones that matter most.
+        if (!method.isStatic() && !types.isEmpty() && types.get(0) == null) {
+            types.set(0, method.getDeclaringClass());
+        }
+        TypeReachability reach = TypeReachability.of(method.getProgram());
+        Set<Long> kept = new LinkedHashSet<Long>();
+        for (Long key : pairs) {
+            long k = key.longValue();
+            int i = (int) (k / 1000L), j = (int) (k % 1000L);
+            String ti = i >= 0 && i < types.size() ? types.get(i) : null;
+            String tj = j >= 0 && j < types.size() ? types.get(j) : null;
+            if (ti == null || tj == null || reach.mayShare(ti, tj)) kept.add(key);
+        }
+        return kept;
     }
 
     static BytecodeCyclicityAnalysis.Result cyclicity(

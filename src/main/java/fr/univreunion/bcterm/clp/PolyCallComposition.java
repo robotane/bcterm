@@ -402,7 +402,11 @@ final class PolyCallComposition {
      */
     static Set<Integer> updatedParams(Program program, CallInstruction call,
             CyclicityEffects.Summary cycEffects, int argc) {
-        if (lookup(program, call) != null) {
+        // Closed dispatch (not exact resolution): a multi-target virtual call on a
+        // loaded non-interface type — the visitor dispatch — has every override
+        // loaded, so the bare-name-merged mutated set covers all its targets.
+        if (program != null && program.dispatchClosedOverLoaded(
+                call.getImplementationClasses(), call.getMethodName(), call.getSignature())) {
             return ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1);
         }
         Set<Integer> jdk = JdkSummaries.modifiedParams(call);

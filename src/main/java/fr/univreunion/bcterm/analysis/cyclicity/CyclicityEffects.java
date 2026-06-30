@@ -167,9 +167,14 @@ public final class CyclicityEffects {
         }
 
         private boolean resolvesLoaded(CallInstruction call) {
+            // Closed dispatch, not exact resolution: a multi-target virtual call
+            // on a loaded non-interface type (the visitor dispatch) is ambiguous
+            // for resolve() yet every override is loaded, so the merged bare-name
+            // set covers it. Exact-resolution-only would send it to the "unknown
+            // callee" worst case and havoc every argument-sharing variable.
             return program != null && call != null
-                    && program.resolve(call.getImplementationClasses(),
-                            call.getMethodName(), call.getSignature()) != null;
+                    && program.dispatchClosedOverLoaded(call.getImplementationClasses(),
+                            call.getMethodName(), call.getSignature());
         }
     }
 

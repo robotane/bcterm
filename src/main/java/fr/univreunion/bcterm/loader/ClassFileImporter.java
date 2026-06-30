@@ -333,6 +333,18 @@ public final class ClassFileImporter {
             for (String itf : cn.interfaces) supertypes.add(itf);
         }
         program.addSupertypes(declaringClass, supertypes);
+        // Heap shape for the type-reachability oracle: the declared REFERENCE
+        // fields (primitive fields carry no reachability) and interface-ness.
+        List<String> refFields = new ArrayList<>();
+        if (cn.fields != null) {
+            for (FieldNode f : cn.fields) {
+                if (f.desc != null && (f.desc.startsWith("L") || f.desc.startsWith("["))) {
+                    refFields.add(f.desc);
+                }
+            }
+        }
+        program.registerClassShape(declaringClass,
+                (cn.access & Opcodes.ACC_INTERFACE) != 0, refFields);
         for (MethodNode mn : cn.methods) {
             importMethod(mn, program, declaringClass, cn.name);
         }
