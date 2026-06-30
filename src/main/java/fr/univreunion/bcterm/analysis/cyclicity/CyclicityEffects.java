@@ -103,6 +103,16 @@ public final class CyclicityEffects {
         public final Map<String, Set<Integer>> mutated;
         public final Map<String, Set<Integer>> returnReaches;
         /**
+         * Resolution oracle for the call-aware accessors. The maps are keyed by BARE
+         * method name and merge same-named loaded methods — a sound union for a call
+         * that RESOLVES to (one of) them, but NOT an over-approximation of an
+         * EXTERNAL callee that merely shares the name (audit S2): a loaded pure
+         * {@code add} must not lend "mutates nothing" to {@code java.util.List.add}.
+         * {@code null} means no oracle: every call is treated as unresolved (the
+         * conservative side).
+         */
+        private Program program;
+        /**
          * Whole-program flag: some method builds a <em>cyclic heap structure</em> — a
          * {@code putfield} stores into a fresh object's own field a value that reaches
          * that same object ({@code n.next = n} / a loop that closes its spine), the
@@ -132,6 +142,35 @@ public final class CyclicityEffects {
 
         Set<Integer> mutatedOf(String name) { return mutated.get(name); }
         Set<Integer> returnReachesOf(String name) { return returnReaches.get(name); }
+
+        /**
+         * Heap-mutation set for THIS call (actual indices, receiver = 0): the loaded
+         * fixpoint set only when the call actually resolves to a loaded method;
+         * otherwise the {@link JdkCallEffects} whitelist (a pure observer such as
+         * {@code String.compareTo} mutates nothing — the single source of truth the
+         * NC call rule must share, audit A1); {@code null} = unknown callee, the
+         * caller treats every actual as possibly mutated.
+         */
+        public Set<Integer> mutatedAt(CallInstruction call) {
+            if (resolvesLoaded(call)) return mutated.get(call.getMethodName());
+            return JdkCallEffects.modifiedParams(call);
+        }
+
+        /**
+         * Return-reach set for THIS call, resolution-guarded like {@link #mutatedAt}.
+         * An external callee has no return-reach model: {@code null}, so its return
+         * value stays conservatively cyclic.
+         */
+        public Set<Integer> returnReachesAt(CallInstruction call) {
+            if (resolvesLoaded(call)) return returnReaches.get(call.getMethodName());
+            return null;
+        }
+
+        private boolean resolvesLoaded(CallInstruction call) {
+            return program != null && call != null
+                    && program.resolve(call.getImplementationClasses(),
+                            call.getMethodName(), call.getSignature()) != null;
+        }
     }
 
     public static Summary compute(Program program, Map<String, Integer> initLocals) {
@@ -148,6 +187,7 @@ public final class CyclicityEffects {
         // buildsCyclicHeap is a monotone OR over every method, every fixpoint pass.
         boolean[] buildsCyclicHeap = new boolean[]{false};
         Summary summary = new Summary(mutated, returnReaches, false);
+        summary.program = program;   // resolution oracle for the call-aware accessors
 
         // Per-method invariants — the control-flow frames, the allocation-identity
         // tokens and the intraprocedural sharing result — are pure functions of the
@@ -209,7 +249,9 @@ public final class CyclicityEffects {
                     (end - t0) / 1e6);
         }
         // Re-wrap with the resolved whole-program cyclicity flag (the maps are shared).
-        return new Summary(mutated, returnReaches, buildsCyclicHeap[0]);
+        Summary out = new Summary(mutated, returnReaches, buildsCyclicHeap[0]);
+        out.program = program;
+        return out;
     }
 
     /**
@@ -459,8 +501,10 @@ public final class CyclicityEffects {
                 CallInstruction call = (CallInstruction) instr;
                 List<Set<Integer>> args = new ArrayList<Set<Integer>>();
                 for (int i = 0; i < call.getActualCount(); i++) args.add(0, pop(stack));
-                Set<Integer> calleeMut = summary.mutatedOf(call.getMethodName());
-                if (calleeMut == null) calleeMut = JdkCallEffects.modifiedParams(call);  // external JDK observer
+                // Call-aware lookup: a loaded homonym's effects only apply when the
+                // call RESOLVES to a loaded method (audit S2); an external callee
+                // gets the JDK whitelist or the conservative fallback.
+                Set<Integer> calleeMut = summary.mutatedAt(call);
                 if (calleeMut != null) {
                     for (int j : calleeMut) if (j >= 0 && j < args.size()) addReachable(mutatedOut, args.get(j));
                 } else {
@@ -468,7 +512,7 @@ public final class CyclicityEffects {
                 }
                 if (!"void".equals(call.getReturnType())) {
                     Set<Integer> res = new LinkedHashSet<Integer>();
-                    Set<Integer> calleeRet = summary.returnReachesOf(call.getMethodName());
+                    Set<Integer> calleeRet = summary.returnReachesAt(call);
                     if (calleeRet != null) {
                         // Propagate the callee's return-reach: a parameter index resolves
                         // to that actual's reach-set; the STATIC_TAINT tag (j < 0) carries

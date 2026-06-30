@@ -358,9 +358,13 @@ public final class BytecodeCyclicityAnalysis {
             }
         } else {
             // Only the callee's mutated parameters (and everything sharing with the
-            // corresponding actuals) may become cyclic. Without a summary, every
-            // argument is conservatively affected (sound worst case).
-            Set<Integer> mutated = summary == null ? null : summary.mutatedOf(call.getMethodName());
+            // corresponding actuals) may become cyclic. Call-aware lookup: a loaded
+            // homonym's effects only apply when the call RESOLVES to a loaded method
+            // (audit S2); an external callee gets the JDK pure-observer whitelist
+            // (String.compareTo mutates nothing — Kitten's NonEmptyTable.put descent
+            // keeps its receiver non-cyclic across it, audit A1 single source).
+            // Without any of those, every argument is conservatively affected.
+            Set<Integer> mutated = summary == null ? null : summary.mutatedAt(call);
             Set<String> affected = new LinkedHashSet<String>();
             for (int i = 0; i < args.size(); i++) {
                 if (mutated == null || mutated.contains(Integer.valueOf(i))) {
@@ -376,7 +380,7 @@ public final class BytecodeCyclicityAnalysis {
             // non-cyclic at the call (methods build results from fresh nodes).
             // Without a summary the return is conservatively left cyclic.
             Set<Integer> returnReaches = summary == null ? null
-                    : summary.returnReachesOf(call.getMethodName());
+                    : summary.returnReachesAt(call);
             if (returnReaches != null) {
                 boolean acyclic = true;
                 for (int j : returnReaches) {

@@ -621,6 +621,7 @@ public final class ReturnSummaries {
                 CallTarget target = resolver.resolve(u.method, call, resolverArgs,
                         u.cyclicity.before(b, i), u.sharing.before(b, i));
                 PLPolyhedron calleeSum = table.get(target.methodFunctor);
+                boolean loadedCallee = calleeSum != null;
                 // External JDK callee with no loaded body: use a hand-authored
                 // library summary if recognised (keeps this fixpoint and the live
                 // ITS path in agreement).
@@ -641,7 +642,17 @@ public final class ReturnSummaries {
                     // take the sound worst case (all caller slots may share them, so
                     // US/UL are skipped) and rely on MSA-out/MLA-out for the
                     // definite aliases.
-                    Set<Integer> modified = modifiedParams(cycEffects, call.getMethodName(), p);
+                    // Heap-mutation set, resolution-guarded (audit S2): the bare-name
+                    // merged fixpoint set covers a LOADED target; an external callee
+                    // with a recognised JDK summary gets the JDK whitelist instead
+                    // (a loaded homonym's effects are no over-approximation of it).
+                    Set<Integer> modified;
+                    if (loadedCallee) {
+                        modified = modifiedParams(cycEffects, call.getMethodName(), p);
+                    } else {
+                        Set<Integer> jdk = JdkSummaries.modifiedParams(call);
+                        modified = jdk != null ? jdk : allBelow(p + 1);
+                    }
                     Map<Integer, Integer> stackAliases = vn.stackAliases(x, p);
                     Map<Integer, Integer> localAliases = vn.localAliases(x, p);
                     Set<Integer> stackShares = modified.isEmpty() ? NONE : allBelow(x);

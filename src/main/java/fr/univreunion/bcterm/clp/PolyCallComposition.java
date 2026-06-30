@@ -86,25 +86,7 @@ final class PolyCallComposition {
         // library summary when one is recognised, before the conservative ⊤.
         if (summary == null) summary = JdkSummaries.summaryFor(call);
 
-        // Heap-mutation set of the callee. The cyclicity summary is keyed by bare
-        // method name and merges same-named loaded methods (a sound union for a
-        // RESOLVED callee). For an EXTERNAL callee, though, a loaded homonym's
-        // mutation set is NOT an over-approximation of the unknown method's effects —
-        // attributing a loaded `foo`'s "mutates nothing" to an external `Lib.foo`
-        // would keep caller survivors (US/UL) the real callee may have grown (audit
-        // S2). So an unresolved callee gets the conservative "every actual may be
-        // mutated".
-        Set<Integer> modParams;
-        if (lookup(program, call) != null) {
-            modParams = ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1);
-        } else {
-            // External callee: a recognised JDK observer mutates nothing (so caller
-            // locals survive the call — preserving a loop's iterator/counter), and
-            // Iterator.next() mutates only its receiver; an unrecognised external
-            // callee stays at the conservative "every actual may be mutated".
-            Set<Integer> jdk = JdkSummaries.modifiedParams(call);
-            modParams = jdk != null ? jdk : allBelow(argc);
-        }
+        Set<Integer> modParams = updatedParams(program, call, cycEffects, argc);
         ReturnSummaries.Vn vnAtCall = callSiteVn(entryVn, n, block, callIdx, mIn);
         int xStack = mPre - argc;
         Map<Integer, Integer> stackAliases = vnAtCall.stackAliases(xStack, argc - 1);
@@ -398,45 +380,33 @@ final class PolyCallComposition {
         return true;
     }
 
-    static Set<Integer> modifiedParams(Program program, CallInstruction call, int p) {
-        // A call changes a caller variable's path-length only through the HEAP — the
-        // callee mutating (a structure reachable from) a REFERENCE argument. An int
-        // argument is passed by value: the callee reassigning its own int local can
-        // never be observed by the caller, so it must NOT havoc the caller's copy
-        // (otherwise a down-counter loop calling a pure int helper — FactSum.factSum
-        // calling fact(n) — loses its counter and is wrongly UNKNOWN).
-        int argc = call.getActualCount();
-        Set<Integer> modified = new LinkedHashSet<Integer>();
-        Method callee = lookup(program, call);
-        if (callee == null) {
-            // Unknown callee: every REFERENCE argument may be mutated (int args never).
-            for (int k = 0; k < argc; k++) if (isReferenceArg(call, k)) modified.add(k);
-            return modified;
-        }
-        for (BasicBlock b : callee.getCfg().getBlocks()) {
-            for (BytecodeInstruction in : b.getInstructions()) {
-                if (in instanceof StoreInstruction) {
-                    int i = ((StoreInstruction) in).getIndex();
-                    if (i >= 0 && i < argc && isReferenceArg(call, i)) modified.add(i);
-                }
-            }
-        }
-        return modified;
-    }
-
     /**
-     * Whether actual argument {@code k} of {@code call} is a reference (so the
-     * callee could mutate the caller's view of it through the heap). For a virtual
-     * call argument 0 is the receiver (always a reference); the rest, and all
-     * arguments of a static call, are typed from the call signature. Primitive
-     * (int/long/…) arguments are pass-by-value and never affect the caller.
+     * The actuals (receiver = index 0) whose caller-reachable HEAP the call may
+     * mutate — Def 44's "possibly <em>updated</em>" set, the one the US/UL survivor
+     * tests ({@link #localUnchanged}/{@link #stackUnchanged}) must check against. A
+     * caller variable's path-length only moves when the callee mutates a structure
+     * reachable from an argument, i.e. a {@code putfield}/array store THROUGH the
+     * parameter — a syntactic local {@code store k} in the callee body is neither
+     * necessary nor sufficient (testing stores instead of heap writes let a
+     * store-free {@code grow(child) { child.sub = new …; }} thread the caller's
+     * {@code child} unchanged across the call and falsely proved the divergent
+     * {@code ExprWalkAcrossCall.Spin.spin} terminating).
+     *
+     * <p>For a loaded callee this is the {@link CyclicityEffects} call-graph
+     * fixpoint's mutated set. It is keyed by bare method name and merges same-named
+     * loaded methods (a sound union for a RESOLVED callee). For an EXTERNAL callee,
+     * though, a loaded homonym's mutation set is NOT an over-approximation of the
+     * unknown method's effects (audit S2), so it gets a recognised JDK summary (a
+     * pure observer mutates nothing, {@code Iterator.next()} only its receiver) or
+     * the conservative "every actual may be mutated".
      */
-    private static boolean isReferenceArg(CallInstruction call, int k) {
-        if (!call.isStatic() && k == 0) return true;          // receiver
-        int paramIdx = call.isStatic() ? k : k - 1;
-        List<String> ptypes = signatureParamTypes(call.getSignature());
-        if (paramIdx < 0 || paramIdx >= ptypes.size()) return true;   // unknown → conservative
-        return !isPrimitiveTypeName(ptypes.get(paramIdx));
+    static Set<Integer> updatedParams(Program program, CallInstruction call,
+            CyclicityEffects.Summary cycEffects, int argc) {
+        if (lookup(program, call) != null) {
+            return ReturnSummaries.modifiedParams(cycEffects, call.getMethodName(), argc - 1);
+        }
+        Set<Integer> jdk = JdkSummaries.modifiedParams(call);
+        return jdk != null ? jdk : allBelow(argc);
     }
 
     /**

@@ -251,7 +251,7 @@ final class PolyItsEmitter {
                         contUpd = havoc;
                     } else {
                         contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
-                                cyclicity, sharing, aliasing, typing, constLocals, program);
+                                cyclicity, sharing, aliasing, typing, constLocals, program, cycEffects);
                     }
                 }
                 for (BasicBlock s : succs) {
@@ -404,16 +404,19 @@ final class PolyItsEmitter {
      * Update vector for a call block's continuation edge: caller local {@code j}
      * keeps its pre-call path length (the representative of {@code cPre}'s output
      * {@code LO_j}) when the call cannot change it ({@link PolyCallComposition#localUnchanged}:
-     * it does not share with any modified parameter); everything else (modified
-     * locals, the consumed args, the unknown-length result) is havoced to a fresh
-     * output variable. Sound: havoc over-approximates; a preserved local is one the
-     * callee provably cannot reach.
+     * it does not share with any possibly-updated parameter,
+     * {@link PolyCallComposition#updatedParams} — the heap-mutation set, NOT the
+     * callee's syntactic stores); everything else (updated-sharing locals, the
+     * consumed args, the unknown-length result) is havoced to a fresh output
+     * variable. Sound: havoc over-approximates; a preserved local is one the
+     * callee provably cannot reach or provably never mutates through.
      */
     private static List<ItsLinearExpression> continuationUpdates(BasicBlock b, int ci,
             int n, int mIn, int frameLocals, int frameStack,
             BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
-            Map<Integer, Integer> constLocals, Program program) {
+            Map<Integer, Integer> constLocals, Program program,
+            CyclicityEffects.Summary cycEffects) {
         List<String> outVars = PolyClpRelationBuilder.outArgs(frameLocals, frameStack);   // LO.., SO..
         List<ItsLinearExpression> upd = exprs(outVars);            // default: havoc (self)
         try {
@@ -426,7 +429,7 @@ final class PolyItsEmitter {
             int argBase = mPre - argc;
             if (argBase < 0) return upd;
             Sh sh = sharing != null ? sharing.before(b, ci) : null;
-            Set<Integer> modParams = PolyCallComposition.modifiedParams(program, call, p);
+            Set<Integer> modParams = PolyCallComposition.updatedParams(program, call, cycEffects, argc);
             PolyToClp.Emitted emPre = PolyToClp.emit(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
             for (int j = 0; j < n && j < frameLocals; j++) {
                 if (!PolyCallComposition.localUnchanged(j, modParams, sh, argBase, p)) continue;   // may change → havoc
