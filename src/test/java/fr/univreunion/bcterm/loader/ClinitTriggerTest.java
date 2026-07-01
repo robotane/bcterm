@@ -55,4 +55,54 @@ public class ClinitTriggerTest {
         assertTrue("Init.n's `putstatic A.f` must inject a call to A.<clinit> at entry",
                 triggersClinit);
     }
+
+    /**
+     * A fabricated SELF-trigger must not be injected: {@code Table.<clinit>} runs
+     * {@code new Leaf()}, and with no {@code Leaf.<clinit>} declared the inherited
+     * resolution walks back up to {@code Table.<clinit>} itself. By JLS §12.4.2 the
+     * re-trigger is a no-op (initialisation already in progress); injecting it makes
+     * an unguarded havoc self-loop that drops every {@code Table}-static-touching
+     * method to UNKNOWN (Kitten's {@code NonEmptyTable.put} /
+     * {@code NonEmptyTable.<init>(String,Object)}).
+     */
+    @Test
+    public void inheritedResolutionMustNotFabricateSelfTrigger() throws Exception {
+        File cls = new File("target/classes/fr/univreunion/bcterm/examples/SingletonClinit.class");
+        assumeTrue("SingletonClinit.class must exist (run mvn compile first)", cls.isFile());
+        Program program = ClassFileImporter.fromFile(cls);
+
+        Method tableClinit = null;
+        Method leafAdd = null;
+        for (Method m : program.getMethods().values()) {
+            if (m.getDeclaringClass().endsWith("SingletonClinit$Table")
+                    && "<clinit>".equals(m.getName())) tableClinit = m;
+            if (m.getDeclaringClass().endsWith("SingletonClinit$Leaf")
+                    && "add".equals(m.getName())) leafAdd = m;
+        }
+        assertNotNull("SingletonClinit$Table.<clinit> must be loaded", tableClinit);
+        assertNotNull("SingletonClinit$Leaf.add must be loaded", leafAdd);
+
+        for (BasicBlock b : tableClinit.getCfg().getBlocks()) {
+            for (BytecodeInstruction instr : b.getInstructions()) {
+                assertTrue("Table.<clinit>'s `new Leaf` must NOT inject a (self-resolving) "
+                                + "<clinit> trigger",
+                        !(instr instanceof CallInstruction)
+                                || !"<clinit>".equals(((CallInstruction) instr).getMethodName()));
+            }
+        }
+
+        // Positive control: the guard must only cut the self case — a cross-class
+        // trigger whose owner's <clinit> resolves up the ancestor chain (Leaf.add's
+        // `new Node` → the inherited Table.<clinit>) is still injected. (Node.add's
+        // own `new Node` is same-class and rightly cut by the syntactic guard.)
+        boolean leafTriggers = false;
+        for (BytecodeInstruction instr : leafAdd.getStartBlock().getInstructions()) {
+            if (instr instanceof CallInstruction
+                    && "<clinit>".equals(((CallInstruction) instr).getMethodName())) {
+                leafTriggers = true;
+            }
+        }
+        assertTrue("Leaf.add's `new Node` must still trigger the inherited Table.<clinit>",
+                leafTriggers);
+    }
 }

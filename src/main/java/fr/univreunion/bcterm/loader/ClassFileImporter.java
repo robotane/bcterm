@@ -534,7 +534,20 @@ public final class ClassFileImporter {
                 // reads the enum constants) that makes every enum-touching method
                 // UNKNOWN. Guarding on the declaring class (not just clinit == m) cuts
                 // that cycle. Sound: clinit runs at most once (JLS §12.4).
-                if (clinit == null || owner.equals(m.getDeclaringClass())) continue;
+                //
+                // The same rule must hold for the RESOLVED initialiser, not just the
+                // syntactic owner: <clinit> is never declared inherited, but resolve()
+                // walks the ancestor chain, so `new Leaf()` INSIDE Table.<clinit>
+                // (owner Leaf, no Leaf.<clinit>) resolves back to Table.<clinit>
+                // itself — a fabricated self-trigger whose ITS shape is an unguarded
+                // havoc self-loop that drops every Table-static-touching method to
+                // UNKNOWN (Kitten's tables.Table singleton: NonEmptyTable.put and the
+                // straight-line NonEmptyTable.<init>). Initialising the subclass does
+                // run the superclass initialiser first (JLS §12.4.2) — but from inside
+                // that very initialiser (or any same-class method) it is already in
+                // progress, i.e. the same re-entrancy no-op as the syntactic case.
+                if (clinit == null || owner.equals(m.getDeclaringClass())
+                        || clinit.getDeclaringClass().equals(m.getDeclaringClass())) continue;
                 BasicBlock oldEntry = m.getStartBlock();
                 List<BytecodeInstruction> instrs = new ArrayList<>();
                 instrs.add(new CallInstruction(owner + ".<clinit>" + clinit.getSignature(), true));
