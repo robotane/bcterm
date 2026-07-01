@@ -97,6 +97,7 @@ public final class Flags {
             "bcterm.typeReachSharing",
             // --- rati.* : engine knobs, forwarded to the forked/embedded RaTI
             "rati.binterm",
+            "rati.budgetStats",
             "rati.buildBudget",
             "rati.chainGate",
             "rati.chainOnly",
@@ -122,6 +123,7 @@ public final class Flags {
             "rati.sctFirst",
             "rati.sctLog",
             "rati.skipNonTermination",
+            "rati.sparseCharge",
             "rati.tierTiming",
             "rati.workBudget",
             // --- binterm.* / sct.* : BinTerm and SCT tier budgets
