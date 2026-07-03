@@ -96,12 +96,14 @@ public final class PLPolyhedron {
      * exact {@code Dimperm}/{@code Dimchange} objects Apron itself computes from the (memoised)
      * environments into a {@link ComposePlan} and replays them once at the {@code Abstract0}
      * level, so the per-compose name resolution vanishes while the native polyhedral math is
-     * byte-for-byte the same one the Abstract1 ops would have driven. Off by default and guarded
-     * by an A/B byte-identity corpus check; enable with {@code -Dbcterm.abs0Compose=true}.
+     * byte-for-byte the same one the Abstract1 ops would have driven. On by default — verdicts
+     * are byte-identical on Kitten, scrabbly and tpdb_julia09 (benchmarks/abs0_compose_gate.sh)
+     * while the PL phase drops by the whole name-resolution cost; disable with
+     * {@code -Dbcterm.abs0Compose=false} to fall back to the Abstract1 path.
      *
      * <p>Non-final/package-visible so the equivalence test can A/B both paths in one JVM.
      */
-    static boolean ABS0_COMPOSE = Boolean.parseBoolean(System.getProperty("bcterm.abs0Compose", "false"));
+    static boolean ABS0_COMPOSE = Boolean.parseBoolean(System.getProperty("bcterm.abs0Compose", "true"));
 
     /**
      * Diagnostic profile of seqCompose (-Dbcterm.composeProfile). Splits the hot path into the
