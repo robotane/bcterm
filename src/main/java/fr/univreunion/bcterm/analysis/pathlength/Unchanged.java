@@ -39,6 +39,44 @@ public final class Unchanged {
     private Unchanged() {}
 
     /**
+     * Memoised construction (-Dbcterm.unchangedMemo). Every denotation rebuilds its
+     * unchanged-relation from scratch — a top {@code Abstract1} met with the whole
+     * constraint set, the single hottest native leaf of the PL phase — yet the result
+     * is a pure function of a small finite key: the four dimension counts, the
+     * modified-index sets, the reference masks and the definite-alias pairs, which
+     * recur across every inner/outer fixpoint iteration of the same code. The cache
+     * keeps one never-escaping master per key and hands out {@link PLPolyhedron#copy}
+     * copies, so caller ownership (callers dispose their result) is unchanged; masters
+     * are disposed only on LRU eviction. Copies of a deterministic master are the very
+     * polyhedron the constraint build would produce, so results are byte-identical —
+     * validated on Kitten (stdout byte-id, 98.6% hit rate, PL −33%), scrabbly and
+     * tpdb_julia09 (benchmarks/unchanged_memo_gate.sh). On by default; disable with
+     * {@code -Dbcterm.unchangedMemo=false}.
+     */
+    private static final boolean MEMO = Boolean.parseBoolean(System.getProperty("bcterm.unchangedMemo", "true"));
+    private static final int MEMO_MAX = Integer.getInteger("bcterm.unchangedMemoMax", 8192);
+    private static final boolean MEMO_STATS = Boolean.getBoolean("bcterm.unchangedMemoStats");
+    private static final java.util.concurrent.atomic.AtomicLong MEMO_HITS = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong MEMO_MISSES = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.LinkedHashMap<String, PLPolyhedron> CACHE =
+            new java.util.LinkedHashMap<String, PLPolyhedron>(256, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, PLPolyhedron> e) {
+                    if (size() <= MEMO_MAX) return false;
+                    e.getValue().dispose();   // master: never escaped, safe to free
+                    return true;
+                }
+            };
+    static {
+        if (MEMO_STATS) {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> System.err.printf(
+                    "[unchangedMemo] hits=%d misses=%d (%.1f%% hit)%n",
+                    MEMO_HITS.get(), MEMO_MISSES.get(),
+                    100.0 * MEMO_HITS.get() / Math.max(1, MEMO_HITS.get() + MEMO_MISSES.get())),
+                    "unchangedMemo-report"));
+        }
+    }
+
+    /**
      * Convenience overload without type information.
      *
      * <p>When the reference/integer type of each variable is unknown, no
@@ -75,6 +113,52 @@ public final class Unchanged {
                                    boolean[] localRef, boolean[] stackRef,
                                    AliasingState aliases) {
         try {
+            // Definite-aliasing pairs (Def 36, all four groups): l^i = l^j, s^i = s^j,
+            // s^i = l^j on INPUT variables. Collected up front (pure Java) so they can
+            // key the memo; AliasingState indexes locals 0..n-1 first, then stack.
+            List<String> aliasPairs = new ArrayList<String>();
+            if (aliases != null) {
+                int size = aliases.size();
+                for (int i = 0; i < size; i++) {
+                    String vi = inputVarForIndex(i, n);
+                    if (vi == null) continue;
+                    for (AliasExpression ae : aliases.getAliases(i)) {
+                        if (!(ae instanceof AliasExpression.Var)) continue;
+                        int j = aliasIndex(((AliasExpression.Var) ae).getName(), n, mIn);
+                        if (j < 0 || j >= i) continue;   // add each pair once (j < i)
+                        String vj = inputVarForIndex(j, n);
+                        if (vj != null) { aliasPairs.add(vi); aliasPairs.add(vj); }
+                    }
+                }
+            }
+
+            String key = null;
+            if (MEMO) {
+                StringBuilder kb = new StringBuilder(64);
+                kb.append(n).append(',').append(mIn).append(',').append(mOut).append('|');
+                for (int j = 0; j < n; j++) kb.append(modLocals.contains(j) ? '1' : '0');
+                kb.append('|');
+                int minS = Math.min(mIn, mOut);
+                for (int k = 0; k < minS; k++) kb.append(modStack.contains(k) ? '1' : '0');
+                kb.append('|');
+                for (int j = 0; j < n; j++)
+                    kb.append(localRef != null && j < localRef.length && localRef[j] ? '1' : '0');
+                kb.append('|');
+                for (int k = 0; k < mIn; k++)
+                    kb.append(stackRef != null && k < stackRef.length && stackRef[k] ? '1' : '0');
+                kb.append('|');
+                for (String v : aliasPairs) kb.append(v).append(';');
+                key = kb.toString();
+                synchronized (CACHE) {
+                    PLPolyhedron master = CACHE.get(key);
+                    if (master != null) {
+                        if (MEMO_STATS) MEMO_HITS.incrementAndGet();
+                        return master.copy();   // copy inside the lock: eviction can't free master mid-copy
+                    }
+                }
+                if (MEMO_STATS) MEMO_MISSES.incrementAndGet();
+            }
+
             Environment env = PLPolyhedron.buildEnv(n, mIn, n, mOut);
             List<Lincons1> cs = new ArrayList<Lincons1>();
 
@@ -106,22 +190,8 @@ public final class Unchanged {
                 }
             }
 
-            // Definite-aliasing constraints (Def 36, all four groups):
-            //   l^i = l^j,  s^i = s^j,  s^i = l^j  on INPUT variables.
-            // AliasingState indexes locals 0..n-1 first, then stack n..n+mIn-1.
-            if (aliases != null) {
-                int size = aliases.size();
-                for (int i = 0; i < size; i++) {
-                    String vi = inputVarForIndex(i, n);
-                    if (vi == null) continue;
-                    for (AliasExpression ae : aliases.getAliases(i)) {
-                        if (!(ae instanceof AliasExpression.Var)) continue;
-                        int j = aliasIndex(((AliasExpression.Var) ae).getName(), n, mIn);
-                        if (j < 0 || j >= i) continue;   // add each pair once (j < i)
-                        String vj = inputVarForIndex(j, n);
-                        if (vj != null) cs.add(makeEq(env, vi, vj));
-                    }
-                }
+            for (int p = 0; p < aliasPairs.size(); p += 2) {
+                cs.add(makeEq(env, aliasPairs.get(p), aliasPairs.get(p + 1)));
             }
 
             try (ApronScope sc = ApronScope.open()) {
@@ -133,6 +203,19 @@ public final class Unchanged {
                 Abstract1 abs = ApronScope.track(base.meetCopy(PLPolyhedron.mgr(), cs.toArray(new Lincons1[0])));
                 PLPolyhedron out = new PLPolyhedron(n, mIn, n, mOut, abs);
                 sc.closeKeeping(out);
+                if (key != null) {
+                    synchronized (CACHE) {
+                        PLPolyhedron master = CACHE.get(key);
+                        if (master != null) {
+                            // Raced with another builder of the same key: keep the cached
+                            // master (never escaped), hand out a copy, drop our build.
+                            out.dispose();
+                            return master.copy();
+                        }
+                        CACHE.put(key, out);
+                        return out.copy();   // master stays cached and never escapes
+                    }
+                }
                 return out;
             }
         } catch (ApronException e) { throw new RuntimeException(e); }

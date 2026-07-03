@@ -95,6 +95,9 @@ public final class Flags {
             "bcterm.timeSct",
             "bcterm.timeSummaries",
             "bcterm.typeReachSharing",
+            "bcterm.unchangedMemo",
+            "bcterm.unchangedMemoMax",
+            "bcterm.unchangedMemoStats",
             // --- rati.* : engine knobs, forwarded to the forked/embedded RaTI
             "rati.binterm",
             "rati.budgetStats",
