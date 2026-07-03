@@ -109,6 +109,7 @@ public final class Flags {
             "rati.exactArith",
             "rati.invariantMaxLocations",
             "rati.invariantOpBudget",
+            "rati.invPlanMemo",
             "rati.lazyInvariants",
             "rati.mphiMaxDepth",
             "rati.mphiWorkBudget",
