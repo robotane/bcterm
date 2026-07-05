@@ -79,12 +79,16 @@ public final class SizeChangeTermination {
     public static boolean proves(IntegerTransitionSystem its, String entry) {
         if (its == null || entry == null) return false;
         Set<String> reachable = reachableFrom(its, entry);
+        // Filtered per reachable source from the shared index instead of a full
+        // transition scan; each source's list keeps the transition order, so the
+        // SCC and SCG enumerations below are unchanged.
+        Map<String, List<ItsTransition>> index = its.sourceIndex();
         Map<String, List<ItsTransition>> bySource = new HashMap<String, List<ItsTransition>>();
-        for (ItsTransition t : its.transitions()) {
-            if (!t.isSupported()) continue;
-            String s = t.source().name(), d = t.target().name();
-            if (!reachable.contains(s) || !reachable.contains(d)) continue;
-            bySource.computeIfAbsent(s, k -> new ArrayList<ItsTransition>()).add(t);
+        for (String s : reachable) {
+            for (ItsTransition t : index.getOrDefault(s, Collections.<ItsTransition>emptyList())) {
+                if (!t.isSupported() || !reachable.contains(t.target().name())) continue;
+                bySource.computeIfAbsent(s, k -> new ArrayList<ItsTransition>()).add(t);
+            }
         }
 
         List<Set<String>> nonTrivial = new ArrayList<Set<String>>();
@@ -318,15 +322,13 @@ public final class SizeChangeTermination {
     // --------------------------------------------------------- graph utilities
 
     private static Set<String> reachableFrom(IntegerTransitionSystem its, String entry) {
-        Map<String, List<String>> adj = new HashMap<String, List<String>>();
-        for (ItsTransition t : its.transitions())
-            adj.computeIfAbsent(t.source().name(), k -> new ArrayList<String>()).add(t.target().name());
+        Map<String, List<ItsTransition>> adj = its.sourceIndex();
         Set<String> seen = new HashSet<String>();
         Deque<String> dq = new ArrayDeque<String>();
         if (entry != null) { dq.add(entry); seen.add(entry); }
         while (!dq.isEmpty())
-            for (String nb : adj.getOrDefault(dq.poll(), Collections.emptyList()))
-                if (seen.add(nb)) dq.add(nb);
+            for (ItsTransition t : adj.getOrDefault(dq.poll(), Collections.<ItsTransition>emptyList()))
+                if (seen.add(t.target().name())) dq.add(t.target().name());
         return seen;
     }
 

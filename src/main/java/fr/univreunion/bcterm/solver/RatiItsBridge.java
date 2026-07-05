@@ -241,12 +241,7 @@ public final class RatiItsBridge {
      * identical to the unparameterised form, hence byte-identical on the default path.
      */
     private static Set<String> reachableFrom(IntegerTransitionSystem its, String start, Set<String> cut) {
-        Map<String, List<ItsTransition>> bySource = new LinkedHashMap<String, List<ItsTransition>>();
-        for (ItsTransition t : its.transitions()) {
-            List<ItsTransition> out = bySource.get(t.source().name());
-            if (out == null) { out = new ArrayList<ItsTransition>(); bySource.put(t.source().name(), out); }
-            out.add(t);
-        }
+        Map<String, List<ItsTransition>> bySource = its.sourceIndex();
         Set<String> seen = new LinkedHashSet<String>();
         Deque<String> q = new ArrayDeque<String>();
         seen.add(start);

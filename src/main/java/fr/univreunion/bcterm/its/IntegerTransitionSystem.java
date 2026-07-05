@@ -2,6 +2,7 @@ package fr.univreunion.bcterm.its;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,44 @@ public final class IntegerTransitionSystem implements java.io.Serializable {
     }
 
     public List<ItsTransition> transitions() { return transitions; }
+
+    /** A source-name adjacency index guarded by the transition count it was built from. */
+    private static final class SourceIndex {
+        final int txnCount;
+        final Map<String, List<ItsTransition>> bySource;
+        SourceIndex(int txnCount, Map<String, List<ItsTransition>> bySource) {
+            this.txnCount = txnCount; this.bySource = bySource;
+        }
+    }
+
+    // Derived state, rebuilt on demand (hence transient); volatile publishes the
+    // immutable (count, map) pair safely to the parallel ranking tiers. A benign
+    // build race wastes one O(E) pass, never publishes a wrong index.
+    private transient volatile SourceIndex sourceIndex;
+
+    /**
+     * The source-name → outgoing-transitions index (one list per source, in
+     * transition order). Every reachability BFS over this system — the KoAT
+     * printer, the in-process rati bridge, the SCT fallback — re-derived this
+     * O(E) map per call on the same whole-program system, hundreds of times per
+     * run; it is a pure function of the transition list, so it is built lazily
+     * once and invalidated by the transition count when the system is still
+     * being extended. Callers must not mutate the returned map or its lists.
+     */
+    public Map<String, List<ItsTransition>> sourceIndex() {
+        SourceIndex idx = sourceIndex;
+        if (idx == null || idx.txnCount != transitions.size()) {
+            Map<String, List<ItsTransition>> bySource = new HashMap<String, List<ItsTransition>>();
+            for (ItsTransition t : transitions) {
+                List<ItsTransition> out = bySource.get(t.source().name());
+                if (out == null) { out = new ArrayList<ItsTransition>(); bySource.put(t.source().name(), out); }
+                out.add(t);
+            }
+            idx = new SourceIndex(transitions.size(), bySource);
+            sourceIndex = idx;
+        }
+        return idx.bySource;
+    }
 
     /** True if any transition is flagged unsupported (forces a sound UNKNOWN). */
     public boolean hasUnsupportedTransition() {

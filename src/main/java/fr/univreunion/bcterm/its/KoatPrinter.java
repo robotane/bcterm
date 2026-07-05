@@ -74,13 +74,13 @@ public final class KoatPrinter {
 
     /** Location names reachable from {@code start} by following transitions. */
     private static Set<String> reachableFrom(IntegerTransitionSystem its, String start) {
-        // BFS over the source-name adjacency index, O(V+E) instead of the old O(V*E)
-        // per-node rescan. The index is built ONCE per ITS and reused across every
-        // method's print (see sourceIndex): the whole-jar export prints each method on
-        // the same whole-program ITS, so a per-call index would reallocate an E-sized
-        // map hundreds of times in the memory-sensitive export phase. The reachable set
-        // is unchanged.
-        Map<String, List<ItsTransition>> bySource = sourceIndex(its);
+        // BFS over the shared source-name adjacency index, O(V+E) instead of the old
+        // O(V*E) per-node rescan. The index is built ONCE per ITS and reused across
+        // every method's print (and by the in-process bridge and SCT): the whole-jar
+        // export prints each method on the same whole-program ITS, so a per-call index
+        // would reallocate an E-sized map hundreds of times in the memory-sensitive
+        // export phase. The reachable set is unchanged.
+        Map<String, List<ItsTransition>> bySource = its.sourceIndex();
         Set<String> seen = new LinkedHashSet<String>();
         Deque<String> q = new ArrayDeque<String>();
         seen.add(start);
@@ -94,43 +94,6 @@ public final class KoatPrinter {
             }
         }
         return seen;
-    }
-
-    /** A source-name adjacency index together with the transition count it was built from. */
-    private static final class SourceIndex {
-        final int txnCount;
-        final Map<String, List<ItsTransition>> bySource;
-        SourceIndex(int txnCount, Map<String, List<ItsTransition>> bySource) {
-            this.txnCount = txnCount; this.bySource = bySource;
-        }
-    }
-
-    /**
-     * Per-ITS cache of the source-name → outgoing-transitions index. The whole-program
-     * export calls {@link #print} once per method on the <em>same</em> ITS, so building
-     * the O(E) index once and reusing it keeps the export allocation-light (the index is
-     * otherwise the one new per-call allocation the O(V+E) rewrite introduced). Weakly
-     * keyed on the ITS so the index is reclaimed with it (its values reference only
-     * transitions/locations, never the ITS, so there is no value→key retention); guarded
-     * by the transition count so a mutated ITS rebuilds. Synchronised for the concurrent
-     * export — the lookup is cheap next to the BFS it serves.
-     */
-    private static final Map<IntegerTransitionSystem, SourceIndex> INDEX_CACHE =
-            java.util.Collections.synchronizedMap(
-                    new java.util.WeakHashMap<IntegerTransitionSystem, SourceIndex>());
-
-    private static Map<String, List<ItsTransition>> sourceIndex(IntegerTransitionSystem its) {
-        List<ItsTransition> txns = its.transitions();
-        SourceIndex cached = INDEX_CACHE.get(its);
-        if (cached != null && cached.txnCount == txns.size()) return cached.bySource;
-        Map<String, List<ItsTransition>> bySource = new HashMap<String, List<ItsTransition>>();
-        for (ItsTransition t : txns) {
-            List<ItsTransition> out = bySource.get(t.source().name());
-            if (out == null) { out = new ArrayList<ItsTransition>(); bySource.put(t.source().name(), out); }
-            out.add(t);
-        }
-        INDEX_CACHE.put(its, new SourceIndex(txns.size(), bySource));
-        return bySource;
     }
 
     /** The state variables = the start location's formal args (all locations uniform). */
