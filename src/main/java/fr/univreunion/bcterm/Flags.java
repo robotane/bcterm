@@ -107,6 +107,7 @@ public final class Flags {
             "rati.checkExact",
             "rati.dumpProjected",
             "rati.exactArith",
+            "rati.infeasMemo",
             "rati.invariantMaxLocations",
             "rati.invariantOpBudget",
             "rati.invPlanMemo",
