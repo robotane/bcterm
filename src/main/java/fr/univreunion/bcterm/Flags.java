@@ -85,6 +85,7 @@ public final class Flags {
             "bcterm.sctFirst",
             "bcterm.sctMaxArcs",
             "bcterm.sctMaxClosure",
+            "bcterm.sctMemo",
             "bcterm.skipAcyclicFragments",
             "bcterm.speculativeAcyclic",
             "bcterm.symmetricCtxDiscovery",

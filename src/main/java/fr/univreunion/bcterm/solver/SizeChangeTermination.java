@@ -104,9 +104,48 @@ public final class SizeChangeTermination {
             // §8 structural cap (see SCT_MAX_ARCS): a dense SCC's closure is a doomed grind
             // to the timer — punt it deterministically before paying the closure.
             if (SCT_MAX_ARCS > 0 && base.size() > SCT_MAX_ARCS) return false;
-            if (!decide(base)) return false;   // not-SCT or budget-hit ⇒ punt
+            if (!decideMemo(base)) return false;   // not-SCT or budget-hit ⇒ punt
         }
         return true;   // every non-trivial SCC proved (vacuously true if acyclic)
+    }
+
+    /**
+     * Content-keyed memo of {@link #decide} (-Dbcterm.sctMemo). {@code proves} is
+     * called once per method entry on the whole-program ITS, so a shared SCC (a
+     * library loop reachable from many entries) pays its PSPACE closure once per
+     * entry that reaches it. The decision is a pure function of the base
+     * size-change graphs; the key is their exact sequence (src, tgt, matrix in
+     * base order — identical for a given SCC since both the SCC's node strings
+     * and the transition order are entry-independent), so equal keys replay the
+     * identical closure, budget punt included: verdicts are byte-identical.
+     * Distinct SCCs are bounded by the program, so the map stays small.
+     *
+     * <p>Default ON (kill-switch {@code -Dbcterm.sctMemo=false}): byte-identical
+     * verdicts on Kitten (stdout) and scrabbly+tpdb_julia09; Kitten proof phase
+     * −3-5 s (41-49 s → 37.5-38.0 s interleaved).
+     */
+    private static final boolean DECIDE_MEMO =
+            Boolean.parseBoolean(System.getProperty("bcterm.sctMemo", "true"));
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> DECIDE_CACHE =
+            DECIDE_MEMO ? new java.util.concurrent.ConcurrentHashMap<String, Boolean>() : null;
+
+    private static boolean decideMemo(List<Scg> base) {
+        if (!DECIDE_MEMO) return decide(base);
+        StringBuilder sb = new StringBuilder(base.size() * 48);
+        for (Scg g : base) {
+            sb.append(g.src).append('>').append(g.tgt).append(':');
+            for (byte[] row : g.m) {
+                for (byte v : row) sb.append((char) ('0' + v));
+                sb.append('|');
+            }
+            sb.append(';');
+        }
+        String key = sb.toString();
+        Boolean hit = DECIDE_CACHE.get(key);
+        if (hit != null) return hit.booleanValue();
+        boolean v = decide(base);
+        DECIDE_CACHE.put(key, Boolean.valueOf(v));
+        return v;
     }
 
     // ------------------------------------------------------------- SCG model
