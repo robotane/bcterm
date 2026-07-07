@@ -28,6 +28,49 @@ public final class Sh {
     private final Set<SharingPair> pairs;
 
     /**
+     * Lazily-built symmetric adjacency over the pairs (self-pairs carry no
+     * edge), in pair-iteration order. Immutability makes the build idempotent,
+     * so the unsynchronised publish is a benign race (same pattern as
+     * {@code IntegerTransitionSystem.sourceIndex}). Every reachability query
+     * ({@code varsSharingWith}, {@code shares}) previously rebuilt this map
+     * from scratch — once per call site query, dominating the whole-jar
+     * emit/summary phases. Callers must not mutate the returned map.
+     */
+    private transient volatile Map<String, List<String>> adjacency;
+
+    /** Lazily-built set of every variable occurring in some pair (self-pairs
+     *  included) — the {@code isTracked} membership domain. Same benign-race
+     *  caching as {@link #adjacency}. */
+    private transient volatile Set<String> tracked;
+
+    Map<String, List<String>> adjacency() {
+        Map<String, List<String>> adj = adjacency;
+        if (adj == null) {
+            adj = new java.util.HashMap<String, List<String>>();
+            for (SharingPair p : pairs) {
+                if (p.a.equals(p.b)) continue;
+                adj.computeIfAbsent(p.a, k -> new ArrayList<String>()).add(p.b);
+                adj.computeIfAbsent(p.b, k -> new ArrayList<String>()).add(p.a);
+            }
+            adjacency = adj;
+        }
+        return adj;
+    }
+
+    boolean tracks(String v) {
+        Set<String> t = tracked;
+        if (t == null) {
+            t = new java.util.HashSet<String>();
+            for (SharingPair p : pairs) {
+                t.add(p.a);
+                t.add(p.b);
+            }
+            tracked = t;
+        }
+        return t.contains(v);
+    }
+
+    /**
      * Takes ownership of {@code pairs}: the set is wrapped, not copied. Every
      * in-package builder passes a freshly-allocated set that it never mutates
      * afterwards, so the previous defensive copy here was pure churn (the #1

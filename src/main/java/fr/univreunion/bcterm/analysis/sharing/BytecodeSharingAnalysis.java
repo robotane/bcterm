@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -480,10 +481,11 @@ public final class BytecodeSharingAnalysis {
 
     public static Set<String> varsSharingWith(Sh sh, String v) {
         // Transitive sharing component of v over the symmetric pair relation. The
-        // adjacency is built in a single pass and the BFS then visits only incident
-        // edges — previously every frontier node re-scanned the whole pair set,
-        // making this O(|frontier| × |pairs|) and dominating the whole-jar export.
-        Map<String, List<String>> adj = adjacency(sh);
+        // adjacency is cached on the immutable Sh (Sh.adjacency()); only the BFS
+        // runs per query, in the same visit order as before, so the returned
+        // set's iteration order — which downstream pair insertion depends on —
+        // is unchanged.
+        Map<String, List<String>> adj = sh.adjacency();
         Set<String> vars = new LinkedHashSet<String>();
         Deque<String> todo = new ArrayDeque<String>();
         vars.add(v);
@@ -499,19 +501,24 @@ public final class BytecodeSharingAnalysis {
         return vars;
     }
 
-    /** Symmetric adjacency over the sharing pairs (self-pairs carry no edge). */
-    private static Map<String, List<String>> adjacency(Sh sh) {
-        Map<String, List<String>> adj = new HashMap<String, List<String>>();
-        for (SharingPair p : sh.getPairs()) {
-            if (p.a.equals(p.b)) continue;
-            adj.computeIfAbsent(p.a, k -> new ArrayList<String>()).add(p.b);
-            adj.computeIfAbsent(p.b, k -> new ArrayList<String>()).add(p.a);
-        }
-        return adj;
-    }
-
     public static boolean shares(Sh sh, String a, String b) {
-        return varsSharingWith(sh, a).contains(b);
+        // Membership-only variant of varsSharingWith: the traversal set is not
+        // observable here, so the BFS may stop as soon as b is reached.
+        if (a.equals(b)) return true;
+        Map<String, List<String>> adj = sh.adjacency();
+        Set<String> seen = new HashSet<String>();
+        Deque<String> todo = new ArrayDeque<String>();
+        seen.add(a);
+        todo.add(a);
+        while (!todo.isEmpty()) {
+            List<String> ns = adj.get(todo.poll());
+            if (ns == null) continue;
+            for (String next : ns) {
+                if (next.equals(b)) return true;
+                if (seen.add(next)) todo.add(next);
+            }
+        }
+        return false;
     }
 
     /**
@@ -520,11 +527,7 @@ public final class BytecodeSharingAnalysis {
      * <em>possibly sharing</em>, never as proven disjoint.
      */
     public static boolean isTracked(Sh sh, String v) {
-        if (sh == null) return false;
-        for (SharingPair p : sh.getPairs()) {
-            if (p.a.equals(v) || p.b.equals(v)) return true;
-        }
-        return false;
+        return sh != null && sh.tracks(v);
     }
 
     private static Sh remap(Transfer out, int succLocals, int succStack) {
