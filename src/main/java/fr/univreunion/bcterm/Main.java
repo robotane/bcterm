@@ -133,17 +133,29 @@ public final class Main {
             ItsExportPipeline.runForkChild(program, opt.forkOut, dropAtExport, timePhases, __msLoad);
             return;   // child done — JVM exit reclaims every native polyhedron
         }
+        if (opt.streamPort >= 0) {
+            // Streamed-overlap child: export and stream per-method fragments back to the
+            // parent (which proves each method as its closure arrives), then exit so the OS
+            // reclaims every native polyhedron. See ItsExportPipeline.runStreamChild.
+            ItsExportPipeline.runStreamChild(program, opt.streamPort, timePhases, __msLoad);
+            return;
+        }
 
         File plFile = writeClpIfNeeded(opt, program);
 
         // --- Whole-program Integer Transition System (for iRankFinder / KoAT dump / complexity) ---
         ItsExporter.Result its = null;
+        Map<String, RankingCascade.CascadeOutcome> streamMemo = null;
         long __tIts0 = System.nanoTime();
         if (opt.backend != Backend.CTI || opt.dumpKoat || opt.complexity || opt.crossCheck
                 || opt.certify || opt.acyclicStats) {
             // Fork-vs-in-process dispatch and the RaTI-backed clause-(6) divergent drop
             // both live in ItsExportPipeline; the produced ITS is byte-identical either way.
-            its = ItsExportPipeline.build(args, program, dropAtExport);
+            // -Dbcterm.streamOverlap overlaps the proof under the export (streamMemo carries
+            // the verdicts proved during the stream); otherwise streamMemo stays null.
+            ItsExportPipeline.Built built = ItsExportPipeline.buildOverlap(args, program, dropAtExport, opt.backend);
+            its = built.its;
+            streamMemo = built.streamMemo;
         }
         double __msIts = (System.nanoTime() - __tIts0) / 1e6;
         if (timePhases) System.err.printf("[timePhase] %.0f itsExport%n", __msIts);
@@ -201,7 +213,7 @@ public final class Main {
         // --- Per-method verdicts (the default path, or additionally after
         // --acyclic-stats/--cross-check/--certify when --report or --complexity asked for it) -----
         VerdictLoop loop = new VerdictLoop(program, its, plFile, opt.backend, opt.complexity,
-                bottomUp, cti, irf, rati, irfAvailable);
+                bottomUp, cti, irf, rati, irfAvailable, streamMemo);
         long __tLoop0 = System.nanoTime();
         loop.run(opt.methodFilter);
         loop.printReport();
@@ -470,6 +482,9 @@ ADVANCED TUNING (-D flags)
         // whole-program ITS (the only Apron-heavy phase) and serialises it to this file,
         // then exits so the OS reclaims every native polyhedron. See ItsExportPipeline.
         String forkOut;
+        // Internal: when >= 0, this JVM is the streamed-overlap export child — it exports and
+        // streams per-method fragments back to the parent on this loopback port, then exits.
+        int streamPort = -1;
         // Default: RaTI (in-house ranking) ALONE — sound and self-contained (no
         // external tool). cTI and the portfolio remain available opt-in
         // (--cti / --portfolio).
@@ -514,6 +529,7 @@ ADVANCED TUNING (-D flags)
                 else if (a.startsWith("--proof-export="))
                     System.setProperty("bcterm.proofExport", a.substring("--proof-export=".length()));
                 else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
+                else if (a.startsWith("--__its-stream=")) opt.streamPort = Integer.parseInt(a.substring("--__its-stream=".length()));
                 else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
                 else if (classArg == null) classArg = a;
                 else if (opt.methodFilter == null) opt.methodFilter = a;

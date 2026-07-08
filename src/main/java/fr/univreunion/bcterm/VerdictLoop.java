@@ -42,6 +42,11 @@ final class VerdictLoop {
     private final RatiProver rati;
     private final boolean irfAvailable;
     private final boolean bottomUp;
+    /** Verdicts proved DURING the export by the streamed-overlap prover (null when no overlap
+     *  ran): a method present here skips the RaTI cascade — its outcome was already computed
+     *  against a byte-identical partial ITS — while the verdict line, report fact and bottom-up
+     *  cut are produced by the same code as a fresh proof. */
+    private final Map<String, RankingCascade.CascadeOutcome> streamMemo;
 
     private final boolean acyclicSkip;
     private final Set<String> reachesCycle;
@@ -69,11 +74,13 @@ final class VerdictLoop {
 
     VerdictLoop(Program program, ItsExporter.Result its, File plFile, Main.Backend backend,
             boolean complexity, boolean bottomUp, BinTermProver cti, IRankFinderProver irf,
-            RatiProver rati, boolean irfAvailable) {
+            RatiProver rati, boolean irfAvailable,
+            Map<String, RankingCascade.CascadeOutcome> streamMemo) {
         this.program = program;
         this.its = its;
         this.plFile = plFile;
         this.backend = backend;
+        this.streamMemo = streamMemo;
         // The pure-CTI path proves from the CLP(PL) program alone and builds no ITS
         // (its == null) — every ITS-derived optimisation below must then stand down.
         this.bottomUp = bottomUp && its != null;
@@ -410,11 +417,20 @@ final class VerdictLoop {
                 // a tier-3 (acyclic-input) win is surfaced as conditional below.
                 // -Dbcterm.rankParallel=false restores the sequential cascade (A/B).
                 via = "RaTI";
-                long __deadline = methodBudget > 0
-                        ? System.nanoTime() + methodBudget * 1_000_000_000L : 0L;
-                RankingCascade.CascadeOutcome __o = rankParallelEnabled
-                        ? RankingCascade.rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
-                        : RankingCascade.rankSequential(rati, its, m.presentationName(), __deadline);
+                // Streamed overlap: reuse the verdict the overlap prover already computed
+                // during the export (against a byte-identical partial ITS). Absent → prove now.
+                RankingCascade.CascadeOutcome __memo =
+                        streamMemo == null ? null : streamMemo.get(m.presentationName());
+                RankingCascade.CascadeOutcome __o;
+                if (__memo != null) {
+                    __o = __memo;
+                } else {
+                    long __deadline = methodBudget > 0
+                            ? System.nanoTime() + methodBudget * 1_000_000_000L : 0L;
+                    __o = rankParallelEnabled
+                            ? RankingCascade.rankParallel(cascadePool, rati, its, m.presentationName(), __deadline)
+                            : RankingCascade.rankSequential(rati, its, m.presentationName(), __deadline);
+                }
                 result = __o.result;
                 kind = __o.kind;
                 proofDetail = __o.detail;

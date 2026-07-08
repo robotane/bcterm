@@ -347,10 +347,25 @@ public final class ItsExporter {
             // in arbitrary order, A/B-validated byte-identical), and the merge below
             // still runs in canonical index order — the final ITS is byte-identical.
             int[] seq = buildSequence(work);
+            // Streamed export (chantier (c)): when a sink is set (fork child), emit a
+            // header, then each fragment the instant it is built — in the callees-first
+            // build order, so the parent can prove each method as soon as its reachable
+            // closure has arrived. The canonical merge below still runs (the child also
+            // produces the authoritative whole-ITS payload), so nothing about the final
+            // Result changes; streaming only front-runs the parent's proofs.
+            StreamSink sink = streamSink;
+            if (sink != null) {
+                List<String> names = new ArrayList<String>(work.size());
+                List<String> bases = new ArrayList<String>(work.size());
+                for (Method m : work) { names.add(m.presentationName()); bases.add(m.functorBase()); }
+                sink.emit(new StreamHeader(names, bases, frameLocals, frameStack));
+            }
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
-                fragments.set(i, buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
-                        FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink));
+                Fragment f = buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
+                        FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink);
+                fragments.set(i, f);
+                if (sink != null) sink.emit(new StreamedFragment(i, f));
             }
             if (Boolean.getBoolean("bcterm.streamProbe")) {
                 // Feasibility probe support (in-process only). Availability must be
@@ -396,6 +411,77 @@ public final class ItsExporter {
                 }
                 System.err.println("[streamProbe] source-locations=" + emitters.size()
                         + " multi-emitter=" + multi + (multiSample == null ? "" : " sample=" + multiSample));
+                // Completeness-rule probe: a streamed parent must decide from a location
+                // NAME alone which fragment emits its out-transitions ("owner"). Names are
+                // b_<functorBase>_<block><ctxSuffix>, so the candidate owner is the fragment
+                // of <functorBase>. The rule is sound iff (i) every emitting location's
+                // unique emitter IS its name's fragment — specialized __nc/__sj contexts
+                // included, since each fragment builds all of its method's contexts — and
+                // (ii) names resolving to no fragment (external stubs) never emit.
+                final Map<String, Integer> baseToPos = new java.util.HashMap<String, Integer>();
+                for (int j = 0; j < seq.length; j++)
+                    baseToPos.put(work.get(seq[j]).functorBase(), Integer.valueOf(j));
+                final java.util.regex.Pattern restPat =
+                        java.util.regex.Pattern.compile("\\d+(?:__(?:nc|sj).*)?");
+                java.util.function.Function<String, Integer> owner = name -> {
+                    if (!name.startsWith("b_")) return null;
+                    String n = name.substring(2);
+                    Integer best = null;
+                    int bestLen = -1;
+                    for (int i = n.indexOf('_'); i >= 0; i = n.indexOf('_', i + 1)) {
+                        Integer p = baseToPos.get(n.substring(0, i));
+                        if (p != null && i > bestLen
+                                && restPat.matcher(n.substring(i + 1)).matches()) {
+                            best = p;
+                            bestLen = i;
+                        }
+                    }
+                    return best;
+                };
+                int srcMismatch = 0, srcUnresolved = 0;
+                String misSample = null, unresSample = null;
+                for (Map.Entry<String, Set<Integer>> en : emitters.entrySet()) {
+                    Integer own = owner.apply(en.getKey());
+                    if (own == null) {
+                        srcUnresolved++;
+                        if (unresSample == null) unresSample = en.getKey();
+                    } else if (!en.getValue().contains(own)) {
+                        srcMismatch++;
+                        if (misSample == null) misSample = en.getKey();
+                    }
+                }
+                System.err.println("[streamProbe] owner-rule: sources=" + emitters.size()
+                        + " owner!=emitter=" + srcMismatch
+                        + (misSample == null ? "" : " sample=" + misSample)
+                        + " owner-unresolved=" + srcUnresolved
+                        + (unresSample == null ? "" : " sample=" + unresSample));
+                int refs = 0, crossDefault = 0, crossSpec = 0, leafResolved = 0, leafExternal = 0;
+                String specSample = null;
+                for (int j = 0; j < seq.length; j++) {
+                    Fragment f = fragments.get(seq[j]);
+                    if (f == null || f.failed) continue;
+                    for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions()) {
+                        refs++;
+                        String tn = t.target().name();
+                        Set<Integer> em = emitters.get(tn);
+                        if (em == null) {
+                            if (owner.apply(tn) != null) leafResolved++; else leafExternal++;
+                        } else if (!em.contains(Integer.valueOf(j))) {
+                            if (tn.contains("__nc") || tn.contains("__sj")) {
+                                crossSpec++;
+                                if (specSample == null) specSample = tn;
+                            } else {
+                                crossDefault++;
+                            }
+                        }
+                    }
+                }
+                System.err.println("[streamProbe] target-refs=" + refs
+                        + " cross-fragment default=" + crossDefault
+                        + " specialized=" + crossSpec
+                        + (specSample == null ? "" : " specSample=" + specSample)
+                        + " leaf-resolved=" + leafResolved
+                        + " leaf-external=" + leafExternal);
                 lastTxnPos = tpos;
                 lastBuildPos = pos;
             }
@@ -601,6 +687,100 @@ public final class ItsExporter {
         }
         for (int i = 0; i < work.size(); i++) if (!placed[i]) seq[k++] = i;
         return seq;
+    }
+
+    // =========================================================================
+    // Streamed export (chantier (c) overlap): child-side protocol messages and
+    // parent-side canonical merge. The child emits one StreamHeader, then one
+    // StreamedFragment per method IN BUILD ORDER (bottom-up under
+    // -Dbcterm.streamExport), then the final ExportPayload; the parent replays
+    // arrived fragments at their canonical index with the SAME merge loop as
+    // buildFrom, so any sub-system whose reachable closure only spans arrived
+    // fragments is extracted byte-identically to the final ITS (transition
+    // partition + unique-emitter + owner-by-name invariants).
+    // =========================================================================
+
+    /** Consumer of the child-side streamed-export messages (see ItsExportPipeline). */
+    public interface StreamSink { void emit(java.io.Serializable msg); }
+
+    /** Set (child-side only) before {@link #export} to stream fragments as they build;
+     *  ignored by the parallel build path (streaming requires the sequential loop). */
+    public static void setStreamSink(StreamSink s) { streamSink = s; }
+    private static volatile StreamSink streamSink;
+
+    /** First streamed message: the canonical work list and the global frame sizes —
+     *  everything the parent needs to place fragments, resolve location owners by
+     *  name, and append the shared divergent sink. */
+    public static final class StreamHeader implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        /** presentationName of each fragment-bearing method, canonical index order. */
+        public final List<String> workNames;
+        /** functorBase of each work method, same order (location-owner resolution). */
+        public final List<String> workBases;
+        public final int frameLocals, frameStack;
+        StreamHeader(List<String> workNames, List<String> workBases, int frameLocals, int frameStack) {
+            this.workNames = workNames;
+            this.workBases = workBases;
+            this.frameLocals = frameLocals;
+            this.frameStack = frameStack;
+        }
+    }
+
+    /** One method's fragment, streamed right after it is built. */
+    public static final class StreamedFragment implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        /** Canonical work index (NOT build position — fragments arrive out of index order). */
+        public final int index;
+        public final String methodName;
+        /** True when the method's analysis failed mid-build: the merge skips it and the
+         *  method is unsupported (the ITS below is null). */
+        public final boolean failed;
+        public final IntegerTransitionSystem its;
+        public final String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
+        public final List<String> specEntries;
+        StreamedFragment(int index, Fragment f) {
+            this.index = index;
+            this.methodName = f.methodName;
+            this.failed = f.failed;
+            this.its = f.failed ? null : f.its;
+            this.entryKey = f.entryKey;
+            this.entryFunctor = f.entryFunctor;
+            this.guaranteedKey = f.guaranteedKey;
+            this.guaranteedFunctor = f.guaranteedFunctor;
+            this.specEntries = new ArrayList<String>(f.specEntries);
+        }
+    }
+
+    /**
+     * Parent-side canonical merge of the fragments arrived so far ({@code null} = not
+     * arrived): the exact {@link #buildFrom} merge loop (locations and transitions
+     * replayed at their canonical index, divergent sink appended last), so location
+     * first-registration order and transition order match the final ITS restricted to
+     * the arrived fragments. No {@code state} and no numeric entries: the authoritative
+     * EOF payload replaces this partial Result once the stream completes.
+     */
+    public static Result mergeStreamed(StreamHeader header, StreamedFragment[] byIndex) {
+        IntegerTransitionSystem its = new IntegerTransitionSystem("program", "");
+        Map<String, String> entryByMethod = new LinkedHashMap<String, String>();
+        Map<String, String> guaranteedEntryByMethod = new LinkedHashMap<String, String>();
+        Map<String, String> methodByLocation = new LinkedHashMap<String, String>();
+        Set<String> builtSpecEntries = new LinkedHashSet<String>();
+        for (StreamedFragment f : byIndex) {
+            if (f == null || f.failed) continue;
+            for (fr.univreunion.bcterm.its.ItsLocation l : f.its.locations()) {
+                its.addLocation(l);
+                if (f.methodName != null) methodByLocation.put(l.name(), f.methodName);
+            }
+            for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions()) its.addTransition(t);
+            if (f.entryKey != null) entryByMethod.put(f.entryKey, f.entryFunctor);
+            if (f.guaranteedKey != null) guaranteedEntryByMethod.put(f.guaranteedKey, f.guaranteedFunctor);
+            builtSpecEntries.addAll(f.specEntries);
+        }
+        PolyClpRelationBuilder.addDivergentSink(its, header.frameLocals, header.frameStack);
+        Result r = new Result(its, entryByMethod, guaranteedEntryByMethod);
+        r.methodByLocation = methodByLocation;
+        r.builtSpecEntries = builtSpecEntries;
+        return r;
     }
 
     /** A single method's ITS contribution, built off the shared system for a later ordered merge. */

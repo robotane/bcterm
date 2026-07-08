@@ -89,6 +89,7 @@ public final class Flags {
             "bcterm.skipAcyclicFragments",
             "bcterm.speculativeAcyclic",
             "bcterm.streamExport",
+            "bcterm.streamOverlap",
             "bcterm.streamProbe",
             "bcterm.symmetricCtxDiscovery",
             "bcterm.thinMeet",

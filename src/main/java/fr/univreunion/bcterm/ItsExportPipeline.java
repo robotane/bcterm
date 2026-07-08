@@ -75,6 +75,55 @@ final class ItsExportPipeline {
     }
 
     /**
+     * The {@code --__its-stream=<port>} child side (chantier (c) overlap): connects back to
+     * the parent's loopback server, sets a stream sink so {@link ItsExporter} emits a
+     * {@link ItsExporter.StreamHeader} then each per-method fragment the instant it is built
+     * (callees-first under {@code -Dbcterm.streamExport}), and finally writes the authoritative
+     * {@link ExportPayload} as the closing message. The parent proves each method as soon as
+     * its reachable closure has streamed in, overlapping the ~22 s proof under the ~29 s build.
+     * Requires the single-pass export (no divergent-drop re-export, which would stream a method
+     * twice); the parent only selects this path when {@code dropAtExport} is off.
+     */
+    static void runStreamChild(Program program, int port, boolean timePhases, double msLoad)
+            throws IOException {
+        long __tChildExp0 = System.nanoTime();
+        try (java.net.Socket sock = new java.net.Socket(
+                java.net.InetAddress.getLoopbackAddress(), port);
+             java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(
+                new java.io.BufferedOutputStream(sock.getOutputStream()))) {
+            // reset() after every message: without it ObjectOutputStream caches each written
+            // object graph (the handle table), pinning every streamed fragment in the child's
+            // heap for the whole export and defeating the point of streaming.
+            ItsExporter.setStreamSink(msg -> {
+                try { oos.writeObject(msg); oos.reset(); }
+                catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+            });
+            ItsExporter.Result r;
+            try {
+                r = ItsExporter.export(program);
+            } finally {
+                ItsExporter.setStreamSink(null);
+            }
+            if (!"false".equals(System.getProperty("bcterm.numericClosedWorld", "true")))
+                ItsExporter.attachNumericPreconditions(r);
+            java.util.List<String> unsupported = new java.util.ArrayList<String>();
+            for (Method m : program.getMethods().values()) {
+                if (m.isUnsupported()) unsupported.add(m.presentationName());
+            }
+            oos.writeObject(new ExportPayload(r, unsupported));
+            oos.flush();
+        }
+        if (timePhases) {
+            double __paC = fr.univreunion.bcterm.clp.ItsExporter.paMillis();
+            double __plC = fr.univreunion.bcterm.clp.ItsExporter.plMillis();
+            double __expC = (System.nanoTime() - __tChildExp0) / 1e6;
+            System.err.printf(
+                "[timeJulia-export] PR=%.0f PA=%.0f PL=%.0f export-other=%.0f export-total=%.0f ms%n",
+                msLoad, __paC, __plC, Math.max(0.0, __expC - __paC - __plC), __expC);
+        }
+    }
+
+    /**
      * Builds the whole-program ITS. For a large program the build's transient native
      * Apron memory outpaces the Cleaner, so it runs in a throwaway subprocess that
      * frees it all on exit ({@link #forkItsExport}); small inputs export in-process
@@ -97,6 +146,92 @@ final class ItsExportPipeline {
             return refineWithDivergentDrop(program, its, candidates);
         }
         return ItsExporter.export(program);
+    }
+
+    /** The whole-program ITS plus, for the streamed-overlap path, the per-method verdicts
+     *  proved DURING the export (null memo = no overlap ran; VerdictLoop proves normally). */
+    static final class Built {
+        final ItsExporter.Result its;
+        final Map<String, RankingCascade.CascadeOutcome> streamMemo;
+        Built(ItsExporter.Result its, Map<String, RankingCascade.CascadeOutcome> streamMemo) {
+            this.its = its;
+            this.streamMemo = streamMemo;
+        }
+    }
+
+    /**
+     * Whether the export runs as a streamed overlap (chantier (c)): the child exports in its
+     * own address space (Apron isolation, as {@link #forkItsExport}) but streams per-method
+     * fragments as they build, and the parent proves each method the instant its reachable
+     * closure has arrived — so the ~22 s proof overlaps the ~29 s build instead of following
+     * it. Opt-in ({@code -Dbcterm.streamOverlap=true}) and only for the forked, single-pass
+     * (drop-free), RaTI-ranking configuration: the drop re-export would stream a method twice,
+     * and only the RaTI cascade is reproduced by the overlap prover.
+     */
+    private static boolean shouldStreamOverlap(Program program, boolean dropAtExport,
+            Main.Backend backend) {
+        return Boolean.getBoolean("bcterm.streamOverlap")
+                && !dropAtExport
+                && backend == Main.Backend.RANKING
+                && RatiProver.isAvailable()
+                && shouldForkExport(program);
+    }
+
+    /**
+     * Builds the ITS, overlapping the proof under the export when {@code -Dbcterm.streamOverlap}
+     * selects it; otherwise the ordinary {@link #build}. Any failure of the streamed path falls
+     * back to a plain build (and an empty memo), so an overlap problem never costs a verdict.
+     */
+    static Built buildOverlap(String[] args, Program program, boolean dropAtExport,
+            Main.Backend backend) {
+        if (shouldStreamOverlap(program, dropAtExport, backend)) {
+            try {
+                return streamItsExport(args, program);
+            } catch (Exception ex) {
+                System.err.println("[BCTerm] streamed-overlap export failed (" + ex
+                        + ") — falling back to plain build");
+            }
+        }
+        return new Built(build(args, program, dropAtExport), null);
+    }
+
+    /**
+     * Parent side of the streamed overlap. Opens a loopback server, launches the export child
+     * ({@code --__its-stream=<port>}, callees-first via {@code -Dbcterm.streamExport}), and on
+     * this thread proves each method as soon as its reachable closure has streamed in (a
+     * background reader thread feeds fragments so a running proof never stalls the child's
+     * writes). Returns the authoritative EOF payload's ITS plus the per-method verdict memo.
+     */
+    private static Built streamItsExport(String[] args, Program program) throws Exception {
+        // The child builds fragments callees-first so a method's closure arrives before the
+        // method; forwarded through childCommand's bcterm.* copy.
+        System.setProperty("bcterm.streamExport", "true");
+        try (java.net.ServerSocket server = new java.net.ServerSocket(
+                0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(120_000);
+            java.util.List<String> cmd =
+                    childCommand(args, "--__its-stream=" + server.getLocalPort());
+            Process p = new ProcessBuilder(cmd).inheritIO().start();
+            OverlapProver prover = new OverlapProver(program);
+            ExportPayload payload;
+            try (java.net.Socket sock = server.accept();
+                 java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+                    new java.io.BufferedInputStream(sock.getInputStream()))) {
+                payload = prover.run(ois);
+            }
+            int code = p.waitFor();
+            if (code != 0) throw new IOException("stream-export subprocess exited with " + code);
+            if (payload == null) throw new IOException("stream-export ended before the payload");
+            if (!payload.unsupported.isEmpty()) {
+                java.util.Set<String> unsup = new java.util.HashSet<String>(payload.unsupported);
+                for (Method m : program.getMethods().values()) {
+                    if (unsup.contains(m.presentationName())) {
+                        m.markUnsupported("analysis failed (in ITS-export subprocess)");
+                    }
+                }
+            }
+            return new Built(payload.result, prover.memo());
+        }
     }
 
     /**
@@ -229,6 +364,164 @@ final class ItsExportPipeline {
         return ItsExporter.export(program, droppable, null);
     }
 
+    /**
+     * Parent-side prover for the streamed overlap. Consumes the child's message stream on a
+     * background reader thread (so a running proof never back-pressures the child's writes),
+     * and on the calling thread proves each method the instant its reachable closure has
+     * streamed in — the completeness rule is "every location in the closure is owned by an
+     * arrived fragment", sound because each source location's out-transitions all come from a
+     * single fragment named by its {@code functorBase} (owner==emitter, measured 0/7150
+     * exceptions on Kitten). A method is classified acyclic/cyclic on its complete closure
+     * (equivalent to the whole-ITS classification VerdictLoop uses); only cycle-reaching
+     * methods are proved and memoized — acyclic ones stay for VerdictLoop's own acyclic-skip.
+     * Proving runs the ordinary {@link RankingCascade} against a canonical partial merge, so a
+     * memoized verdict is byte-identical to proving against the final ITS.
+     */
+    static final class OverlapProver {
+        private final Program program;
+        private final Map<String, RankingCascade.CascadeOutcome> memo =
+                new java.util.HashMap<String, RankingCascade.CascadeOutcome>();
+
+        private ItsExporter.StreamHeader header;
+        private ItsExporter.StreamedFragment[] byIndex;
+        private boolean[] arrived;                       // per work index
+        private Map<String, Integer> baseToIdx;          // functorBase -> work index
+        private Map<String, java.util.List<String>> adj; // source loc -> target locs (arrived)
+        private final Map<String, Integer> ownerCache =
+                new java.util.HashMap<String, Integer>();  // loc name -> work idx, or -1 external
+        // Methods whose own fragment has arrived but that are not yet decided, in arrival
+        // (bottom-up) order — the callee-before-caller order the cut relies on downstream.
+        private final java.util.LinkedHashMap<String, Integer> pending =
+                new java.util.LinkedHashMap<String, Integer>();  // method -> work index
+
+        OverlapProver(Program program) { this.program = program; }
+
+        Map<String, RankingCascade.CascadeOutcome> memo() { return memo; }
+
+        ExportPayload run(java.io.ObjectInputStream ois) throws Exception {
+            header = (ItsExporter.StreamHeader) ois.readObject();
+            int n = header.workNames.size();
+            byIndex = new ItsExporter.StreamedFragment[n];
+            arrived = new boolean[n];
+            baseToIdx = new java.util.HashMap<String, Integer>();
+            for (int i = 0; i < n; i++) baseToIdx.put(header.workBases.get(i), Integer.valueOf(i));
+            adj = new java.util.HashMap<String, java.util.List<String>>();
+
+            java.util.concurrent.BlockingQueue<Object> q =
+                    new java.util.concurrent.LinkedBlockingQueue<Object>();
+            final Object[] err = new Object[1];
+            Thread reader = new Thread(() -> {
+                try {
+                    Object o;
+                    do { o = ois.readObject(); q.put(o); }
+                    while (!(o instanceof ExportPayload));
+                } catch (Exception e) {
+                    err[0] = e;
+                    try { q.put(Boolean.FALSE); } catch (InterruptedException ignore) {}
+                }
+            }, "stream-reader");
+            reader.setDaemon(true);
+            reader.start();
+
+            ExportPayload payload = null;
+            while (true) {
+                Object o = q.take();
+                if (o instanceof ExportPayload) { payload = (ExportPayload) o; break; }
+                if (o instanceof Boolean) throw (Exception) err[0];
+                applyFragment((ItsExporter.StreamedFragment) o);
+                if (q.isEmpty()) proveReadyBatch();   // amortise: prove when caught up
+            }
+            proveReadyBatch();   // every fragment has arrived — decide the remainder
+            return payload;
+        }
+
+        private void applyFragment(ItsExporter.StreamedFragment f) {
+            byIndex[f.index] = f;
+            arrived[f.index] = true;
+            if (!f.failed && f.its != null) {
+                for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions())
+                    adj.computeIfAbsent(t.source().name(), k -> new java.util.ArrayList<String>())
+                       .add(t.target().name());
+                if (f.entryFunctor != null) pending.put(f.methodName, Integer.valueOf(f.index));
+            }
+        }
+
+        /** The work index owning a location (longest {@code functorBase} prefix), or -1 when
+         *  the name resolves to no fragment (an external stub / sink — always a leaf). */
+        private int owner(String loc) {
+            Integer c = ownerCache.get(loc);
+            if (c != null) return c.intValue();
+            int best = -1, bestLen = -1;
+            if (loc.startsWith("b_")) {
+                String n = loc.substring(2);
+                for (int i = n.indexOf('_'); i >= 0; i = n.indexOf('_', i + 1)) {
+                    Integer idx = baseToIdx.get(n.substring(0, i));
+                    if (idx != null && i > bestLen && restIsBlock(n.substring(i + 1))) {
+                        best = idx.intValue();
+                        bestLen = i;
+                    }
+                }
+            }
+            ownerCache.put(loc, Integer.valueOf(best));
+            return best;
+        }
+
+        /** Whether {@code rest} is a block id optionally followed by a context suffix —
+         *  {@code <digits>(__nc…|__sj…)?} — i.e. {@code loc} is {@code b_<base>_<rest>}. */
+        private static boolean restIsBlock(String rest) {
+            int i = 0;
+            while (i < rest.length() && Character.isDigit(rest.charAt(i))) i++;
+            if (i == 0) return false;
+            return i == rest.length() || rest.startsWith("__nc", i) || rest.startsWith("__sj", i);
+        }
+
+        /** Whether every location reachable from {@code entry} over the arrived transitions is
+         *  owned by an arrived fragment (or is an external leaf) — the closure is complete. */
+        private boolean closureComplete(String entry) {
+            java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<String>();
+            java.util.HashSet<String> seen = new java.util.HashSet<String>();
+            todo.add(entry);
+            seen.add(entry);
+            while (!todo.isEmpty()) {
+                String loc = todo.poll();
+                int ow = owner(loc);
+                if (ow >= 0 && !arrived[ow]) return false;   // an owner fragment is missing
+                java.util.List<String> outs = adj.get(loc);
+                if (outs == null) continue;                  // arrived leaf / external
+                for (String t : outs) if (seen.add(t)) todo.add(t);
+            }
+            return true;
+        }
+
+        private void proveReadyBatch() {
+            java.util.List<String> ready = new java.util.ArrayList<String>();
+            for (Map.Entry<String, Integer> e : pending.entrySet()) {
+                ItsExporter.StreamedFragment f = byIndex[e.getValue().intValue()];
+                if (f != null && f.entryFunctor != null && closureComplete(f.entryFunctor))
+                    ready.add(e.getKey());
+            }
+            if (ready.isEmpty()) return;
+            // Canonical partial merge: the arrived fragments replayed in work-index order,
+            // so each ready method's reachable sub-system is byte-identical to the final ITS's.
+            ItsExporter.Result snap = ItsExporter.mergeStreamed(header, byIndex);
+            java.util.Set<String> reachesCycle =
+                    fr.univreunion.bcterm.its.ItsReachability.locationsReachingCycle(snap.its);
+            // A fresh prover per batch: RatiProver's in-process cache keys on the ITS object,
+            // so keeping one across batches would pin every (growing) partial snapshot in the
+            // parent heap. Each method is proved once, so the per-batch cache loses nothing.
+            RatiProver rati = new RatiProver();
+            for (String name : ready) {
+                pending.remove(name);
+                String entry = snap.entryByMethod.get(name);
+                if (entry == null) continue;
+                // Acyclic methods are proved for free by VerdictLoop's acyclic-skip; do not
+                // memoize them, so its byte-identical "via acyclic" line is what prints.
+                if (!reachesCycle.contains(entry)) continue;
+                memo.put(name, RankingCascade.rankSequential(rati, snap, name, 0L));
+            }
+        }
+    }
+
     /** Cross-process carrier for the ITS-export subprocess result (see forkItsExport). */
     private static final class ExportPayload implements java.io.Serializable {
         private static final long serialVersionUID = 1L;
@@ -271,52 +564,53 @@ final class ItsExportPipeline {
      * the whole tree and GC — and thus Apron's Cleaner — keeps pace with allocation;
      * override with -Dbcterm.forkExportXmx=&lt;size&gt; or =none for an uncapped child.
      */
+    /**
+     * The child JVM command line for an export subprocess: the parent's heap budget, the
+     * export-pacing GC cadence, optional JFR, every forwarded {@code bcterm.*} tuning flag,
+     * the classpath and {@link Main}, then {@code childFlag} (e.g. {@code --__its-fork=<f>}
+     * or {@code --__its-stream=<port>}) and the original arguments. Shared by the file-based
+     * fork ({@link #forkItsExport}) and the streamed overlap ({@link #streamItsExport}).
+     */
+    private static java.util.List<String> childCommand(String[] args, String childFlag) {
+        String javaBin = System.getProperty("java.home") + File.separator + "bin"
+                + File.separator + "java";
+        java.util.List<String> cmd = new java.util.ArrayList<String>();
+        cmd.add(javaBin);
+        String xmx = System.getProperty("bcterm.forkExportXmx", "");
+        if (xmx.isEmpty()) {
+            cmd.add("-Xmx" + (Runtime.getRuntime().maxMemory() >> 20) + "m");
+        } else if (!xmx.equals("none")) {
+            cmd.add("-Xmx" + xmx);
+        }
+        String gcEvery = System.getProperty("bcterm.forkExportGcEvery", "40");
+        if (!gcEvery.equals("0")) cmd.add("-Dbcterm.gcEveryUnits=" + gcEvery);
+        String jfr = System.getProperty("bcterm.forkJfr", "");
+        if (!jfr.isEmpty()) {
+            cmd.add("-XX:StartFlightRecording=filename=" + jfr
+                    + ",settings=profile,dumponexit=true");
+        }
+        for (String name : System.getProperties().stringPropertyNames()) {
+            if (name.startsWith("bcterm.") && !name.equals("bcterm.gcEveryUnits")) {
+                cmd.add("-D" + name + "=" + System.getProperty(name));
+            }
+        }
+        cmd.add("-cp");
+        cmd.add(System.getProperty("java.class.path"));
+        cmd.add(Main.class.getName());
+        cmd.add(childFlag);
+        for (String a : args) cmd.add(a);
+        return cmd;
+    }
+
     private static ItsExporter.Result forkItsExport(String[] args, Program program, boolean dropAtExport) {
         File tmp = null;
         try {
             tmp = File.createTempFile("bcterm-its", ".ser");
-            String javaBin = System.getProperty("java.home") + File.separator + "bin"
-                    + File.separator + "java";
-            java.util.List<String> cmd = new java.util.ArrayList<String>();
-            cmd.add(javaBin);
             // The child gets the parent's effective heap budget unless overridden: an
             // uncapped child balloons to the JVM's ergonomic default (1/4 of machine RAM)
             // during the Apron-heavy build, so a single user-facing -Xmx must bound the
             // whole process tree. -Dbcterm.forkExportXmx=none restores the uncapped child.
-            String xmx = System.getProperty("bcterm.forkExportXmx", "");
-            if (xmx.isEmpty()) {
-                cmd.add("-Xmx" + (Runtime.getRuntime().maxMemory() >> 20) + "m");
-            } else if (!xmx.equals("none")) {
-                cmd.add("-Xmx" + xmx);
-            }
-            // Pace the export's transient native Apron allocation so the child's peak RSS
-            // stays bounded (see ReturnSummaries' bcterm.gcEveryUnits). Default cadence is
-            // applied only in the subprocess, leaving the in-process path untouched.
-            String gcEvery = System.getProperty("bcterm.forkExportGcEvery", "40");
-            if (!gcEvery.equals("0")) cmd.add("-Dbcterm.gcEveryUnits=" + gcEvery);
-            // Diagnostic hook: -Dbcterm.forkJfr=<file> records a Java Flight Recorder
-            // profile of the export subprocess (where the path-length fixpoint runs) so
-            // its hot methods can be inspected. Inert when unset; profiling only.
-            String jfr = System.getProperty("bcterm.forkJfr", "");
-            if (!jfr.isEmpty()) {
-                cmd.add("-XX:StartFlightRecording=filename=" + jfr
-                        + ",settings=profile,dumponexit=true");
-            }
-            // Forward the caller's bcterm.* tuning (dimensionality cap, memo bypass, …) to
-            // the child: the export — and so the §8 cap in PLPolyhedron — runs there, not
-            // here, so an override set on the parent JVM would otherwise be silently lost
-            // and the child would fall back to defaults. gcEveryUnits is set explicitly
-            // above (subprocess-only cadence) and must not be overwritten by a parent value.
-            for (String name : System.getProperties().stringPropertyNames()) {
-                if (name.startsWith("bcterm.") && !name.equals("bcterm.gcEveryUnits")) {
-                    cmd.add("-D" + name + "=" + System.getProperty(name));
-                }
-            }
-            cmd.add("-cp");
-            cmd.add(System.getProperty("java.class.path"));
-            cmd.add(Main.class.getName());
-            cmd.add("--__its-fork=" + tmp.getAbsolutePath());
-            for (String a : args) cmd.add(a);
+            java.util.List<String> cmd = childCommand(args, "--__its-fork=" + tmp.getAbsolutePath());
             Process p = new ProcessBuilder(cmd).inheritIO().start();
             int code = p.waitFor();
             if (code != 0) throw new IOException("ITS-export subprocess exited with " + code);
