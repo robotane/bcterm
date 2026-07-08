@@ -338,9 +338,67 @@ public final class ItsExporter {
         for (int i = 0; i < work.size(); i++) fragments.add(null);
 
         if (threads <= 1 || work.size() <= 1) {
-            for (int i = 0; i < work.size(); i++)
+            // Build order. Canonically the method iteration order; under
+            // -Dbcterm.streamExport the callees-first order published by ReturnSummaries,
+            // so a streamed pipeline can prove each method as soon as its own fragment
+            // lands (its reachable closure only references callee fragments, which are
+            // then already built). Only the BUILD sequence changes: each fragment is a
+            // pure function of the shared BuildState (the parallel path already builds
+            // in arbitrary order, A/B-validated byte-identical), and the merge below
+            // still runs in canonical index order — the final ITS is byte-identical.
+            int[] seq = buildSequence(work);
+            for (int j = 0; j < seq.length; j++) {
+                int i = seq[j];
                 fragments.set(i, buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
                         FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink));
+            }
+            if (Boolean.getBoolean("bcterm.streamProbe")) {
+                // Feasibility probe support (in-process only). Availability must be
+                // tracked per TRANSITION: addTransition registers endpoint locations
+                // defensively, so a caller fragment "defines" a callee's entry location
+                // without carrying its out-transitions. Also count duplicate-content
+                // transitions across fragments — if the same transition is re-emitted
+                // by several fragments, a byte-identical streamed subsystem needs every
+                // copy, which changes the availability rule.
+                java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer> tpos =
+                        new java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer>();
+                Map<String, Integer> pos = new LinkedHashMap<String, Integer>();
+                Map<String, Integer> dupCount = new java.util.HashMap<String, Integer>();
+                for (int j = 0; j < seq.length; j++) {
+                    Fragment f = fragments.get(seq[j]);
+                    pos.put(work.get(seq[j]).presentationName(), Integer.valueOf(j));
+                    if (f == null || f.failed) continue;
+                    for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions()) {
+                        tpos.put(t, Integer.valueOf(j));
+                        Integer c = dupCount.get(t.toString());
+                        dupCount.put(t.toString(), Integer.valueOf(c == null ? 1 : c + 1));
+                    }
+                }
+                int dups = 0;
+                for (Integer c : dupCount.values()) if (c.intValue() > 1) dups += c.intValue() - 1;
+                System.err.println("[streamProbe] transitions total=" + tpos.size()
+                        + " distinct-content=" + dupCount.size() + " duplicate-copies=" + dups);
+                // Emitter uniqueness: does every source location get ALL its
+                // out-transitions from a single fragment? Decides whether "the
+                // emitting fragment arrived" is a well-defined completeness rule.
+                Map<String, Set<Integer>> emitters = new java.util.HashMap<String, Set<Integer>>();
+                for (int j = 0; j < seq.length; j++) {
+                    Fragment f = fragments.get(seq[j]);
+                    if (f == null || f.failed) continue;
+                    for (fr.univreunion.bcterm.its.ItsTransition t : f.its.transitions())
+                        emitters.computeIfAbsent(t.source().name(), s -> new java.util.HashSet<Integer>())
+                                .add(Integer.valueOf(j));
+                }
+                int multi = 0;
+                String multiSample = null;
+                for (Map.Entry<String, Set<Integer>> en : emitters.entrySet()) {
+                    if (en.getValue().size() > 1) { multi++; if (multiSample == null) multiSample = en.getKey(); }
+                }
+                System.err.println("[streamProbe] source-locations=" + emitters.size()
+                        + " multi-emitter=" + multi + (multiSample == null ? "" : " sample=" + multiSample));
+                lastTxnPos = tpos;
+                lastBuildPos = pos;
+            }
         } else {
             java.util.concurrent.ExecutorService pool =
                     java.util.concurrent.Executors.newFixedThreadPool(threads);
@@ -511,6 +569,38 @@ public final class ItsExporter {
             try { return Integer.parseInt(p.trim()); } catch (NumberFormatException ignore) {}
         }
         return 1;
+    }
+
+    /** streamProbe support (in-process export only): transition (identity) → build
+     *  position of its emitting fragment, and method presentationName → build position. */
+    private static volatile java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer> lastTxnPos =
+            new java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer>();
+    private static volatile Map<String, Integer> lastBuildPos = Collections.emptyMap();
+    public static java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer> lastTxnPos() { return lastTxnPos; }
+    public static Map<String, Integer> lastBuildPos() { return lastBuildPos; }
+
+    /**
+     * The fragment build sequence over {@code work} indices: identity by default;
+     * under {@code -Dbcterm.streamExport}, ReturnSummaries' callees-first method order
+     * (methods it does not cover — e.g. no analysable unit — keep their canonical
+     * relative order at the end).
+     */
+    private static int[] buildSequence(List<Method> work) {
+        int[] seq = new int[work.size()];
+        if (!Boolean.getBoolean("bcterm.streamExport")) {
+            for (int i = 0; i < seq.length; i++) seq[i] = i;
+            return seq;
+        }
+        Map<String, Integer> idx = new LinkedHashMap<String, Integer>();
+        for (int i = 0; i < work.size(); i++) idx.put(work.get(i).presentationName(), Integer.valueOf(i));
+        boolean[] placed = new boolean[work.size()];
+        int k = 0;
+        for (String name : ReturnSummaries.lastSeedMethodOrder()) {
+            Integer i = idx.get(name);
+            if (i != null && !placed[i.intValue()]) { placed[i.intValue()] = true; seq[k++] = i.intValue(); }
+        }
+        for (int i = 0; i < work.size(); i++) if (!placed[i]) seq[k++] = i;
+        return seq;
     }
 
     /** A single method's ITS contribution, built off the shared system for a later ordered merge. */

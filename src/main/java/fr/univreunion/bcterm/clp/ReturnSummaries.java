@@ -103,6 +103,18 @@ public final class ReturnSummaries {
     private static final int MAX_INNER = 400;
 
     /**
+     * Method presentation names in the callees-first (bottom-up) order of the last
+     * {@link #compute} — the unit-level reverse-topological seed order projected onto
+     * methods, first occurrence winning. A streamed export builds fragments in this
+     * order so a method's ITS-reachable closure is complete when its own fragment
+     * lands (see ItsExporter.buildFrom). Same single-shot publication style as the
+     * exporter's phase-time statics; empty before the first compute.
+     */
+    private static volatile List<String> lastSeedMethodOrder = java.util.Collections.emptyList();
+
+    public static List<String> lastSeedMethodOrder() { return lastSeedMethodOrder; }
+
+    /**
      * Hook invoked at every in-body call site with the caller's forward path-length state
      * <em>before</em> the call is composed (the actuals sit at output-stack slots
      * {@code so_x … so_{x+argc-1}}). Used by {@link NumericCallContexts} to capture the
@@ -181,6 +193,7 @@ public final class ReturnSummaries {
 
         List<Unit> units = new ArrayList<Unit>();
         Map<String, PLPolyhedron> table = new LinkedHashMap<String, PLPolyhedron>();
+        Map<String, String> methodByFunctor = new LinkedHashMap<String, String>();
 
         for (Map.Entry<Method, Set<ClpPlContext>> e : contexts.entrySet()) {
             Method method = e.getKey();
@@ -200,6 +213,7 @@ public final class ReturnSummaries {
             boolean overCap = LOCALS_HARD_CAP > 0 && n > LOCALS_HARD_CAP;
             for (ClpPlContext context : e.getValue()) {
                 String functor = "m_" + method.functorBase() + context.suffix();
+                methodByFunctor.put(functor, method.presentationName());
                 if (overCap) {
                     table.put(functor, PLPolyhedron.top(argc, 0, n, soc));
                     continue;   // no unit → fixpoint never touches it; summary stays sound ⊤
@@ -242,7 +256,7 @@ public final class ReturnSummaries {
         Map<String, Set<String>> forward = new LinkedHashMap<String, Set<String>>();
         Set<String> universalDependents = new LinkedHashSet<String>();   // re-run on ANY change (dep scan failed)
         for (Unit unit : units) {
-            Set<String> deps = collectDeps(unit, resolver);
+            Set<String> deps = collectDeps(unit, resolver, false);
             if (deps == null) { universalDependents.add(unit.functor); continue; }
             Set<String> fwd = new LinkedHashSet<String>();
             for (String dep : deps) {
@@ -285,6 +299,59 @@ public final class ReturnSummaries {
             }
         }
         seedOrder.addAll(universalDependents);   // depend on everything → seed after the rest
+
+        // METHOD-level callees-first order for a streamed export (published for
+        // ItsExporter.buildFrom; derived data only — the fixpoint below is unaffected,
+        // and the whole computation is skipped unless -Dbcterm.streamExport is on).
+        // NOT a projection of seedOrder, for two reasons measured on Kitten: (1) there
+        // a unit whose dep scan failed is seeded last, stranding heavily-called leaf
+        // callees (Indy string concat …) at the end, which reopens every caller's
+        // closure; (2) the wake-up graph follows the single resolve() target — what
+        // unitSummary READS — while the emitted ITS fans out over every CHA dispatch
+        // target (PolyItsEmitter/resolveAll), so the ORDER graph must fan out too or
+        // dispatch-only callees (types/VoidType.canBeAssignedToSpecial …) get no
+        // in-edges and land arbitrarily late. A method whose own scan failed merely
+        // contributes no OUT-edges (order heuristic only — the streaming consumer must
+        // verify closure completeness regardless).
+        if (Boolean.getBoolean("bcterm.streamExport")) {
+            Map<String, Set<String>> mForward = new LinkedHashMap<String, Set<String>>();
+            for (Unit u : units) {
+                Set<String> deps = collectDeps(u, resolver, true);
+                if (deps == null) continue;
+                String mf = u.method.presentationName();
+                Set<String> out = mForward.get(mf);
+                if (out == null) mForward.put(mf, out = new LinkedHashSet<String>());
+                for (String d : deps) {
+                    String md = methodByFunctor.get(d);
+                    if (md != null && !md.equals(mf)) out.add(md);
+                }
+            }
+            List<String> methodOrder = new ArrayList<String>();
+            Set<String> mVisited = new HashSet<String>();
+            for (String f : methodByFunctor.values()) {
+                if (!mVisited.add(f)) continue;
+                Deque<String> mStack = new ArrayDeque<String>();
+                Deque<Iterator<String>> mIters = new ArrayDeque<Iterator<String>>();
+                mStack.push(f);
+                mIters.push(mForward.getOrDefault(f, java.util.Collections.<String>emptySet()).iterator());
+                while (!mStack.isEmpty()) {
+                    Iterator<String> it = mIters.peek();
+                    boolean descended = false;
+                    while (it.hasNext()) {
+                        String w = it.next();
+                        if (mVisited.add(w)) {
+                            mStack.push(w);
+                            mIters.push(mForward.getOrDefault(w, java.util.Collections.<String>emptySet()).iterator());
+                            descended = true; break;
+                        }
+                    }
+                    if (!descended) { methodOrder.add(mStack.pop()); mIters.pop(); }
+                }
+            }
+            lastSeedMethodOrder = methodOrder;
+        } else {
+            lastSeedMethodOrder = java.util.Collections.emptyList();
+        }
 
         Deque<String> work = new ArrayDeque<String>();
         Set<String> inWork = new LinkedHashSet<String>();
@@ -697,7 +764,7 @@ public final class ReturnSummaries {
      * context functor it will at run time. Returns {@code null} if the scan cannot
      * be completed — the caller then treats the unit as depending on everything.
      */
-    private static Set<String> collectDeps(Unit u, CallTargetResolver resolver) {
+    private static Set<String> collectDeps(Unit u, CallTargetResolver resolver, boolean fanOut) {
         try {
             CFG cfg = u.method.getCfg();
             Set<String> deps = new LinkedHashSet<String>();
@@ -721,9 +788,20 @@ public final class ReturnSummaries {
                     if (x < 0) break;   // malformed frame: applyBlock bails here too
                     List<String> resolverArgs = new ArrayList<String>();
                     for (int k = 0; k < call.getActualCount(); k++) resolverArgs.add("S" + (x + k));
-                    CallTarget target = resolver.resolve(u.method, call, resolverArgs,
-                            u.cyclicity.before(b, i), u.sharing.before(b, i));
-                    deps.add(target.methodFunctor);
+                    if (fanOut) {
+                        // ITS-edge-faithful fan-out (CHA dispatch, mirrors PolyItsEmitter):
+                        // used only for the streamed-export build ORDER, never for the
+                        // fixpoint wake-up graph (which must mirror what unitSummary READS
+                        // — the single resolve target's summary, line ~679).
+                        for (CallTarget t : resolver.resolveAll(u.method, call, resolverArgs,
+                                u.cyclicity.before(b, i), u.sharing.before(b, i))) {
+                            deps.add(t.methodFunctor);
+                        }
+                    } else {
+                        CallTarget target = resolver.resolve(u.method, call, resolverArgs,
+                                u.cyclicity.before(b, i), u.sharing.before(b, i));
+                        deps.add(target.methodFunctor);
+                    }
                 }
             }
             return deps;

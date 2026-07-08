@@ -88,6 +88,8 @@ public final class Flags {
             "bcterm.sctMemo",
             "bcterm.skipAcyclicFragments",
             "bcterm.speculativeAcyclic",
+            "bcterm.streamExport",
+            "bcterm.streamProbe",
             "bcterm.symmetricCtxDiscovery",
             "bcterm.thinMeet",
             "bcterm.timeCyclicity",

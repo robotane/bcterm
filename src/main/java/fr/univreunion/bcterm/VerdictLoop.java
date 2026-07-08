@@ -225,6 +225,7 @@ final class VerdictLoop {
         } else {
             proofOrder = new java.util.ArrayList<Method>(program.getMethods().values());
         }
+        if (its != null && Boolean.getBoolean("bcterm.streamProbe")) streamProbe();
         try {
         for (Method m : proofOrder) {
             if (methodFilter != null && !m.getName().equals(methodFilter)) continue;
@@ -259,6 +260,113 @@ final class VerdictLoop {
             cascadePool.shutdownNow();
             if (bottomUp) rati.setCutEntries(null);   // do not leak the cut into post-loop proofs
         }
+    }
+
+    /**
+     * Diagnostic ({@code -Dbcterm.streamProbe}): feasibility measurement for a streamed
+     * export/proof overlap. For each method entry, walks its ITS-reachable closure and
+     * reports how many fragments PAST its own the closure spans (a caller's fragment
+     * references callee-owned locations, so under a fragment-streaming pipeline method i
+     * is provable only once fragment maxIdx(i) has arrived). Prints the delay
+     * distribution — overall and for the cycle-reaching (real proof cost) methods —
+     * then lets the normal loop run. Read-only; no verdict impact.
+     */
+    private void streamProbe() {
+        // Position of each method in the CANONICAL order, or — when the in-process
+        // export published a callees-first order (-Dbcterm.streamExport with
+        // -Dbcterm.forkExport=never) — in that bottom-up BUILD order, which is the
+        // order fragments would arrive over a stream.
+        java.util.Map<String, Integer> idx = new java.util.HashMap<String, Integer>();
+        int k = 0;
+        for (String name : fr.univreunion.bcterm.clp.ReturnSummaries.lastSeedMethodOrder()) {
+            if (!idx.containsKey(name)) idx.put(name, k++);
+        }
+        if (k > 0) System.err.println("[streamProbe] using bottom-up build order (" + k + " seeded)");
+        for (Method m : program.getMethods().values()) {
+            if (!idx.containsKey(m.presentationName())) idx.put(m.presentationName(), k++);
+        }
+        java.util.Map<String, java.util.List<String>> succ =
+                new java.util.HashMap<String, java.util.List<String>>();
+        for (fr.univreunion.bcterm.its.ItsTransition t : its.its.transitions()) {
+            java.util.List<String> l = succ.get(t.source().name());
+            if (l == null) succ.put(t.source().name(), l = new java.util.ArrayList<String>());
+            l.add(t.target().name());
+        }
+        // Transition-level availability: a method's subsystem is complete once every
+        // TRANSITION its closure traverses has been emitted (addTransition registers
+        // endpoint locations defensively, so location-level tracking over-reports
+        // availability). Requires the in-process export's published positions
+        // (-Dbcterm.forkExport=never); falls back to owner attribution otherwise.
+        java.util.IdentityHashMap<fr.univreunion.bcterm.its.ItsTransition, Integer> txnPos =
+                fr.univreunion.bcterm.clp.ItsExporter.lastTxnPos();
+        java.util.Map<String, Integer> buildPos =
+                fr.univreunion.bcterm.clp.ItsExporter.lastBuildPos();
+        boolean exact = !txnPos.isEmpty();
+        if (exact) System.err.println("[streamProbe] using per-transition emit positions (exact)");
+        java.util.Map<String, java.util.List<fr.univreunion.bcterm.its.ItsTransition>> outBySrc =
+                new java.util.HashMap<String, java.util.List<fr.univreunion.bcterm.its.ItsTransition>>();
+        for (fr.univreunion.bcterm.its.ItsTransition t : its.its.transitions()) {
+            java.util.List<fr.univreunion.bcterm.its.ItsTransition> l = outBySrc.get(t.source().name());
+            if (l == null) outBySrc.put(t.source().name(), l = new java.util.ArrayList<fr.univreunion.bcterm.its.ItsTransition>());
+            l.add(t);
+        }
+        java.util.List<int[]> rows = new java.util.ArrayList<int[]>();   // {ownIdx, maxIdx, cyclic}
+        int lateSamples = 0;
+        for (Map.Entry<String, String> e : its.entryByMethod.entrySet()) {
+            Integer own = exact ? buildPos.get(e.getKey()) : idx.get(e.getKey());
+            if (own == null) continue;
+            int max = own.intValue();
+            String worstLoc = null;
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            java.util.ArrayDeque<String> todo = new java.util.ArrayDeque<String>();
+            seen.add(e.getValue());
+            todo.add(e.getValue());
+            while (!todo.isEmpty()) {
+                String loc = todo.poll();
+                java.util.List<fr.univreunion.bcterm.its.ItsTransition> outs = outBySrc.get(loc);
+                if (outs == null) continue;
+                for (fr.univreunion.bcterm.its.ItsTransition t : outs) {
+                    Integer oi;
+                    if (exact) {
+                        oi = txnPos.get(t);
+                    } else {
+                        String owner = its.methodByLocation.get(t.source().name());
+                        oi = owner == null ? null : idx.get(owner);
+                    }
+                    if (oi != null && oi.intValue() > max) { max = oi.intValue(); worstLoc = t.source().name(); }
+                    String n = t.target().name();
+                    if (seen.add(n)) todo.add(n);
+                }
+            }
+            boolean cyclic = reachesCycle.contains(e.getValue());
+            rows.add(new int[]{own.intValue(), max, cyclic ? 1 : 0});
+            if (cyclic && max > own.intValue() && ++lateSamples <= 5) {
+                System.err.println("[streamProbe] LATE " + e.getKey() + " own=" + own
+                        + " closure=" + seen.size() + " need=" + max + " worstSrc=" + worstLoc);
+            }
+        }
+        int total = program.getMethods().size();
+        reportDelays("all", rows, total, false);
+        reportDelays("cyclic", rows, total, true);
+    }
+
+    private static void reportDelays(String tag, java.util.List<int[]> rows, int total,
+            boolean cyclicOnly) {
+        java.util.List<Integer> delays = new java.util.ArrayList<Integer>();
+        int zero = 0, spanEnd = 0;
+        for (int[] r : rows) {
+            if (cyclicOnly && r[2] == 0) continue;
+            int d = r[1] - r[0];
+            delays.add(Integer.valueOf(d));
+            if (d <= 0) zero++;
+            if (r[1] >= total - total / 10) spanEnd++;   // closure reaches the last 10 % of fragments
+        }
+        if (delays.isEmpty()) { System.err.println("[streamProbe] " + tag + ": none"); return; }
+        java.util.Collections.sort(delays);
+        int n = delays.size();
+        System.err.printf("[streamProbe] %s: n=%d delay=0:%d (%.0f%%) p50=%d p90=%d max=%d closure-in-last-10%%:%d%n",
+                tag, n, zero, 100.0 * zero / n,
+                delays.get(n / 2), delays.get((int) (n * 0.9)), delays.get(n - 1), spanEnd);
     }
 
     /** One method's full verdict: the backend dispatch, the Plan A numeric tier, the
