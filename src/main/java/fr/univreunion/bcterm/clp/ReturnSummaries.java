@@ -175,6 +175,19 @@ public final class ReturnSummaries {
     }
 
     /**
+     * Notified once every {@code (method, context)} unit of a strongly connected
+     * component of the call-summary graph has reached its final summary, in the
+     * bottom-up order the SCC-condensed outer fixpoint finalises them
+     * ({@code -Dbcterm.summaryScc}). A streamed export uses this to build and ship a
+     * finalised SCC's fragments while the fixpoint is still climbing the higher SCCs.
+     * The argument is the SCC's callee predicate functors ({@code m_…}); map back to
+     * methods via the functor naming ({@code Method.functorBase}/context suffix).
+     */
+    public interface SccListener {
+        void finalized(List<String> sccFunctors);
+    }
+
+    /**
      * Computes the body summaries for every {@code (method, context)} pair.
      *
      * @return functor → summary {@code PL_{argc,0→n,so_c}} (so_c = 1 non-void, 0 void)
@@ -182,6 +195,18 @@ public final class ReturnSummaries {
     public static Map<String, PLPolyhedron> compute(Program program,
             Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects,
             Map<Method, Set<ClpPlContext>> contexts, CallTargetResolver resolver) {
+        return compute(program, initLocals, cycEffects, contexts, resolver, null);
+    }
+
+    /**
+     * As {@link #compute(Program, Map, CyclicityEffects.Summary, Map, CallTargetResolver)},
+     * but reports each SCC to {@code sccListener} as it is finalised (only under
+     * {@code -Dbcterm.summaryScc}; {@code null} = no notification).
+     */
+    public static Map<String, PLPolyhedron> compute(Program program,
+            Map<Method, Integer> initLocals, CyclicityEffects.Summary cycEffects,
+            Map<Method, Set<ClpPlContext>> contexts, CallTargetResolver resolver,
+            SccListener sccListener) {
 
         // Diagnostic hook: -Dbcterm.timeSummaries reports the unit count, the number of
         // per-unit fixpoint re-evaluations the chaotic iteration performed, and the wall
@@ -360,11 +385,6 @@ public final class ReturnSummaries {
             lastSeedMethodOrder = java.util.Collections.emptyList();
         }
 
-        Deque<String> work = new ArrayDeque<String>();
-        Set<String> inWork = new LinkedHashSet<String>();
-        for (String f : seedOrder) { work.add(f); inWork.add(f); }
-        boolean converged = true;
-        long budget = (long) MAX_OUTER * Math.max(1, units.size());   // same worst-case bound as round-robin
         // Optional native-memory pacing. Each unitSummary allocates many transient Apron
         // polyhedra that become unreachable when it returns, but their (off-heap) native
         // backing is freed only once the GC enqueues the wrappers for Apron's Cleaner. At
@@ -373,56 +393,94 @@ public final class ReturnSummaries {
         // the Cleaner keeps pace, bounding peak RSS. Off by default (0) — no effect on the
         // small-input / test-suite path; enabled for the whole-jar export subprocess.
         int gcEvery = Integer.getInteger("bcterm.gcEveryUnits", 0).intValue();
-        long processed = 0;
-        while (!work.isEmpty()) {
-            if (budget-- <= 0) { converged = false; break; }
-            if (gcEvery > 0 && (++processed % gcEvery) == 0) System.gc();
-            reEvals++;
-            String f = work.poll();
-            inWork.remove(f);
-            if (lastEvalNs != null) lastEvalNs.put(f, Long.valueOf(System.nanoTime() - t0));
-            Unit unit = unitByFunctor.get(f);
-            PLPolyhedron old = table.get(f);
-            PLPolyhedron next;
-            try {
-                PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
-                PLPolyhedron joined = old.join(computed);   // fresh
-                next = old.widen(joined);                   // fresh
-                joined.dispose();     // intermediate, owned, dead
-                computed.dispose();   // unitSummary's escaping result, ours, dead after the join
-            } catch (RuntimeException ex) {
-                // The summary computation failed mid-ascent. Keeping the current value would
-                // freeze an under-approximation of the fixpoint (the ⊥-seed trap in a milder
-                // form: behaviours the remaining rounds would have added are erased). ⊤ is
-                // the greatest element, so the ascent stays monotone and this entry is final.
-                next = PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0);
+        long[] processedBox = {0};
+        long[] reEvalsBox = {reEvals};
+
+        // SCC-condensed outer fixpoint (-Dbcterm.summaryScc): instead of one global
+        // worklist, decompose the call-summary graph into strongly connected components
+        // and relax them bottom-up (callees before callers). The moment an SCC stabilises
+        // its summaries are FINAL — every callee it reads sits in an already-finished lower
+        // SCC and no later relaxation can raise it — so a streamed export can build and ship
+        // that SCC's fragments while the fixpoint climbs the higher SCCs (the parent then
+        // proves during the pre-pass instead of idling). Chaotic iteration with widening
+        // reaches the same least fixpoint regardless of the relaxation schedule, so this is
+        // byte-identical to the global worklist; the listener (when supplied) is the only
+        // added effect. Gated on no universal-dependent units: a unit whose dependency scan
+        // failed reads every summary, so it cannot be placed in the condensation without
+        // pulling its whole reachable cone into one SCC — those runs keep the global path.
+        if (Boolean.getBoolean("bcterm.summaryScc") && universalDependents.isEmpty()) {
+            for (List<String> scc : tarjanSccs(forward, unitByFunctor.keySet())) {
+                boolean singleton = scc.size() == 1;
+                Set<String> sccSet = singleton
+                        ? java.util.Collections.singleton(scc.get(0))
+                        : new HashSet<String>(scc);
+                Deque<String> w = new ArrayDeque<String>(scc);
+                Set<String> inW = new LinkedHashSet<String>(scc);
+                long budget = (long) MAX_OUTER * Math.max(1, scc.size());
+                boolean sccConverged = true;
+                while (!w.isEmpty()) {
+                    if (budget-- <= 0) { sccConverged = false; break; }
+                    if (gcEvery > 0 && (++processedBox[0] % gcEvery) == 0) System.gc();
+                    reEvalsBox[0]++;
+                    String f = w.poll();
+                    inW.remove(f);
+                    if (relaxUnit(f, unitByFunctor, table, resolver, cycEffects, lastEvalNs, t0)) {
+                        // wake only intra-SCC readers: cross-SCC callers live in later SCCs
+                        // and read this now-final value once, when their own SCC runs.
+                        for (String dep : dependents.getOrDefault(f, java.util.Collections.<String>emptySet()))
+                            if (sccSet.contains(dep) && inW.add(dep)) w.add(dep);
+                    }
+                }
+                if (!sccConverged) {
+                    // This SCC did not stabilise within its widening budget: top it out so
+                    // every summary it exposes is the sound unconstrained relation.
+                    for (String f : scc) {
+                        Unit unit = unitByFunctor.get(f);
+                        PLPolyhedron prev = table.put(f,
+                                PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
+                        if (prev != null) prev.dispose();
+                    }
+                }
+                if (sccListener != null) sccListener.finalized(scc);
             }
-            if (next != old && !next.leq(old)) {     // strictly grew → wake everything that reads it
-                table.put(f, next);
-                old.dispose();        // superseded table entry: unreferenced now (deps re-read fresh)
-                for (String dep : dependents.getOrDefault(f, java.util.Collections.<String>emptySet()))
-                    if (inWork.add(dep)) work.add(dep);
-                for (String dep : universalDependents)
-                    if (inWork.add(dep)) work.add(dep);
-            } else if (next != old) {
-                next.dispose();       // no growth: the freshly computed value is discarded, old kept
+            reEvals = reEvalsBox[0];
+        } else {
+            Deque<String> work = new ArrayDeque<String>();
+            Set<String> inWork = new LinkedHashSet<String>();
+            for (String f : seedOrder) { work.add(f); inWork.add(f); }
+            boolean converged = true;
+            long budget = (long) MAX_OUTER * Math.max(1, units.size());   // same worst-case bound as round-robin
+            while (!work.isEmpty()) {
+                if (budget-- <= 0) { converged = false; break; }
+                if (gcEvery > 0 && (++processedBox[0] % gcEvery) == 0) System.gc();
+                reEvalsBox[0]++;
+                String f = work.poll();
+                inWork.remove(f);
+                if (relaxUnit(f, unitByFunctor, table, resolver, cycEffects, lastEvalNs, t0)) {
+                    for (String dep : dependents.getOrDefault(f, java.util.Collections.<String>emptySet()))
+                        if (inWork.add(dep)) work.add(dep);
+                    for (String dep : universalDependents)
+                        if (inWork.add(dep)) work.add(dep);
+                }
             }
-        }
-        if (!converged) {
-            // Call-graph fixpoint did not stabilise within MAX_OUTER rounds (with widening this
-            // should not happen): the summaries are still ascending — i.e. too tight relative to
-            // the post-fixpoint — which would be unsound. Top-out every unit so each callee
-            // summary is the sound unconstrained relation (callers prove nothing from them).
-            for (Unit unit : units) {
-                PLPolyhedron prev = table.put(unit.functor,
-                        PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
-                if (prev != null) prev.dispose();   // superseded distinct entry, unreferenced
+            reEvals = reEvalsBox[0];
+            if (!converged) {
+                // Call-graph fixpoint did not stabilise within MAX_OUTER rounds (with widening this
+                // should not happen): the summaries are still ascending — i.e. too tight relative to
+                // the post-fixpoint — which would be unsound. Top-out every unit so each callee
+                // summary is the sound unconstrained relation (callers prove nothing from them).
+                for (Unit unit : units) {
+                    PLPolyhedron prev = table.put(unit.functor,
+                            PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0));
+                    if (prev != null) prev.dispose();   // superseded distinct entry, unreferenced
+                }
             }
         }
         if (timeIt) {
-            System.err.printf("[timeSummaries] units=%d reEvals=%d (%.1f/unit) total=%.0fms%n",
+            System.err.printf("[timeSummaries] units=%d reEvals=%d (%.1f/unit) univDep=%d total=%.0fms%n",
                     units.size(), reEvals,
                     units.isEmpty() ? 0.0 : (double) reEvals / units.size(),
+                    universalDependents.size(),
                     (System.nanoTime() - t0) / 1e6);
         }
         if (lastEvalNs != null) {
@@ -475,6 +533,103 @@ public final class ReturnSummaries {
         int c = 0;
         for (Double v : sorted) { if (v.doubleValue() <= cut) c++; else break; }
         return c;
+    }
+
+    /**
+     * One chaotic-iteration relaxation of unit {@code f}: recompute its summary against
+     * the current {@code table}, join+widen it into the ascending value, and — on strict
+     * growth — store the new value, dispose the old, and return {@code true} (the caller
+     * then wakes {@code f}'s dependents in whatever scope it iterates). No growth: the
+     * recomputed value is discarded and {@code false} returned. A failed recompute tops the
+     * unit out (⊤ is final and keeps the ascent monotone). Records the finalize-profile
+     * timestamp when {@code lastEvalNs != null}. Shared verbatim by the global and the
+     * SCC-condensed outer fixpoints so both relax a unit identically.
+     */
+    private static boolean relaxUnit(String f, Map<String, Unit> unitByFunctor,
+            Map<String, PLPolyhedron> table, CallTargetResolver resolver,
+            CyclicityEffects.Summary cycEffects, Map<String, Long> lastEvalNs, long t0) {
+        if (lastEvalNs != null) lastEvalNs.put(f, Long.valueOf(System.nanoTime() - t0));
+        Unit unit = unitByFunctor.get(f);
+        PLPolyhedron old = table.get(f);
+        PLPolyhedron next;
+        try {
+            PLPolyhedron computed = unitSummary(unit, table, resolver, cycEffects);
+            PLPolyhedron joined = old.join(computed);   // fresh
+            next = old.widen(joined);                   // fresh
+            joined.dispose();     // intermediate, owned, dead
+            computed.dispose();   // unitSummary's escaping result, ours, dead after the join
+        } catch (RuntimeException ex) {
+            // The summary computation failed mid-ascent. Keeping the current value would
+            // freeze an under-approximation of the fixpoint (the ⊥-seed trap in a milder
+            // form: behaviours the remaining rounds would have added are erased). ⊤ is
+            // the greatest element, so the ascent stays monotone and this entry is final.
+            next = PLPolyhedron.top(unit.argc, 0, unit.n, unit.nonVoid ? 1 : 0);
+        }
+        if (next != old && !next.leq(old)) {     // strictly grew
+            table.put(f, next);
+            old.dispose();        // superseded table entry: unreferenced now (deps re-read fresh)
+            return true;
+        } else if (next != old) {
+            next.dispose();       // no growth: the freshly computed value is discarded, old kept
+        }
+        return false;
+    }
+
+    /**
+     * Strongly connected components of the call-summary graph {@code forward} (functor →
+     * its intra-table callee functors), by an iterative Tarjan over {@code nodes}. Tarjan
+     * emits each component once all components reachable from it are done, i.e. in reverse
+     * topological order of the condensation — callees before callers — which is exactly the
+     * bottom-up order the SCC-condensed fixpoint relaxes them. Iterative (explicit stacks)
+     * to stay safe on the deep call chains a whole jar produces.
+     */
+    private static List<List<String>> tarjanSccs(Map<String, Set<String>> forward,
+            Set<String> nodes) {
+        Map<String, Integer> index = new HashMap<String, Integer>();
+        Map<String, Integer> low = new HashMap<String, Integer>();
+        Set<String> onStack = new HashSet<String>();
+        Deque<String> comp = new ArrayDeque<String>();      // the running component stack
+        List<List<String>> out = new ArrayList<List<String>>();
+        int[] idx = {0};
+        Deque<String> dfs = new ArrayDeque<String>();
+        Deque<Iterator<String>> iters = new ArrayDeque<Iterator<String>>();
+        for (String start : nodes) {
+            if (index.containsKey(start)) continue;
+            index.put(start, idx[0]); low.put(start, idx[0]); idx[0]++;
+            comp.push(start); onStack.add(start);
+            dfs.push(start);
+            iters.push(forward.getOrDefault(start, java.util.Collections.<String>emptySet()).iterator());
+            while (!dfs.isEmpty()) {
+                String v = dfs.peek();
+                Iterator<String> it = iters.peek();
+                boolean descended = false;
+                while (it.hasNext()) {
+                    String w = it.next();
+                    if (!index.containsKey(w)) {
+                        index.put(w, idx[0]); low.put(w, idx[0]); idx[0]++;
+                        comp.push(w); onStack.add(w);
+                        dfs.push(w);
+                        iters.push(forward.getOrDefault(w, java.util.Collections.<String>emptySet()).iterator());
+                        descended = true; break;
+                    } else if (onStack.contains(w)) {
+                        low.put(v, Integer.valueOf(Math.min(low.get(v), index.get(w))));
+                    }
+                }
+                if (descended) continue;
+                if (low.get(v).intValue() == index.get(v).intValue()) {   // component root
+                    List<String> c = new ArrayList<String>();
+                    String x;
+                    do { x = comp.pop(); onStack.remove(x); c.add(x); } while (!x.equals(v));
+                    out.add(c);
+                }
+                dfs.pop(); iters.pop();
+                if (!dfs.isEmpty()) {
+                    String parent = dfs.peek();
+                    low.put(parent, Integer.valueOf(Math.min(low.get(parent), low.get(v))));
+                }
+            }
+        }
+        return out;
     }
 
     // =========================================================================

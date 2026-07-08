@@ -91,6 +91,7 @@ public final class Flags {
             "bcterm.streamExport",
             "bcterm.streamOverlap",
             "bcterm.streamProbe",
+            "bcterm.summaryScc",
             "bcterm.symmetricCtxDiscovery",
             "bcterm.thinMeet",
             "bcterm.timeCyclicity",
