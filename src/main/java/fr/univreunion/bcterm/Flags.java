@@ -98,6 +98,8 @@ public final class Flags {
             "bcterm.timeMethods",
             "bcterm.timeSct",
             "bcterm.timeSummaries",
+            "bcterm.summaryFinalizeProfile",
+            "bcterm.summaryFinalizeDump",
             "bcterm.typeReachSharing",
             "bcterm.unchangedMemo",
             "bcterm.unchangedMemoMax",

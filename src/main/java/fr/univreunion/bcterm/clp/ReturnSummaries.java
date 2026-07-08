@@ -188,7 +188,14 @@ public final class ReturnSummaries {
         // time — to tell a "many cheap units" cost from a "few expensive units" one.
         // Inert when unset; mirrors the bcterm.forkJfr / timeCyclicity hooks.
         boolean timeIt = Boolean.getBoolean("bcterm.timeSummaries");
-        long t0 = timeIt ? System.nanoTime() : 0L;
+        // Prototype probe (chantier pré-passe overlap): record when each unit is LAST
+        // evaluated (= its summary is final, since the fixpoint is ~1.1 reEvals/unit) to
+        // measure whether summary finalisation is spread over the fixpoint (leaves early,
+        // enabling a build-pipeline overlap) or clustered at the end. Inert unless set.
+        boolean profileFinal = Boolean.getBoolean("bcterm.summaryFinalizeProfile");
+        long t0 = (timeIt || profileFinal) ? System.nanoTime() : 0L;
+        java.util.Map<String, Long> lastEvalNs =
+                profileFinal ? new java.util.HashMap<String, Long>() : null;
         long reEvals = 0;
 
         List<Unit> units = new ArrayList<Unit>();
@@ -373,6 +380,7 @@ public final class ReturnSummaries {
             reEvals++;
             String f = work.poll();
             inWork.remove(f);
+            if (lastEvalNs != null) lastEvalNs.put(f, Long.valueOf(System.nanoTime() - t0));
             Unit unit = unitByFunctor.get(f);
             PLPolyhedron old = table.get(f);
             PLPolyhedron next;
@@ -417,7 +425,56 @@ public final class ReturnSummaries {
                     units.isEmpty() ? 0.0 : (double) reEvals / units.size(),
                     (System.nanoTime() - t0) / 1e6);
         }
+        if (lastEvalNs != null) {
+            double total = (System.nanoTime() - t0) / 1e6;
+            // Per-method fragment-ready time = max last-eval over the method's contexts
+            // (a fragment builds every context, so it can stream only once all are final).
+            java.util.Map<String, Double> methReady = new java.util.HashMap<String, Double>();
+            for (Unit u : units) {
+                Long ns = lastEvalNs.get(u.functor);
+                if (ns == null) continue;
+                double ms = ns.longValue() / 1e6;
+                String pn = u.method.presentationName();
+                Double cur = methReady.get(pn);
+                if (cur == null || ms > cur.doubleValue()) methReady.put(pn, Double.valueOf(ms));
+            }
+            java.util.List<Double> uT = new java.util.ArrayList<Double>();
+            for (Long ns : lastEvalNs.values()) uT.add(Double.valueOf(ns.longValue() / 1e6));
+            java.util.List<Double> mT = new java.util.ArrayList<Double>(methReady.values());
+            java.util.Collections.sort(uT);
+            java.util.Collections.sort(mT);
+            System.err.printf("[summaryProfile] total=%.0fms units=%d methods=%d%n",
+                    total, uT.size(), mT.size());
+            // CDF: fraction final by each decile of total time, and the overlap-able mass
+            // = area under the CDF (mean earliness) — how much proof could start before the
+            // fixpoint ends if a fragment streamed the instant its summary set finalised.
+            for (int d = 1; d <= 10; d++) {
+                double cut = total * d / 10.0;
+                System.err.printf("[summaryProfile]  t<=%5.0fms (%3d%%): units %4d/%4d (%2.0f%%)  methods %4d/%4d (%2.0f%%)%n",
+                        cut, d * 10,
+                        countLe(uT, cut), uT.size(), 100.0 * countLe(uT, cut) / Math.max(1, uT.size()),
+                        countLe(mT, cut), mT.size(), 100.0 * countLe(mT, cut) / Math.max(1, mT.size()));
+            }
+            double sumU = 0; for (Double v : uT) sumU += v;
+            double sumM = 0; for (Double v : mT) sumM += v;
+            // Mean finalisation time: if a fragment streamed at its ready time, the parent's
+            // proof of that method could start ~ (total - ready) earlier vs today (proof only
+            // begins after the whole fixpoint). Mean earliness = total - mean(ready).
+            System.err.printf("[summaryProfile] mean unit-final=%.0fms (earliness %.0fms)  mean method-ready=%.0fms (earliness %.0fms)%n",
+                    sumU / Math.max(1, uT.size()), total - sumU / Math.max(1, uT.size()),
+                    sumM / Math.max(1, mT.size()), total - sumM / Math.max(1, mT.size()));
+            if (Boolean.getBoolean("bcterm.summaryFinalizeDump"))
+                for (Map.Entry<String, Double> e : methReady.entrySet())
+                    System.err.printf("[summaryReady] %.0f\t%s%n", e.getValue(), e.getKey());
+        }
         return table;
+    }
+
+    /** Count of sorted values ≤ cut (linear; only used by the finalize-profile probe). */
+    private static int countLe(java.util.List<Double> sorted, double cut) {
+        int c = 0;
+        for (Double v : sorted) { if (v.doubleValue() <= cut) c++; else break; }
+        return c;
     }
 
     // =========================================================================
