@@ -164,13 +164,14 @@ final class ItsExportPipeline {
      * own address space (Apron isolation, as {@link #forkItsExport}) but streams per-method
      * fragments as they build, and the parent proves each method the instant its reachable
      * closure has arrived — so the ~22 s proof overlaps the ~29 s build instead of following
-     * it. Opt-in ({@code -Dbcterm.streamOverlap=true}) and only for the forked, single-pass
-     * (drop-free), RaTI-ranking configuration: the drop re-export would stream a method twice,
-     * and only the RaTI cascade is reproduced by the overlap prover.
+     * it. Default ON ({@code -Dbcterm.streamOverlap=false} to disable) and only for the forked,
+     * single-pass (drop-free), RaTI-ranking configuration: the drop re-export would stream a
+     * method twice, and only the RaTI cascade is reproduced by the overlap prover. Any failure
+     * of the streamed path falls back to a plain build, so the default can never cost a verdict.
      */
     private static boolean shouldStreamOverlap(Program program, boolean dropAtExport,
             Main.Backend backend) {
-        return Boolean.getBoolean("bcterm.streamOverlap")
+        return Boolean.parseBoolean(System.getProperty("bcterm.streamOverlap", "true"))
                 && !dropAtExport
                 && backend == Main.Backend.RANKING
                 && RatiProver.isAvailable()
