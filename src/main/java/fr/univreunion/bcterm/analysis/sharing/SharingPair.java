@@ -1,7 +1,5 @@
 package fr.univreunion.bcterm.analysis.sharing;
 
-import java.util.Objects;
-
 /**
  * An unordered pair {v, w} of variable names, the element type of {@link Sh}.
  *
@@ -32,7 +30,9 @@ public final class SharingPair {
 
     @Override
     public int hashCode() {
-        return Objects.hash(a, b);
+        // Objects.hash(a, b) boxes both into an Object[] per call — this is the #1
+        // whole-jar export hot spot (JFR). Same combine formula minus the array.
+        return 31 * a.hashCode() + b.hashCode();
     }
 
     @Override

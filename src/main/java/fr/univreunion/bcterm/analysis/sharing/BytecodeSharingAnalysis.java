@@ -546,64 +546,89 @@ public final class BytecodeSharingAnalysis {
 
         // The canonical pair (l_i/s_i, l_j/s_j) is kept exactly when the underlying
         // actuals share. Sharing is the transitive closure of out.sh, so two actuals
-        // share iff they fall in the same connected component. Computing those
-        // components once (union-find) collapses the inner O(n²) calls — each of
-        // which previously recomputed a full transitive closure over the same out.sh —
-        // into O(n²) representative comparisons, and accumulating into one set avoids
-        // the per-pair full-set copy that repeated Sh.union incurred.
-        Map<String, String> comp = components(out.sh);
+        // share iff they fall in the same connected component. UnionFind resolves each
+        // actual's component ONCE into a plain int (n lookups), so the O(n²) double loop
+        // below is int comparisons only — no more per-pair HashMap<String,String> probe
+        // (JFR: this reconstruction dominated BytecodeSharingAnalysis.analyze, called at
+        // every block transfer of every fixpoint iteration).
+        UnionFind uf = UnionFind.of(out.sh.getPairs());
+        int n = actuals.size();
+        int[] comp = new int[n];
+        boolean[] tracked = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            int c = uf.componentOf(actuals.get(i));
+            tracked[i] = c >= 0;
+            comp[i] = c;
+        }
+
         Set<SharingPair> result = new LinkedHashSet<SharingPair>();
-        for (int i = 0; i < canon.size(); i++) {
-            for (int j = i; j < canon.size(); j++) {
-                String ai = actuals.get(i);
-                String aj = actuals.get(j);
-                if (sameComponent(comp, ai, aj)) {
-                    result.add(new SharingPair(canon.get(i), canon.get(j)));
-                }
+        for (int i = 0; i < n; i++) {
+            for (int j = i; j < n; j++) {
+                // Mirrors the old sameComponent exactly: reflexive string-equality
+                // shortcut first (so two untracked-but-equal actuals, e.g. the "0"
+                // sentinel, still count as sharing), then component equality.
+                boolean same = actuals.get(i).equals(actuals.get(j))
+                        || (tracked[i] && tracked[j] && comp[i] == comp[j]);
+                if (same) result.add(new SharingPair(canon.get(i), canon.get(j)));
             }
         }
         return Sh.ofOwned(result);
     }
 
-    /** Union-find over the sharing pairs: maps every variable occurring in a pair to a
-     *  canonical representative of its transitive sharing component. A variable absent
-     *  from the map forms a singleton component (it shares only with itself). */
-    private static Map<String, String> components(Sh sh) {
-        Map<String, String> parent = new HashMap<String, String>();
-        for (SharingPair p : sh.getPairs()) {
-            union(parent, p.a, p.b);
+    /**
+     * Int-keyed union-find over the variables occurring in a Sh's pairs, built once per
+     * {@link #remap} call. Replaces a {@code HashMap<String,String>} union-find rebuilt
+     * from scratch at every block transfer: path compression there mutated a HashMap
+     * (String hashing + equals per step), here it mutates an {@code int[]} in place.
+     * Component-membership only, so id assignment order does not affect the result.
+     */
+    private static final class UnionFind {
+        private final Map<String, Integer> id;
+        private final int[] parent;
+
+        private UnionFind(Map<String, Integer> id, int[] parent) {
+            this.id = id;
+            this.parent = parent;
         }
-        // Flatten to representatives so lookups in sameComponent are O(1).
-        Map<String, String> rep = new HashMap<String, String>();
-        for (String v : parent.keySet()) rep.put(v, find(parent, v));
-        return rep;
-    }
 
-    private static String find(Map<String, String> parent, String x) {
-        String r = x;
-        while (!r.equals(parent.getOrDefault(r, r))) r = parent.get(r);
-        // Path compression.
-        String c = x;
-        while (!c.equals(r)) {
-            String nxt = parent.get(c);
-            parent.put(c, r);
-            c = nxt;
+        static UnionFind of(Set<SharingPair> pairs) {
+            Map<String, Integer> id = new HashMap<String, Integer>();
+            for (SharingPair p : pairs) {
+                if (!id.containsKey(p.a)) id.put(p.a, id.size());
+                if (!id.containsKey(p.b)) id.put(p.b, id.size());
+            }
+            int[] parent = new int[id.size()];
+            for (int i = 0; i < parent.length; i++) parent[i] = i;
+            UnionFind uf = new UnionFind(id, parent);
+            for (SharingPair p : pairs) {
+                uf.union(id.get(p.a).intValue(), id.get(p.b).intValue());
+            }
+            return uf;
         }
-        return r;
-    }
 
-    private static void union(Map<String, String> parent, String a, String b) {
-        parent.putIfAbsent(a, a);
-        parent.putIfAbsent(b, b);
-        String ra = find(parent, a), rb = find(parent, b);
-        if (!ra.equals(rb)) parent.put(ra, rb);
-    }
+        private int find(int x) {
+            int r = x;
+            while (parent[r] != r) r = parent[r];
+            while (parent[x] != r) {
+                int next = parent[x];
+                parent[x] = r;
+                x = next;
+            }
+            return r;
+        }
 
-    /** Mirrors {@code varsSharingWith(sh, a).contains(b)} (reflexive, transitive). */
-    private static boolean sameComponent(Map<String, String> comp, String a, String b) {
-        if (a.equals(b)) return true;                 // reflexive: (v,v) always shares
-        String ra = comp.get(a);
-        return ra != null && ra.equals(comp.get(b));
+        private void union(int a, int b) {
+            int ra = find(a), rb = find(b);
+            if (ra != rb) parent[ra] = rb;
+        }
+
+        /** Component id of {@code v}, or -1 if it occurs in no pair (untracked — a
+         *  singleton, never equal to any other component, mirroring the old
+         *  {@code HashMap.get} == null case). */
+        int componentOf(String v) {
+            Integer i = id.get(v);
+            return i == null ? -1 : find(i.intValue());
+        }
     }
 
     public static final class Result {
