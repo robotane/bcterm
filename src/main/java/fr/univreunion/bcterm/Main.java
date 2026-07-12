@@ -140,6 +140,15 @@ public final class Main {
             ItsExportPipeline.runStreamChild(program, opt.streamPort, timePhases, __msLoad);
             return;
         }
+        if (opt.shardSpec != null) {
+            // K-process export SHARD child: build only this shard's fragments and stream them
+            // back, then exit so the OS reclaims this shard's ~1/K native polyhedra. The parent
+            // merges all shards' fragments by canonical index. See ItsExportPipeline.
+            String[] parts = opt.shardSpec.split(",");
+            ItsExportPipeline.runShardChild(program, Integer.parseInt(parts[0]),
+                    Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), timePhases, __msLoad);
+            return;
+        }
 
         File plFile = writeClpIfNeeded(opt, program);
 
@@ -485,6 +494,10 @@ ADVANCED TUNING (-D flags)
         // Internal: when >= 0, this JVM is the streamed-overlap export child — it exports and
         // streams per-method fragments back to the parent on this loopback port, then exits.
         int streamPort = -1;
+        // Internal: when non-null, this JVM is a K-process export SHARD child — it builds only
+        // its canonical-index residue and streams those fragments back on the loopback port.
+        // Format "<port>,<shardId>,<shardCount>". See ItsExportPipeline.shardedItsExport.
+        String shardSpec;
         // Default: RaTI (in-house ranking) ALONE — sound and self-contained (no
         // external tool). cTI and the portfolio remain available opt-in
         // (--cti / --portfolio).
@@ -530,6 +543,7 @@ ADVANCED TUNING (-D flags)
                     System.setProperty("bcterm.proofExport", a.substring("--proof-export=".length()));
                 else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
                 else if (a.startsWith("--__its-stream=")) opt.streamPort = Integer.parseInt(a.substring("--__its-stream=".length()));
+                else if (a.startsWith("--__its-shard=")) opt.shardSpec = a.substring("--__its-shard=".length());
                 else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
                 else if (classArg == null) classArg = a;
                 else if (opt.methodFilter == null) opt.methodFilter = a;

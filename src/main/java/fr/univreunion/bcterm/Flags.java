@@ -45,6 +45,7 @@ public final class Flags {
             "bcterm.dumpRatiDir",
             "bcterm.dumpRatiEntry",
             "bcterm.dumpSafeSkip",
+            "bcterm.exportProcs",
             "bcterm.exportThreads",
             "bcterm.forkExport",
             "bcterm.forkExportGcEvery",

@@ -185,6 +185,20 @@ final class ItsExportPipeline {
      */
     static Built buildOverlap(String[] args, Program program, boolean dropAtExport,
             Main.Backend backend) {
+        // K-process build (-Dbcterm.exportProcs=K, default 1=off): partition the per-fragment
+        // build across K shard children (each ~1/K native Apron peak, so no single child OOMs at
+        // whole-jar scale, and the build wall is ~total/K). Same drop-free forked configuration
+        // as the streamed overlap, and byte-identical to a single build (index-ordered merge).
+        // Falls back to the ordinary build on any failure, so it can never cost a verdict.
+        int procs = Integer.getInteger("bcterm.exportProcs", 1).intValue();
+        if (procs > 1 && !dropAtExport && shouldForkExport(program)) {
+            try {
+                return shardedItsExport(args, program, procs);
+            } catch (Exception ex) {
+                System.err.println("[BCTerm] sharded export failed (" + ex
+                        + ") — falling back to plain build");
+            }
+        }
         if (shouldStreamOverlap(program, dropAtExport, backend)) {
             try {
                 return streamItsExport(args, program);
@@ -195,6 +209,145 @@ final class ItsExportPipeline {
         }
         return new Built(build(args, program, dropAtExport), null);
     }
+
+    /**
+     * The {@code --__its-shard=<port>,<id>,<count>} child side (K-process build): connects
+     * back to the parent's loopback server, restricts {@link ItsExporter} to build only its
+     * canonical-index residue ({@code i % count == id}) via {@link ItsExporter#setExportShard},
+     * and streams its {@link ItsExporter.StreamHeader} then one {@link ItsExporter.StreamedFragment}
+     * per built fragment. Closing the socket signals this shard is done — the parent merges all
+     * shards' fragments by index and attaches the numeric tier itself. Because each child builds
+     * only ~1/K of the fragments its transient native Apron peak is ~1/K, so no single process
+     * OOMs at whole-jar scale (the mode that today forces the slow in-process fallback).
+     */
+    static void runShardChild(Program program, int port, int shardId, int shardCount,
+            boolean timePhases, double msLoad) throws IOException {
+        long __tChildExp0 = System.nanoTime();
+        try (java.net.Socket sock = new java.net.Socket(
+                java.net.InetAddress.getLoopbackAddress(), port);
+             java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(
+                new java.io.BufferedOutputStream(sock.getOutputStream()))) {
+            ItsExporter.setExportShard(shardId, shardCount);
+            ItsExporter.setStreamSink(msg -> {
+                try { oos.writeObject(msg); oos.reset(); }
+                catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+            });
+            try {
+                ItsExporter.export(program);   // builds+streams only this shard's fragments
+            } finally {
+                ItsExporter.setStreamSink(null);
+                ItsExporter.setExportShard(0, 1);
+            }
+            oos.flush();
+        }
+        if (timePhases) {
+            double __paC = fr.univreunion.bcterm.clp.ItsExporter.paMillis();
+            double __plC = fr.univreunion.bcterm.clp.ItsExporter.plMillis();
+            double __expC = (System.nanoTime() - __tChildExp0) / 1e6;
+            System.err.printf(
+                "[timeJulia-shard] shard=%d/%d PR=%.0f PA=%.0f PL=%.0f export-other=%.0f export-total=%.0f ms%n",
+                shardId, shardCount, msLoad, __paC, __plC,
+                Math.max(0.0, __expC - __paC - __plC), __expC);
+        }
+    }
+
+    /**
+     * Parent side of the K-process build. Opens a loopback server, launches {@code K} shard
+     * children ({@code --__its-shard=<port>,<id>,<K>}), and reads each child's streamed
+     * {@link ItsExporter.StreamHeader} + shard fragments on its own reader thread. Once all
+     * shards have arrived it places every fragment at its canonical index and runs the same
+     * {@link ItsExporter#mergeStreamed} merge the streamed overlap uses — byte-identical to a
+     * single-process build. The numeric closed-world tier needs the (non-serialisable) BuildState,
+     * so the parent computes it CONCURRENTLY (a pure function of the program, identical to what a
+     * fork child would compute) and attaches the preconditions to the merged ITS, then drops the
+     * state so the parent behaves exactly like the fork/deserialised path (null state, cached
+     * numeric entries). Any export-time analysis failure surfaces as a {@code failed} fragment,
+     * whose method is marked unsupported (as the fork/stream path's explicit list does).
+     */
+    private static Built shardedItsExport(String[] args, Program program, int K) throws Exception {
+        boolean numeric = !"false".equals(System.getProperty("bcterm.numericClosedWorld", "true"));
+        try (java.net.ServerSocket server = new java.net.ServerSocket(
+                0, K, java.net.InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(600_000);
+            int port = server.getLocalPort();
+            java.util.List<Process> procs = new java.util.ArrayList<Process>(K);
+            for (int id = 0; id < K; id++) {
+                java.util.List<String> cmd =
+                        childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
+                procs.add(new ProcessBuilder(cmd).inheritIO().start());
+            }
+            final java.util.List<ItsExporter.StreamHeader> headers =
+                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamHeader>());
+            final java.util.List<ItsExporter.StreamedFragment> frags =
+                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamedFragment>());
+            final Object[] rerr = new Object[1];
+            java.util.List<Thread> readers = new java.util.ArrayList<Thread>(K);
+            for (int c = 0; c < K; c++) {
+                final java.net.Socket sock = server.accept();
+                Thread rt = new Thread(() -> {
+                    try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+                            new java.io.BufferedInputStream(sock.getInputStream()))) {
+                        while (true) {
+                            Object o;
+                            try { o = ois.readObject(); }
+                            catch (java.io.EOFException eof) { break; }   // shard done
+                            if (o instanceof ItsExporter.StreamHeader)
+                                headers.add((ItsExporter.StreamHeader) o);
+                            else if (o instanceof ItsExporter.StreamedFragment)
+                                frags.add((ItsExporter.StreamedFragment) o);
+                        }
+                    } catch (Exception e) {
+                        rerr[0] = e;
+                    }
+                }, "shard-reader-" + c);
+                rt.setDaemon(true);
+                rt.start();
+                readers.add(rt);
+            }
+            for (Thread rt : readers) rt.join();
+            if (rerr[0] != null) throw (Exception) rerr[0];
+            for (Process p : procs) {
+                int code = p.waitFor();
+                if (code != 0) throw new IOException("shard-export subprocess exited with " + code);
+            }
+            if (headers.isEmpty()) throw new IOException("no shard header received");
+            ItsExporter.StreamHeader header = headers.get(0);
+            int n = header.workNames.size();
+            ItsExporter.StreamedFragment[] byIndex = new ItsExporter.StreamedFragment[n];
+            for (ItsExporter.StreamedFragment f : frags) byIndex[f.index] = f;
+            ItsExporter.Result merged = ItsExporter.mergeStreamed(header, byIndex);
+            // Unsupported methods: the fork/stream child re-reports EVERY m.isUnsupported()
+            // after export (load-time unmodelled ∪ export-time fragment failure) and the parent
+            // re-marks each with one uniform reason. Reproduce that exactly so the report's
+            // reason column is byte-identical: the parent's own program already carries the
+            // load-time marks, and export-time failures arrive as failed fragments.
+            java.util.Set<String> unsup = new java.util.HashSet<String>();
+            for (ItsExporter.StreamedFragment f : frags)
+                if (f.failed && f.methodName != null) unsup.add(f.methodName);
+            for (Method m : program.getMethods().values()) {
+                if (m.isUnsupported() || unsup.contains(m.presentationName()))
+                    m.markUnsupported("analysis failed (in ITS-export subprocess)");
+            }
+            // Numeric closed-world tier: its BuildState is a pure function of the program (the
+            // same one a fork child computes), but it holds native Apron summaries — so compute
+            // it HERE, after every shard child has exited and the OS has reclaimed its native
+            // memory, NOT concurrently with the build (K+1 concurrent native summary copies OOM
+            // the machine at whole-jar scale). Attach to the merged ITS, then drop the state so
+            // the parent behaves exactly like the fork/deserialised path (null state, cached
+            // numeric entries) — byte-identical, and the summaries become collectible before the
+            // proof phase.
+            if (numeric) {
+                try {
+                    merged.state = ItsExporter.computeState(program);
+                    ItsExporter.attachNumericPreconditions(merged);
+                } finally {
+                    merged.state = null;
+                }
+            }
+            return new Built(merged, null);
+        }
+    }
+
 
     /**
      * Parent side of the streamed overlap. Opens a loopback server, launches the export child

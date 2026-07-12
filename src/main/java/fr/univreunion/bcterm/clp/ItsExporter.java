@@ -361,8 +361,15 @@ public final class ItsExporter {
                 sink.emit(new StreamHeader(names, bases, frameLocals, frameStack));
             }
             boolean timeBuildMethod = Boolean.getBoolean("bcterm.timeBuildMethod");
+            final int shId = shardId, shCount = shardCount;
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
+                // K-process export (see ItsExportPipeline.shardedItsExport): a shard child
+                // builds ONLY its canonical-index residue, so its transient native Apron
+                // peak is ~1/K and no single process OOMs at whole-jar scale. The header
+                // (full work list) is still emitted above; each fragment carries its index,
+                // so the parent's index-ordered merge is byte-identical to a single build.
+                if (shCount > 1 && (i % shCount) != shId) continue;
                 Fragment f = buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
                         FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink);
                 fragments.set(i, f);
@@ -711,6 +718,13 @@ public final class ItsExporter {
      *  ignored by the parallel build path (streaming requires the sequential loop). */
     public static void setStreamSink(StreamSink s) { streamSink = s; }
     private static volatile StreamSink streamSink;
+
+    /** K-process export shard selector: the sequential build loop builds only fragments
+     *  whose canonical index {@code i} satisfies {@code i % count == id}. {@code count=1}
+     *  (default) builds every fragment. Set (child-side) before {@link #export}; reset to
+     *  {@code (0,1)} after. See {@link ItsExportPipeline#shardedItsExport}. */
+    public static void setExportShard(int id, int count) { shardId = id; shardCount = count; }
+    private static volatile int shardId = 0, shardCount = 1;
 
     /** First streamed message: the canonical work list and the global frame sizes —
      *  everything the parent needs to place fragments, resolve location owners by
