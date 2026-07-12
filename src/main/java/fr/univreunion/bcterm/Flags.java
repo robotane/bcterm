@@ -94,6 +94,7 @@ public final class Flags {
             "bcterm.summaryScc",
             "bcterm.symmetricCtxDiscovery",
             "bcterm.thinMeet",
+            "bcterm.timeBuildMethod",
             "bcterm.timeCyclicity",
             "bcterm.timeExport",
             "bcterm.timeMethods",

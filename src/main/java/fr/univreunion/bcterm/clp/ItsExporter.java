@@ -360,12 +360,16 @@ public final class ItsExporter {
                 for (Method m : work) { names.add(m.presentationName()); bases.add(m.functorBase()); }
                 sink.emit(new StreamHeader(names, bases, frameLocals, frameStack));
             }
+            boolean timeBuildMethod = Boolean.getBoolean("bcterm.timeBuildMethod");
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
                 Fragment f = buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
                         FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink);
                 fragments.set(i, f);
                 if (sink != null) sink.emit(new StreamedFragment(i, f));
+                if (timeBuildMethod)   // per-fragment build cost probe (balance of process-parallel build)
+                    System.err.printf("[buildMethod] %.1f %s%n",
+                            f.plOwnNanos * 1e-6, work.get(i).presentationName());
             }
             if (Boolean.getBoolean("bcterm.streamProbe")) {
                 // Feasibility probe support (in-process only). Availability must be
