@@ -836,7 +836,10 @@ public final class ItsExporter {
         return out;
     }
 
-    /** Rebuilds a return-summary table from its wire form (native backing reconstructed exactly). */
+    /** Rebuilds a return-summary table from its wire form (native backing reconstructed exactly).
+     *  EAGER: materialises every summary. Prefer {@link #lazySummaries} on a fragment builder — it
+     *  reconstructs only the summaries the build actually reads, so K shards do not each duplicate
+     *  the whole native summary table (the measured shard-phase memory wall). */
     public static java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>
             deserializeSummaries(
                     Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser) {
@@ -846,6 +849,48 @@ public final class ItsExporter {
         for (Map.Entry<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> e : ser.entrySet())
             out.put(e.getKey(), fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.fromSerial(e.getValue()));
         return out;
+    }
+
+    /** A lazily-materialising view of a shipped summary table: {@link #get} rebuilds the native
+     *  polyhedron the first time a functor is read and caches it; every other functor stays as
+     *  Apron-free wire data. The build reads the table only by {@code get(functor)} at composed
+     *  call sites (PolyCallComposition), so a fragment builder P2 materialises just the callee
+     *  summaries its own fragments reference — bounding each shard's native summary footprint to
+     *  its callee set instead of the whole program's table. */
+    public static Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> lazySummaries(
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser) {
+        return new LazySummaryTable(ser);
+    }
+
+    private static final class LazySummaryTable
+            extends java.util.AbstractMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> {
+        private final Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser;
+        private final java.util.concurrent.ConcurrentHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> cache;
+        LazySummaryTable(Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser) {
+            this.ser = ser;
+            this.cache = new java.util.concurrent.ConcurrentHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>(
+                    Math.max(16, ser.size() / 4));
+        }
+        @Override public fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron get(Object key) {
+            fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron p = cache.get(key);
+            if (p != null) return p;
+            fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm f = ser.get(key);
+            if (f == null) return null;
+            p = fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.fromSerial(f);
+            fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron prev =
+                    cache.putIfAbsent((String) key, p);
+            return prev != null ? prev : p;
+        }
+        @Override public boolean containsKey(Object key) { return ser.containsKey(key); }
+        @Override public int size() { return ser.size(); }
+        /** Correctness fallback only — the build path never iterates the table (get-only). If some
+         *  path does, materialise eagerly rather than silently drop entries. */
+        @Override public Set<Entry<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>> entrySet() {
+            java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> all =
+                    new java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>();
+            for (String k : ser.keySet()) all.put(k, get(k));
+            return all.entrySet();
+        }
     }
 
     /** First streamed message: the canonical work list and the global frame sizes —

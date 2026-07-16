@@ -165,7 +165,10 @@ final class ItsExportPipeline {
             Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser =
                     (Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>)
                             ois.readObject();
-            ItsExporter.setInjectedSummaries(ItsExporter.deserializeSummaries(ser));
+            // Lazy: reconstruct native summaries only as the build reads them (get-only at
+            // composed call sites), so K shards don't each duplicate the whole native table
+            // (the measured shard-phase memory wall).
+            ItsExporter.setInjectedSummaries(ItsExporter.lazySummaries(ser));
         } catch (Exception e) {
             System.err.println("[BCTerm] inject-summaries load failed (" + e
                     + ") — builder computes summaries locally");
