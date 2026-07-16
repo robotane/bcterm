@@ -410,19 +410,24 @@ public final class ItsExporter {
             // ~= the whole mono build. The header (full work list) is still emitted above;
             // each fragment carries its index, so the index-ordered merge is byte-identical.
             final int[] shardOf = (shCount > 1) ? buildShardAssignment(work, shCount) : null;
-            // A shard child (shCount>1) streams every fragment over the socket and DISCARDS
-            // its own returned Result (ItsExportPipeline.runShardChild) — the parent rebuilds
-            // and merges from the stream. So once a fragment is emitted the child needs it no
-            // more: retaining it in `fragments` (for the local merge below) pins the whole
-            // shard's native Apron state live at once, which is the measured K-process
-            // shard-phase memory wall. Drop it right after emit so its Cleaner can free the
-            // native, and pace an explicit GC so the off-heap reclaim keeps up with the build
-            // (heap pressure alone doesn't track native growth). streamProbe (diagnostic, OFF)
-            // reads `fragments` after the loop, so keep them when it is on.
-            final boolean dropAfterEmit = shCount > 1 && sink != null
-                    && !Boolean.getBoolean("bcterm.streamProbe");
+            // buildFragment allocates native Apron polyhedra that become garbage once the
+            // fragment's integer ITS is produced (the streamed/merged Fragment.its carries only
+            // plain integer constraints, no Abstract1). That native is freed by Apron's Cleaner
+            // ONLY on a GC — but the export child runs with a small heap, so heap pressure fires
+            // GC rarely while off-heap native grows unbounded, which is the measured whole-jar
+            // OOM (~12.8 GB) even for a single builder. Pace an explicit GC every gcEveryUnits
+            // fragments so the Cleaner reclaims the transient native and the footprint stays
+            // bounded. Applies to ANY streamed build (K=1 stream child included), not just shards.
             final int gcEveryBuilt = Integer.getInteger("bcterm.gcEveryUnits", 0).intValue();
             int builtSinceGc = 0;
+            // A shard child (shCount>1) streams every fragment over the socket and DISCARDS its
+            // own returned Result (ItsExportPipeline.runShardChild) — the parent rebuilds/merges
+            // from the stream. So once emitted the child needs the fragment no more: dropping it
+            // from `fragments` (retained only for the local merge below) lets its native go too.
+            // The K=1 stream child (runStreamChild) DOES use its returned merge, so it keeps them.
+            // streamProbe (diagnostic, OFF) reads `fragments` after the loop, so keep them then.
+            final boolean dropAfterEmit = shCount > 1 && sink != null
+                    && !Boolean.getBoolean("bcterm.streamProbe");
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
                 if (shardOf != null && shardOf[i] != shId) continue;
@@ -433,12 +438,10 @@ public final class ItsExporter {
                 if (timeBuildMethod)   // per-fragment build cost probe (balance of process-parallel build)
                     System.err.printf("[buildMethod] %.1f %s%n",
                             f.plOwnNanos * 1e-6, work.get(i).presentationName());
-                if (dropAfterEmit) {
-                    fragments.set(i, null);
-                    if (gcEveryBuilt > 0 && ++builtSinceGc >= gcEveryBuilt) {
-                        builtSinceGc = 0;
-                        System.gc();
-                    }
+                if (dropAfterEmit) fragments.set(i, null);
+                if (gcEveryBuilt > 0 && ++builtSinceGc >= gcEveryBuilt) {
+                    builtSinceGc = 0;
+                    System.gc();
                 }
             }
             if (Boolean.getBoolean("bcterm.streamProbe")) {
@@ -885,21 +888,34 @@ public final class ItsExporter {
     private static final class LazySummaryTable
             extends java.util.AbstractMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> {
         private final Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser;
-        private final java.util.concurrent.ConcurrentHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> cache;
+        // Bounded LRU (access-order): the materialised native polyhedra are the dominant unbounded
+        // native holder in a whole-jar P2 build — reconstructing every touched summary rebuilds most
+        // of the ~3-4 GB native table and never releases it (measured: the residual monotonic native
+        // climb after unchangedMemo is capped). Cap the count and let the eldest fall out; an evicted
+        // entry is NOT disposed (a concurrent composition may still hold it) but becomes unreferenced
+        // and is reclaimed by Apron's Cleaner at the next paced GC (bcterm.gcEveryUnits). A later
+        // re-read misses and re-materialises via fromSerial (deterministic → byte-id). Synchronised:
+        // the in-process parallel build path can call get() from several worker threads.
+        private final int cap = Integer.getInteger("bcterm.summaryCacheMax", 2048).intValue();
+        private final java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> cache;
         LazySummaryTable(Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser) {
             this.ser = ser;
-            this.cache = new java.util.concurrent.ConcurrentHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>(
-                    Math.max(16, ser.size() / 4));
+            this.cache = new java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>(
+                    Math.max(16, Math.min(cap, ser.size()) * 4 / 3 + 1), 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        Map.Entry<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> e) {
+                    return cap > 0 && size() > cap;   // drop reference; Cleaner frees native on GC
+                }
+            };
         }
-        @Override public fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron get(Object key) {
+        @Override public synchronized fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron get(Object key) {
             fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron p = cache.get(key);
             if (p != null) return p;
             fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm f = ser.get(key);
             if (f == null) return null;
             p = fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.fromSerial(f);
-            fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron prev =
-                    cache.putIfAbsent((String) key, p);
-            return prev != null ? prev : p;
+            cache.put((String) key, p);
+            return p;
         }
         @Override public boolean containsKey(Object key) { return ser.containsKey(key); }
         @Override public int size() { return ser.size(); }

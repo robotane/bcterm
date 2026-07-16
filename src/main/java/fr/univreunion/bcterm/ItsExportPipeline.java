@@ -332,20 +332,51 @@ final class ItsExportPipeline {
      */
     private static Built shardedItsExport(String[] args, Program program, int K) throws Exception {
         boolean numeric = !"false".equals(System.getProperty("bcterm.numericClosedWorld", "true"));
+        // Sequential slices (-Dbcterm.shardSequential, default OFF): run the K shard children ONE
+        // AT A TIME instead of concurrently. A child's exit is the only mechanism that actually
+        // reclaims its live native Apron/GMP aggregate (memos + materialised summaries; GC and
+        // per-object dispose don't), so the whole-jar native peak becomes max(slice) instead of
+        // sum(slices) — the memory shape the concurrent K-process build cannot reach on a bounded
+        // machine. Trades build wall (K JVM startups + per-slice memo cold starts) for peak RSS.
+        // The partition, fragment contents and index-ordered merge are unchanged, so the output
+        // is byte-identical to the concurrent mode (itself byte-identical to a single build).
+        boolean sequential = Boolean.getBoolean("bcterm.shardSequential");
         try (java.net.ServerSocket server = new java.net.ServerSocket(
                 0, K, java.net.InetAddress.getLoopbackAddress())) {
             server.setSoTimeout(600_000);
             int port = server.getLocalPort();
+            final java.util.List<ItsExporter.StreamHeader> headers =
+                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamHeader>());
+            final java.util.List<ItsExporter.StreamedFragment> frags =
+                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamedFragment>());
+            if (sequential) {
+                for (int id = 0; id < K; id++) {
+                    java.util.List<String> cmd =
+                            childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
+                    Process p = new ProcessBuilder(cmd).inheritIO().start();
+                    try (java.net.Socket sock = server.accept();
+                         java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+                            new java.io.BufferedInputStream(sock.getInputStream()))) {
+                        while (true) {
+                            Object o;
+                            try { o = ois.readObject(); }
+                            catch (java.io.EOFException eof) { break; }   // slice done
+                            if (o instanceof ItsExporter.StreamHeader)
+                                headers.add((ItsExporter.StreamHeader) o);
+                            else if (o instanceof ItsExporter.StreamedFragment)
+                                frags.add((ItsExporter.StreamedFragment) o);
+                        }
+                    }
+                    int code = p.waitFor();
+                    if (code != 0) throw new IOException("shard-export subprocess exited with " + code);
+                }
+            } else {
             java.util.List<Process> procs = new java.util.ArrayList<Process>(K);
             for (int id = 0; id < K; id++) {
                 java.util.List<String> cmd =
                         childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
                 procs.add(new ProcessBuilder(cmd).inheritIO().start());
             }
-            final java.util.List<ItsExporter.StreamHeader> headers =
-                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamHeader>());
-            final java.util.List<ItsExporter.StreamedFragment> frags =
-                    java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamedFragment>());
             final Object[] rerr = new Object[1];
             java.util.List<Thread> readers = new java.util.ArrayList<Thread>(K);
             for (int c = 0; c < K; c++) {
@@ -375,6 +406,7 @@ final class ItsExportPipeline {
             for (Process p : procs) {
                 int code = p.waitFor();
                 if (code != 0) throw new IOException("shard-export subprocess exited with " + code);
+            }
             }
             if (headers.isEmpty()) throw new IOException("no shard header received");
             ItsExporter.StreamHeader header = headers.get(0);
