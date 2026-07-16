@@ -362,14 +362,16 @@ public final class ItsExporter {
             }
             boolean timeBuildMethod = Boolean.getBoolean("bcterm.timeBuildMethod");
             final int shId = shardId, shCount = shardCount;
+            // K-process export (see ItsExportPipeline.shardedItsExport): a shard child
+            // builds ONLY its assigned fragments, so its transient native Apron peak is
+            // ~1/K and no single process OOMs at whole-jar scale. The partition is
+            // cost-balanced (LPT), NOT round-robin — round-robin left one shard carrying
+            // ~= the whole mono build. The header (full work list) is still emitted above;
+            // each fragment carries its index, so the index-ordered merge is byte-identical.
+            final int[] shardOf = (shCount > 1) ? buildShardAssignment(work, shCount) : null;
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
-                // K-process export (see ItsExportPipeline.shardedItsExport): a shard child
-                // builds ONLY its canonical-index residue, so its transient native Apron
-                // peak is ~1/K and no single process OOMs at whole-jar scale. The header
-                // (full work list) is still emitted above; each fragment carries its index,
-                // so the parent's index-ordered merge is byte-identical to a single build.
-                if (shCount > 1 && (i % shCount) != shId) continue;
+                if (shardOf != null && shardOf[i] != shId) continue;
                 Fragment f = buildFragment(work.get(i), initLocals.get(work.get(i)).intValue(),
                         FL, FS, acyclic, ctxs, guar, res, program, cyc, retSums, drops, collectingSink);
                 fragments.set(i, f);
@@ -698,6 +700,49 @@ public final class ItsExporter {
         }
         for (int i = 0; i < work.size(); i++) if (!placed[i]) seq[k++] = i;
         return seq;
+    }
+
+    /**
+     * K-process build partition, balanced by estimated per-fragment cost.
+     * Round-robin {@code i % K} clusters expensive methods into one shard
+     * (measured on the whole jar: one shard's wall ~= the whole mono build,
+     * so the process-parallel wall was ~unchanged). Instead assign fragments
+     * to shards greedily in descending-cost order (LPT bin-packing), so the
+     * peak shard load ~= total/K. Cost proxy = bytecode instruction count
+     * (known before build, deterministic). Computed identically in every shard
+     * child (pure function of {@code work} and {@code k}); each child keeps only
+     * indices assigned to its id, and the parent's index-ordered merge stays
+     * byte-identical to a single build.
+     */
+    static int[] buildShardAssignment(List<Method> work, int k) {
+        int n = work.size();
+        final long[] cost = new long[n];
+        for (int i = 0; i < n; i++) cost[i] = methodBuildCost(work.get(i));
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = Integer.valueOf(i);
+        java.util.Arrays.sort(order, (a, b) -> {
+            if (cost[a.intValue()] != cost[b.intValue()])
+                return cost[a.intValue()] > cost[b.intValue()] ? -1 : 1;
+            return a.intValue() - b.intValue();   // stable tie-break by index
+        });
+        int[] shardOf = new int[n];
+        long[] load = new long[k];
+        for (Integer oi : order) {
+            int i = oi.intValue();
+            int best = 0;
+            for (int s = 1; s < k; s++) if (load[s] < load[best]) best = s;
+            shardOf[i] = best;
+            load[best] += cost[i];
+        }
+        return shardOf;
+    }
+
+    /** A-priori build-cost proxy for a method: total bytecode instruction count
+     *  ({@code +1} so a bodyless method still occupies a slot). */
+    private static long methodBuildCost(Method m) {
+        long instrs = 0L;
+        for (BasicBlock b : m.getCfg().getBlocks()) instrs += b.getInstructions().size();
+        return instrs + 1L;
     }
 
     // =========================================================================
