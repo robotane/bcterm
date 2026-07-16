@@ -117,7 +117,11 @@ public final class ItsExporter {
      * pass an empty drop set with a sink for a pure collecting pass.
      */
     public static Result export(Program program, Set<String> droppableCallees, Set<String> candidateSink) {
-        return buildFrom(computeState(program), droppableCallees, candidateSink, true);
+        // 3-process pre-pass (P2 builder): if the summary process P1 shipped a finalised table,
+        // inject it and skip the ~3–4 GB fixpoint; otherwise compute state normally.
+        Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> inj = injectedSummaries;
+        BuildState st = inj != null ? computeStateWithSummaries(program, inj) : computeState(program);
+        return buildFrom(st, droppableCallees, candidateSink, true);
     }
 
     /**
@@ -213,6 +217,40 @@ public final class ItsExporter {
 
     /** Compute the drop-independent pre-buildLoop {@link BuildState} (see its javadoc). */
     public static BuildState computeState(Program program) {
+        return computeStateImpl(program, null);
+    }
+
+    /**
+     * As {@link #computeState} but INJECTS a precomputed return-summary table instead of running
+     * the {@link ReturnSummaries} fixpoint (the 3-process pre-pass: the fixpoint — the ~3–4 GB
+     * off-heap bulk of both wall-clock and native memory — runs once in the summary process P1
+     * and its finalised table is shipped here, to the fragment builder P2, so P2 never allocates
+     * it). Every other pre-buildLoop value (cyclicity, contexts, resolver, frame) is a
+     * deterministic pure function of {@code program}, so P2 recomputes it locally and it is
+     * byte-identical to P1's — which is exactly why the injected summaries' functor keys
+     * ({@code m_ + functorBase + context.suffix()}) line up with the build. The injected table
+     * MUST be the one {@code compute()} produced for this program (e.g. round-tripped through
+     * {@link fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron#toSerial}).
+     */
+    public static BuildState computeStateWithSummaries(Program program,
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> injectedSummaries) {
+        return computeStateImpl(program, injectedSummaries);
+    }
+
+    /**
+     * The 3-process summary process P1: runs the pre-buildLoop state (its bulk being the
+     * {@link ReturnSummaries} fixpoint) and returns ONLY the finalised return-summary table in
+     * process-portable wire form, to be shipped to the fragment builders P2. The cheap
+     * deterministic values (cyclicity/contexts/resolver/frame) are dropped — P2 recomputes them
+     * locally, byte-identically. This is the producer side of {@link #setInjectedSummaries}.
+     */
+    public static java.util.HashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>
+            computeSummarySnapshot(Program program) {
+        return serializeSummaries(computeState(program).returnSummaries);
+    }
+
+    private static BuildState computeStateImpl(Program program,
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> injectedSummaries) {
         long t0 = System.nanoTime();
         Map<Method, Integer> initLocals = ClpPlExporter.computeInitLocals(program);
         CyclicityEffects.Summary cycEffects =
@@ -246,8 +284,11 @@ public final class ItsExporter {
                 ClpPlExporter.callResolver(program, initLocals, contexts);
         // Def 50/51 callee return summaries — the SAME table the CLP(PL) export uses,
         // so the ITS composed-call continuation guard matches the .pl clause exactly.
+        // The 3-process pre-pass injects an already-finalised table (shipped from P1) so the
+        // fragment builder P2 skips this ~3–4 GB off-heap fixpoint; otherwise run it here.
         Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> returnSummaries =
-                ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
+                injectedSummaries != null ? injectedSummaries
+                : ReturnSummaries.compute(program, initLocals, cycEffects, contexts, resolver);
         long tSum = System.nanoTime();
 
         // Uniform global frame: KoAT requires one arity for every function symbol.
@@ -770,6 +811,42 @@ public final class ItsExporter {
      *  {@code (0,1)} after. See {@link ItsExportPipeline#shardedItsExport}. */
     public static void setExportShard(int id, int count) { shardId = id; shardCount = count; }
     private static volatile int shardId = 0, shardCount = 1;
+
+    /** 3-process pre-pass: the finalised return-summary table shipped from the summary process
+     *  P1. Set (child-side) before {@link #export} so this builder injects it via
+     *  {@link #computeStateWithSummaries} instead of running the ~3–4 GB fixpoint; {@code null}
+     *  (default) computes summaries locally. See {@link ItsExportPipeline}. */
+    public static void setInjectedSummaries(
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> s) {
+        injectedSummaries = s;
+    }
+    private static volatile Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>
+            injectedSummaries;
+
+    /** Snapshots a return-summary table into its process-portable wire form (see
+     *  {@link fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm}). */
+    public static java.util.HashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>
+            serializeSummaries(
+                    Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> table) {
+        java.util.HashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> out =
+                new java.util.HashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>(
+                        table.size() * 2);
+        for (Map.Entry<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> e : table.entrySet())
+            out.put(e.getKey(), e.getValue().toSerial());
+        return out;
+    }
+
+    /** Rebuilds a return-summary table from its wire form (native backing reconstructed exactly). */
+    public static java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>
+            deserializeSummaries(
+                    Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser) {
+        java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron> out =
+                new java.util.LinkedHashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron>(
+                        ser.size() * 2);
+        for (Map.Entry<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> e : ser.entrySet())
+            out.put(e.getKey(), fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.fromSerial(e.getValue()));
+        return out;
+    }
 
     /** First streamed message: the canonical work list and the global frame sizes —
      *  everything the parent needs to place fragments, resolve location owners by

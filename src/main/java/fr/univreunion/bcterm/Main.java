@@ -149,6 +149,13 @@ public final class Main {
                     Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), timePhases, __msLoad);
             return;
         }
+        if (opt.prepassOut != null) {
+            // 3-process summary process P1: run the return-summary fixpoint ONCE and ship its
+            // finalised table to the fragment builder(s) P2, then exit so the OS reclaims the
+            // ~3–4 GB off-heap fixpoint. See ItsExportPipeline.runPrepassChild.
+            ItsExportPipeline.runPrepassChild(program, opt.prepassOut, timePhases, __msLoad);
+            return;
+        }
 
         File plFile = writeClpIfNeeded(opt, program);
 
@@ -498,6 +505,10 @@ ADVANCED TUNING (-D flags)
         // its canonical-index residue and streams those fragments back on the loopback port.
         // Format "<port>,<shardId>,<shardCount>". See ItsExportPipeline.shardedItsExport.
         String shardSpec;
+        // Internal: when non-null, this JVM is the 3-process summary process P1 — it runs the
+        // return-summary fixpoint and serialises the finalised table (SerForm) to this file,
+        // then exits; the fragment builder P2 injects it. See ItsExportPipeline.
+        String prepassOut;
         // Default: RaTI (in-house ranking) ALONE — sound and self-contained (no
         // external tool). cTI and the portfolio remain available opt-in
         // (--cti / --portfolio).
@@ -544,6 +555,7 @@ ADVANCED TUNING (-D flags)
                 else if (a.startsWith("--__its-fork=")) opt.forkOut = a.substring("--__its-fork=".length());
                 else if (a.startsWith("--__its-stream=")) opt.streamPort = Integer.parseInt(a.substring("--__its-stream=".length()));
                 else if (a.startsWith("--__its-shard=")) opt.shardSpec = a.substring("--__its-shard=".length());
+                else if (a.startsWith("--__its-prepass=")) opt.prepassOut = a.substring("--__its-prepass=".length());
                 else if (a.startsWith("--")) { System.err.println("Unknown option: " + a); System.exit(64); }
                 else if (classArg == null) classArg = a;
                 else if (opt.methodFilter == null) opt.methodFilter = a;

@@ -7,6 +7,7 @@ import apron.Abs0Bridge;
 import apron.Abstract0;
 import apron.Abstract1;
 import apron.ApronException;
+import apron.Coeff;
 import apron.Dimchange;
 import apron.Dimperm;
 import apron.Environment;
@@ -16,6 +17,8 @@ import apron.Linterm1;
 import apron.Manager;
 import apron.MpqScalar;
 import apron.Polka;
+import apron.Scalar;
+import gmp.Mpq;
 
 /**
  * Path-length polyhedron {@code 𝕡𝕝_{l_i, s_i → l_o, s_o}} relating input and
@@ -238,6 +241,101 @@ public final class PLPolyhedron {
             Abstract1 abs = ApronScope.track(new Abstract1(mgr(), env));
             abs = ApronScope.track(abs.meetCopy(mgr(), cs));
             PLPolyhedron out = new PLPolyhedron(li, si, lo, so, abs);
+            sc.closeKeeping(out);
+            return out;
+        } catch (ApronException e) { throw new RuntimeException(e); }
+    }
+
+    // =========================================================================
+    // Process-portable snapshot (3-process pre-pass: P1 ships finalised summaries
+    // to the fragment builders P2 without their re-running the summary fixpoint)
+    // =========================================================================
+
+    /**
+     * A process-portable snapshot of a summary relation: its dimension signature plus
+     * its constraint set as EXACT rationals, carrying no native Apron backing (so it
+     * survives Java serialisation across a process boundary). This is the wire form the
+     * summary-pre-pass process ships to a fragment builder, which rebuilds it with
+     * {@link PLPolyhedron#fromSerial} and composes against it — avoiding the builder
+     * re-running the ~3–4 GB off-heap summary fixpoint. Reconstruction is exact: the
+     * rebuilt polyhedron carries the same constraint set, so a composition against it is
+     * byte-identical to one against the original (asserted by a round-trip equality test).
+     */
+    public static final class SerForm implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+        final int li, si, lo, so;
+        final Con[] cons;
+        SerForm(int li, int si, int lo, int so, Con[] cons) {
+            this.li = li; this.si = si; this.lo = lo; this.so = so; this.cons = cons;
+        }
+        /** One linear constraint: {@code kind} (Apron {@link Lincons1#EQ}/{@code SUPEQ}/{@code SUP}),
+         *  its per-variable coefficients as exact {@code num/den} decimal strings, and its constant. */
+        static final class Con implements java.io.Serializable {
+            private static final long serialVersionUID = 1L;
+            final int kind;
+            final String[] var;
+            final String[] num, den;
+            final String cstNum, cstDen;
+            Con(int kind, String[] var, String[] num, String[] den, String cstNum, String cstDen) {
+                this.kind = kind; this.var = var; this.num = num; this.den = den;
+                this.cstNum = cstNum; this.cstDen = cstDen;
+            }
+        }
+    }
+
+    /** The exact rational {@code {num, den}} of a scalar constraint coefficient. */
+    private static java.math.BigInteger[] rational(Coeff c) {
+        if (!(c instanceof Scalar))
+            throw new IllegalStateException("non-scalar coefficient in summary constraint: " + c);
+        Mpq q = new Mpq();
+        ((Scalar) c).toMpq(q, 0);
+        return new java.math.BigInteger[]{ q.getNum().bigIntegerValue(), q.getDen().bigIntegerValue() };
+    }
+
+    /** Extracts this relation into a {@link SerForm} (exact rationals, no native backing). */
+    public SerForm toSerial() {
+        Lincons1[] cs = toLincons();
+        SerForm.Con[] cons = new SerForm.Con[cs.length];
+        for (int i = 0; i < cs.length; i++) {
+            Lincons1 lc = cs[i];
+            Linterm1[] ts = lc.getLinterms();
+            String[] var = new String[ts.length];
+            String[] num = new String[ts.length];
+            String[] den = new String[ts.length];
+            for (int j = 0; j < ts.length; j++) {
+                var[j] = ts[j].getVariable().toString();
+                java.math.BigInteger[] r = rational(ts[j].getCoefficient());
+                num[j] = r[0].toString();
+                den[j] = r[1].toString();
+            }
+            java.math.BigInteger[] k = rational(lc.getCst());
+            cons[i] = new SerForm.Con(lc.getKind(), var, num, den, k[0].toString(), k[1].toString());
+        }
+        return new SerForm(li, si, lo, so, cons);
+    }
+
+    /** Rebuilds the relation a {@link #toSerial} snapshot describes: the same dimension
+     *  signature meet the same exact-rational constraint set. Byte-identical relation. */
+    public static PLPolyhedron fromSerial(SerForm f) {
+        try (ApronScope sc = ApronScope.open()) {
+            Environment env = buildEnv(f.li, f.si, f.lo, f.so);
+            Lincons1[] cs = new Lincons1[f.cons.length];
+            for (int i = 0; i < f.cons.length; i++) {
+                SerForm.Con con = f.cons[i];
+                Linterm1[] ts = new Linterm1[con.var.length];
+                for (int j = 0; j < con.var.length; j++) {
+                    ts[j] = new Linterm1(con.var[j],
+                            new MpqScalar(new java.math.BigInteger(con.num[j]),
+                                          new java.math.BigInteger(con.den[j])));
+                }
+                Linexpr1 e = new Linexpr1(env, ts,
+                        new MpqScalar(new java.math.BigInteger(con.cstNum),
+                                      new java.math.BigInteger(con.cstDen)));
+                cs[i] = new Lincons1(con.kind, e);
+            }
+            Abstract1 abs = ApronScope.track(new Abstract1(mgr(), env));
+            abs = ApronScope.track(abs.meetCopy(mgr(), cs));
+            PLPolyhedron out = new PLPolyhedron(f.li, f.si, f.lo, f.so, abs);
             sc.closeKeeping(out);
             return out;
         } catch (ApronException e) { throw new RuntimeException(e); }

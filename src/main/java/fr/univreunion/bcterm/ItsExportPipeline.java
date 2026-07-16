@@ -36,6 +36,7 @@ final class ItsExportPipeline {
      */
     static void runForkChild(Program program, String forkOut, boolean dropAtExport,
             boolean timePhases, double msLoad) throws IOException {
+        maybeInjectSummaries();
         long __tChildExp0 = System.nanoTime();
         ItsExporter.Result r;
         if (dropAtExport && RatiProver.isAvailable()) {
@@ -86,6 +87,7 @@ final class ItsExportPipeline {
      */
     static void runStreamChild(Program program, int port, boolean timePhases, double msLoad)
             throws IOException {
+        maybeInjectSummaries();
         long __tChildExp0 = System.nanoTime();
         try (java.net.Socket sock = new java.net.Socket(
                 java.net.InetAddress.getLoopbackAddress(), port);
@@ -120,6 +122,53 @@ final class ItsExportPipeline {
             System.err.printf(
                 "[timeJulia-export] PR=%.0f PA=%.0f PL=%.0f export-other=%.0f export-total=%.0f ms%n",
                 msLoad, __paC, __plC, Math.max(0.0, __expC - __paC - __plC), __expC);
+        }
+    }
+
+    /**
+     * The {@code --__its-prepass=<file>} child side (3-process pre-pass, process P1): runs the
+     * return-summary fixpoint ONCE — the ~3–4 GB off-heap, wall-dominant phase — and serialises
+     * its finalised table ({@link ItsExporter#computeSummarySnapshot}, a
+     * {@code Map<functor, PLPolyhedron.SerForm>}) to {@code out}, then returns so the JVM exits
+     * and the OS reclaims the native fixpoint. The fragment builder(s) P2 read this file and
+     * inject the table ({@link #maybeInjectSummaries}) so they never allocate the fixpoint — which
+     * is what lets K builders run within a bounded machine (each duplicating the fixpoint is the
+     * measured K-process memory wall) and lets the build overlap the pre-pass across processes.
+     */
+    static void runPrepassChild(Program program, String out, boolean timePhases, double msLoad)
+            throws IOException {
+        long t0 = System.nanoTime();
+        java.util.HashMap<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>
+                snapshot = ItsExporter.computeSummarySnapshot(program);
+        try (java.io.ObjectOutputStream oos = new java.io.ObjectOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(out)))) {
+            oos.writeObject(snapshot);
+        }
+        if (timePhases) {
+            System.err.printf("[timeJulia-prepass] PR=%.0f summaries=%d prepass-total=%.0f ms%n",
+                    msLoad, snapshot.size(), (System.nanoTime() - t0) / 1e6);
+        }
+    }
+
+    /**
+     * Fragment-builder side (P2) of the 3-process pre-pass: if {@code -Dbcterm.injectSummariesFile}
+     * names a summary snapshot shipped by P1, load it and set it as {@link ItsExporter}'s injected
+     * table so {@link ItsExporter#export} skips the fixpoint. Best-effort: any load failure leaves
+     * the builder computing summaries locally (correct, just without the 3-process benefit).
+     */
+    private static void maybeInjectSummaries() {
+        String f = System.getProperty("bcterm.injectSummariesFile", "");
+        if (f.isEmpty()) return;
+        try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
+                new java.io.BufferedInputStream(new java.io.FileInputStream(f)))) {
+            @SuppressWarnings("unchecked")
+            Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm> ser =
+                    (Map<String, fr.univreunion.bcterm.analysis.pathlength.PLPolyhedron.SerForm>)
+                            ois.readObject();
+            ItsExporter.setInjectedSummaries(ItsExporter.deserializeSummaries(ser));
+        } catch (Exception e) {
+            System.err.println("[BCTerm] inject-summaries load failed (" + e
+                    + ") — builder computes summaries locally");
         }
     }
 
@@ -190,6 +239,19 @@ final class ItsExportPipeline {
         // whole-jar scale, and the build wall is ~total/K). Same drop-free forked configuration
         // as the streamed overlap, and byte-identical to a single build (index-ordered merge).
         // Falls back to the ordinary build on any failure, so it can never cost a verdict.
+        // 3-process pre-pass (-Dbcterm.prepass3proc, default OFF): run the return-summary fixpoint
+        // once in P1 and ship its finalised table; the fragment builder(s) P2 inject it and skip
+        // the ~3–4 GB off-heap fixpoint. Composes with the K-process build (-Dbcterm.exportProcs):
+        // each shard becomes fixpoint-free, so K builders fit a bounded machine. Falls back to the
+        // ordinary path on any failure, so it can never cost a verdict.
+        if (Boolean.getBoolean("bcterm.prepass3proc") && !dropAtExport && shouldForkExport(program)) {
+            try {
+                return prepass3ProcExport(args, program, dropAtExport, backend);
+            } catch (Exception ex) {
+                System.err.println("[BCTerm] 3-process pre-pass export failed (" + ex
+                        + ") — falling back to plain build");
+            }
+        }
         int procs = Integer.getInteger("bcterm.exportProcs", 1).intValue();
         if (procs > 1 && !dropAtExport && shouldForkExport(program)) {
             try {
@@ -222,6 +284,7 @@ final class ItsExportPipeline {
      */
     static void runShardChild(Program program, int port, int shardId, int shardCount,
             boolean timePhases, double msLoad) throws IOException {
+        maybeInjectSummaries();
         long __tChildExp0 = System.nanoTime();
         try (java.net.Socket sock = new java.net.Socket(
                 java.net.InetAddress.getLoopbackAddress(), port);
@@ -385,6 +448,44 @@ final class ItsExportPipeline {
                 }
             }
             return new Built(payload.result, prover.memo());
+        }
+    }
+
+    /**
+     * Parent side of the 3-process pre-pass (-Dbcterm.prepass3proc). Runs the return-summary
+     * fixpoint once in the summary process P1 ({@code --__its-prepass}), which ships its finalised
+     * table to a temp file and exits — freeing the ~3–4 GB off-heap fixpoint before any builder
+     * starts. The fragment builder(s) P2 then run with that table injected
+     * ({@code -Dbcterm.injectSummariesFile}, forwarded through {@link #childCommand}), so each
+     * skips the fixpoint: reused as the K-process build ({@code -Dbcterm.exportProcs>1}) — the mode
+     * whose per-shard fixpoint duplication is the measured memory wall — else the streamed overlap,
+     * else a plain build. Byte-identical to a single build (the injected summaries round-trip
+     * exactly and every other pre-buildLoop value is a deterministic function of the program). Any
+     * failure throws and the caller falls back, so it can never cost a verdict.
+     */
+    private static Built prepass3ProcExport(String[] args, Program program, boolean dropAtExport,
+            Main.Backend backend) throws Exception {
+        File sumFile = File.createTempFile("bcterm-sum", ".ser");
+        try {
+            java.util.List<String> p1 =
+                    childCommand(args, "--__its-prepass=" + sumFile.getAbsolutePath());
+            Process pp = new ProcessBuilder(p1).inheritIO().start();
+            int c1 = pp.waitFor();
+            if (c1 != 0) throw new IOException("prepass P1 subprocess exited with " + c1);
+            if (!sumFile.isFile() || sumFile.length() == 0)
+                throw new IOException("prepass P1 produced no summary snapshot");
+            System.setProperty("bcterm.injectSummariesFile", sumFile.getAbsolutePath());
+            try {
+                int procs = Integer.getInteger("bcterm.exportProcs", 1).intValue();
+                if (procs > 1) return shardedItsExport(args, program, procs);
+                if (shouldStreamOverlap(program, dropAtExport, backend))
+                    return streamItsExport(args, program);
+                return new Built(build(args, program, dropAtExport), null);
+            } finally {
+                System.clearProperty("bcterm.injectSummariesFile");
+            }
+        } finally {
+            sumFile.delete();
         }
     }
 
