@@ -410,6 +410,19 @@ public final class ItsExporter {
             // ~= the whole mono build. The header (full work list) is still emitted above;
             // each fragment carries its index, so the index-ordered merge is byte-identical.
             final int[] shardOf = (shCount > 1) ? buildShardAssignment(work, shCount) : null;
+            // A shard child (shCount>1) streams every fragment over the socket and DISCARDS
+            // its own returned Result (ItsExportPipeline.runShardChild) — the parent rebuilds
+            // and merges from the stream. So once a fragment is emitted the child needs it no
+            // more: retaining it in `fragments` (for the local merge below) pins the whole
+            // shard's native Apron state live at once, which is the measured K-process
+            // shard-phase memory wall. Drop it right after emit so its Cleaner can free the
+            // native, and pace an explicit GC so the off-heap reclaim keeps up with the build
+            // (heap pressure alone doesn't track native growth). streamProbe (diagnostic, OFF)
+            // reads `fragments` after the loop, so keep them when it is on.
+            final boolean dropAfterEmit = shCount > 1 && sink != null
+                    && !Boolean.getBoolean("bcterm.streamProbe");
+            final int gcEveryBuilt = Integer.getInteger("bcterm.gcEveryUnits", 0).intValue();
+            int builtSinceGc = 0;
             for (int j = 0; j < seq.length; j++) {
                 int i = seq[j];
                 if (shardOf != null && shardOf[i] != shId) continue;
@@ -420,6 +433,13 @@ public final class ItsExporter {
                 if (timeBuildMethod)   // per-fragment build cost probe (balance of process-parallel build)
                     System.err.printf("[buildMethod] %.1f %s%n",
                             f.plOwnNanos * 1e-6, work.get(i).presentationName());
+                if (dropAfterEmit) {
+                    fragments.set(i, null);
+                    if (gcEveryBuilt > 0 && ++builtSinceGc >= gcEveryBuilt) {
+                        builtSinceGc = 0;
+                        System.gc();
+                    }
+                }
             }
             if (Boolean.getBoolean("bcterm.streamProbe")) {
                 // Feasibility probe support (in-process only). Availability must be
