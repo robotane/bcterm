@@ -341,6 +341,17 @@ final class ItsExportPipeline {
         // The partition, fragment contents and index-ordered merge are unchanged, so the output
         // is byte-identical to the concurrent mode (itself byte-identical to a single build).
         boolean sequential = Boolean.getBoolean("bcterm.shardSequential");
+        // Slice overlap (-Dbcterm.sliceOverlap, default OFF, sequential mode only): prove on
+        // this thread while the current slice child builds, exactly the streamed-overlap
+        // mechanism — the OverlapProver is arrival-order agnostic (a method is proved once
+        // every owner fragment of its reachable closure has arrived, against the canonical
+        // index-ordered partial merge), so feeding it slice streams instead of a callees-first
+        // stream changes only WHEN closures complete, never the proved sub-system. Methods
+        // still pending after the last slice are left to VerdictLoop (same memo contract as
+        // the stream path). Recovers part of the proof wall under the build wall; the cost is
+        // proof RSS on top of the live child's build peak, which is why it is opt-in.
+        boolean sliceOverlap = sequential && Boolean.getBoolean("bcterm.sliceOverlap");
+        OverlapProver prover = sliceOverlap ? new OverlapProver(program) : null;
         try (java.net.ServerSocket server = new java.net.ServerSocket(
                 0, K, java.net.InetAddress.getLoopbackAddress())) {
             server.setSoTimeout(600_000);
@@ -350,6 +361,7 @@ final class ItsExportPipeline {
             final java.util.List<ItsExporter.StreamedFragment> frags =
                     java.util.Collections.synchronizedList(new java.util.ArrayList<ItsExporter.StreamedFragment>());
             if (sequential) {
+                final Object sliceDone = new Object();
                 for (int id = 0; id < K; id++) {
                     java.util.List<String> cmd =
                             childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
@@ -357,14 +369,55 @@ final class ItsExportPipeline {
                     try (java.net.Socket sock = server.accept();
                          java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
                             new java.io.BufferedInputStream(sock.getInputStream()))) {
-                        while (true) {
-                            Object o;
-                            try { o = ois.readObject(); }
-                            catch (java.io.EOFException eof) { break; }   // slice done
-                            if (o instanceof ItsExporter.StreamHeader)
-                                headers.add((ItsExporter.StreamHeader) o);
-                            else if (o instanceof ItsExporter.StreamedFragment)
-                                frags.add((ItsExporter.StreamedFragment) o);
+                        if (prover == null) {
+                            while (true) {
+                                Object o;
+                                try { o = ois.readObject(); }
+                                catch (java.io.EOFException eof) { break; }   // slice done
+                                if (o instanceof ItsExporter.StreamHeader)
+                                    headers.add((ItsExporter.StreamHeader) o);
+                                else if (o instanceof ItsExporter.StreamedFragment)
+                                    frags.add((ItsExporter.StreamedFragment) o);
+                            }
+                        } else {
+                            // A reader thread drains the child's stream so a running proof never
+                            // back-pressures its writes; this thread applies fragments and proves
+                            // whenever it has caught up (the streamed-overlap cadence).
+                            final java.util.concurrent.BlockingQueue<Object> q =
+                                    new java.util.concurrent.LinkedBlockingQueue<Object>();
+                            final Object[] rerr = new Object[1];
+                            Thread rt = new Thread(() -> {
+                                try {
+                                    while (true) {
+                                        Object o;
+                                        try { o = ois.readObject(); }
+                                        catch (java.io.EOFException eof) { break; }
+                                        q.put(o);
+                                    }
+                                } catch (Exception e) {
+                                    rerr[0] = e;
+                                } finally {
+                                    try { q.put(sliceDone); } catch (InterruptedException ignore) {}
+                                }
+                            }, "slice-reader-" + id);
+                            rt.setDaemon(true);
+                            rt.start();
+                            while (true) {
+                                Object o = q.take();
+                                if (o == sliceDone) break;
+                                if (o instanceof ItsExporter.StreamHeader) {
+                                    headers.add((ItsExporter.StreamHeader) o);
+                                    if (!prover.begun())
+                                        prover.begin((ItsExporter.StreamHeader) o);
+                                } else if (o instanceof ItsExporter.StreamedFragment) {
+                                    ItsExporter.StreamedFragment f = (ItsExporter.StreamedFragment) o;
+                                    frags.add(f);
+                                    prover.applyFragment(f);
+                                    if (q.isEmpty()) prover.proveReadyBatch();
+                                }
+                            }
+                            rt.join();
+                            if (rerr[0] != null) throw (Exception) rerr[0];
                         }
                     }
                     int code = p.waitFor();
@@ -442,7 +495,7 @@ final class ItsExportPipeline {
                     merged.state = null;
                 }
             }
-            return new Built(merged, null);
+            return new Built(merged, prover == null ? null : prover.memo());
         }
     }
 
@@ -688,14 +741,22 @@ final class ItsExportPipeline {
 
         Map<String, RankingCascade.CascadeOutcome> memo() { return memo; }
 
-        ExportPayload run(java.io.ObjectInputStream ois) throws Exception {
-            header = (ItsExporter.StreamHeader) ois.readObject();
+        /** Installs the header and sizes the arrival state; the header is a whole-program
+         *  constant, so any child's copy (stream or slice) is equivalent. */
+        void begin(ItsExporter.StreamHeader h) {
+            header = h;
             int n = header.workNames.size();
             byIndex = new ItsExporter.StreamedFragment[n];
             arrived = new boolean[n];
             baseToIdx = new java.util.HashMap<String, Integer>();
             for (int i = 0; i < n; i++) baseToIdx.put(header.workBases.get(i), Integer.valueOf(i));
             adj = new java.util.HashMap<String, java.util.List<String>>();
+        }
+
+        boolean begun() { return header != null; }
+
+        ExportPayload run(java.io.ObjectInputStream ois) throws Exception {
+            begin((ItsExporter.StreamHeader) ois.readObject());
 
             java.util.concurrent.BlockingQueue<Object> q =
                     new java.util.concurrent.LinkedBlockingQueue<Object>();

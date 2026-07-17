@@ -91,6 +91,7 @@ public final class Flags {
             "bcterm.sctMaxClosure",
             "bcterm.sctMemo",
             "bcterm.shardSequential",
+            "bcterm.sliceOverlap",
             "bcterm.skipAcyclicFragments",
             "bcterm.speculativeAcyclic",
             "bcterm.streamExport",
