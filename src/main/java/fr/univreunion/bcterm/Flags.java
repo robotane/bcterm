@@ -62,6 +62,7 @@ public final class Flags {
             "bcterm.methodBudget",
             "bcterm.nonTermRealizable",
             "bcterm.numericClosedWorld",
+            "bcterm.numericPrefetch",
             "bcterm.plAttribution",
             "bcterm.prepass3proc",
             "bcterm.proofExport",

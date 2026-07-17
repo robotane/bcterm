@@ -352,6 +352,17 @@ final class ItsExportPipeline {
         // proof RSS on top of the live child's build peak, which is why it is opt-in.
         boolean sliceOverlap = sequential && Boolean.getBoolean("bcterm.sliceOverlap");
         OverlapProver prover = sliceOverlap ? new OverlapProver(program) : null;
+        // Numeric-state prefetch (-Dbcterm.numericPrefetch, default OFF, sequential mode only):
+        // computeState(program) is a pure function of the program that the parent otherwise runs
+        // AFTER the last slice child exits — a fully serialized tail. Start it on a background
+        // thread once slice 0 (the LPT-heaviest, which sets the whole-run RSS peak) has exited,
+        // so it hides under the light remaining slices instead of extending the tail. The state
+        // holds native Apron summaries, hence opt-in: it adds their footprint on top of one live
+        // slice child. The attached preconditions are identical either way (same pure function,
+        // attached at the same point), so verdicts are unchanged by construction.
+        boolean numericPrefetch = sequential && numeric
+                && Boolean.getBoolean("bcterm.numericPrefetch");
+        java.util.concurrent.FutureTask<ItsExporter.BuildState> stateTask = null;
         try (java.net.ServerSocket server = new java.net.ServerSocket(
                 0, K, java.net.InetAddress.getLoopbackAddress())) {
             server.setSoTimeout(600_000);
@@ -422,6 +433,13 @@ final class ItsExportPipeline {
                     }
                     int code = p.waitFor();
                     if (code != 0) throw new IOException("shard-export subprocess exited with " + code);
+                    if (numericPrefetch && id == 0) {
+                        stateTask = new java.util.concurrent.FutureTask<ItsExporter.BuildState>(
+                                () -> ItsExporter.computeState(program));
+                        Thread st = new Thread(stateTask, "numeric-state-prefetch");
+                        st.setDaemon(true);
+                        st.start();
+                    }
                 }
             } else {
             java.util.List<Process> procs = new java.util.ArrayList<Process>(K);
@@ -462,11 +480,16 @@ final class ItsExportPipeline {
             }
             }
             if (headers.isEmpty()) throw new IOException("no shard header received");
+            boolean timePhases = Boolean.getBoolean("bcterm.timeMethods");
+            long tMerge0 = System.nanoTime();
             ItsExporter.StreamHeader header = headers.get(0);
             int n = header.workNames.size();
             ItsExporter.StreamedFragment[] byIndex = new ItsExporter.StreamedFragment[n];
             for (ItsExporter.StreamedFragment f : frags) byIndex[f.index] = f;
             ItsExporter.Result merged = ItsExporter.mergeStreamed(header, byIndex);
+            if (timePhases)
+                System.err.printf("[timeJulia-merge] merge=%.0f ms%n",
+                        (System.nanoTime() - tMerge0) / 1e6);
             // Unsupported methods: the fork/stream child re-reports EVERY m.isUnsupported()
             // after export (load-time unmodelled ∪ export-time fragment failure) and the parent
             // re-marks each with one uniform reason. Reproduce that exactly so the report's
@@ -488,12 +511,18 @@ final class ItsExportPipeline {
             // numeric entries) — byte-identical, and the summaries become collectible before the
             // proof phase.
             if (numeric) {
+                long tNum0 = System.nanoTime();
                 try {
-                    merged.state = ItsExporter.computeState(program);
+                    merged.state = stateTask != null ? stateTask.get()
+                                                     : ItsExporter.computeState(program);
                     ItsExporter.attachNumericPreconditions(merged);
                 } finally {
                     merged.state = null;
                 }
+                if (timePhases)
+                    System.err.printf("[timeJulia-numeric] numeric=%.0f ms%s%n",
+                            (System.nanoTime() - tNum0) / 1e6,
+                            stateTask != null ? " (prefetched)" : "");
             }
             return new Built(merged, prover == null ? null : prover.memo());
         }
