@@ -436,8 +436,8 @@ public final class ItsExporter {
                 fragments.set(i, f);
                 if (sink != null) sink.emit(new StreamedFragment(i, f));
                 if (timeBuildMethod)   // per-fragment build cost probe (balance of process-parallel build)
-                    System.err.printf("[buildMethod] %.1f %s%n",
-                            f.plOwnNanos * 1e-6, work.get(i).presentationName());
+                    System.err.printf("[buildMethod] %.1f ctx=%d %s%n",
+                            f.plOwnNanos * 1e-6, f.ctxCount, work.get(i).presentationName());
                 if (dropAfterEmit) fragments.set(i, null);
                 if (gcEveryBuilt > 0 && ++builtSinceGc >= gcEveryBuilt) {
                     builtSinceGc = 0;
@@ -1013,6 +1013,7 @@ public final class ItsExporter {
         String entryKey, entryFunctor, guaranteedKey, guaranteedFunctor;
         String methodName;   // owning method presentationName (for methodByLocation)
         long plOwnNanos;     // -Dbcterm.plAttribution: this method's own PL fragment time
+        int ctxCount;        // -Dbcterm.timeBuildMethod: contexts rebuilt for this fragment
         Fragment(boolean collectingSink) {
             this.sink = collectingSink ? new LinkedHashSet<String>() : null;
         }
@@ -1029,6 +1030,7 @@ public final class ItsExporter {
         frag.methodName = method.presentationName();
         List<ClpPlContext> ordered = new ArrayList<ClpPlContext>(contexts.get(method));
         Collections.sort(ordered);
+        frag.ctxCount = ordered.size();
         // Safe-skip (acyclic-fragment pruning): the method's fragment is emitted as a
         // SKELETON — same locations/edges/callee-entry names in the same order, empty
         // guards, havoc updates, zero Apron compose (see PolyItsEmitter#addMethodToIts's
