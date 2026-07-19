@@ -144,6 +144,8 @@ public final class Flags {
             "rati.sctLog",
             "rati.skipNonTermination",
             "rati.sparseCharge",
+            "rati.summaryMemo",
+            "rati.summaryMemoStats",
             "rati.tierTiming",
             "rati.workBudget",
             // --- binterm.* / sct.* : BinTerm and SCT tier budgets
