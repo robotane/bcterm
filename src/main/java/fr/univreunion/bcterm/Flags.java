@@ -64,7 +64,6 @@ public final class Flags {
             "bcterm.numericClosedWorld",
             "bcterm.numericPrefetch",
             "bcterm.plAttribution",
-            "bcterm.prefixCompose",
             "bcterm.prepass3proc",
             "bcterm.proofExport",
             "bcterm.proofExportOut",
