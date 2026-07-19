@@ -94,6 +94,20 @@ final class PolyDenotations {
             Map<Integer, Integer> constLocals, boolean divFloorPos,
             Map<BytecodeInstruction, Integer> fieldGhosts) {
 
+        // -Dbcterm.prefixCompose: the emit paths ask for the SAME [0, ci) prefix of a
+        // call block once per consumer (callee stack height, argument guard/binds,
+        // continuation updates, composed continuation) and re-fold longer prefixes of
+        // the same block from scratch at every later call index — O(calls × length)
+        // seqComposes on a call-dense block, the measured giant-fragment floor of the
+        // whole-jar build. Resuming the fold from a snapshot of the longest cached
+        // prefix ≤ to performs the identical remaining seqCompose steps on an equal
+        // operand (the fold is a deterministic left fold), so the result is
+        // byte-identical. Only the from==0, truncation-envelope, ghost-free shape is
+        // cached — the only shape those duplicate consumers use.
+        if (PREFIX_COMPOSE && from == 0 && !divFloorPos && fieldGhosts.isEmpty()) {
+            return composeCached(block, n, mIn, to, cyclicity, sharing, typing, constLocals);
+        }
+
         TypeFrame tf = typing != null ? typing.before(block, from) : null;
         // Definite-aliasing equalities (Def 36) are NOT injected. The must-alias
         // analysis is now sound at join points (see BytecodeAliasingAnalysis: the
@@ -119,6 +133,78 @@ final class PolyDenotations {
             d.dispose();
             m = d.getSo();
         }
+        return c;
+    }
+
+    private static final boolean PREFIX_COMPOSE = Boolean.getBoolean("bcterm.prefixCompose");
+
+    /**
+     * One block's prefix-fold snapshots (cache-owned polyhedra), keyed by the
+     * prefix end {@code to}, plus the exact analysis tuple they were folded under
+     * (identity comparison: per-context results are distinct objects). A single
+     * block is cached at a time — the emit paths drain all of one block's prefixes
+     * before moving on, and per-context analyses invalidate naturally on switch.
+     */
+    private static final class PrefixCache {
+        BasicBlock block; int n; int mIn;
+        BytecodeCyclicityAnalysis.Result cyclicity;
+        BytecodeSharingAnalysis.Result sharing;
+        BytecodeTypeAnalysis.Result typing;
+        Map<Integer, Integer> constLocals;
+        final java.util.TreeMap<Integer, PLPolyhedron> poly =
+                new java.util.TreeMap<Integer, PLPolyhedron>();
+        final java.util.TreeMap<Integer, Integer> depth =
+                new java.util.TreeMap<Integer, Integer>();
+    }
+
+    private static final ThreadLocal<PrefixCache> PREFIX = new ThreadLocal<PrefixCache>() {
+        @Override protected PrefixCache initialValue() { return new PrefixCache(); }
+    };
+
+    /** {@link #compose} with a per-(block, analysis-tuple) prefix snapshot cache. */
+    private static PLPolyhedron composeCached(BasicBlock block, int n, int mIn, int to,
+            BytecodeCyclicityAnalysis.Result cyclicity,
+            BytecodeSharingAnalysis.Result sharing,
+            BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals) {
+        PrefixCache pc = PREFIX.get();
+        if (pc.block != block || pc.n != n || pc.mIn != mIn || pc.cyclicity != cyclicity
+                || pc.sharing != sharing || pc.typing != typing || pc.constLocals != constLocals) {
+            for (PLPolyhedron p : pc.poly.values()) p.dispose();
+            pc.poly.clear();
+            pc.depth.clear();
+            pc.block = block; pc.n = n; pc.mIn = mIn;
+            pc.cyclicity = cyclicity; pc.sharing = sharing;
+            pc.typing = typing; pc.constLocals = constLocals;
+        }
+        Map.Entry<Integer, PLPolyhedron> hit = pc.poly.floorEntry(Integer.valueOf(to));
+        // Callers own the returned polyhedron (some dispose it); the cache keeps its
+        // own snapshots and hands out deep copies, so ownership stays single.
+        if (hit != null && hit.getKey().intValue() == to) return hit.getValue().copy();
+        PLPolyhedron c;
+        int m, start;
+        if (hit == null) {
+            TypeFrame tf = typing != null ? typing.before(block, 0) : null;
+            c = identity(n, mIn, tf, null);
+            m = mIn;
+            start = 0;
+        } else {
+            c = hit.getValue().copy();
+            m = pc.depth.get(hit.getKey()).intValue();
+            start = hit.getKey().intValue();
+        }
+        for (int i = start; i < to; i++) {
+            PLPolyhedron d = denot(block, PolyClpRelationBuilder.instrAt(block, i), i, n, m, true,
+                    cyclicity, sharing, typing, constLocals, false,
+                    java.util.Collections.<BytecodeInstruction, Integer>emptyMap());
+            PLPolyhedron prev = c;
+            c = c.seqCompose(d);
+            prev.dispose();
+            d.dispose();
+            m = d.getSo();
+        }
+        pc.poly.put(Integer.valueOf(to), c.copy());
+        pc.depth.put(Integer.valueOf(to), Integer.valueOf(m));
         return c;
     }
 
