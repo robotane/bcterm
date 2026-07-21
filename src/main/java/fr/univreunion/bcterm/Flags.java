@@ -36,6 +36,7 @@ public final class Flags {
             "bcterm.allowUnknownFlags",
             "bcterm.auditAcyclicWins",
             "bcterm.bottomUpSummary",
+            "bcterm.callPreCse",
             "bcterm.ceta",
             "bcterm.composeProfile",
             "bcterm.descentCtxFallback",

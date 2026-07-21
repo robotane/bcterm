@@ -133,6 +133,9 @@ final class PolyItsEmitter {
         Set<BasicBlock> onCycle = PolyClpRelationBuilder.blocksOnCycle(cfg);
         // Read per method (not per class-load) so an in-process A/B can toggle it.
         boolean recursiveContSummary = Boolean.getBoolean("bcterm.recursiveContSummary");
+        // -Dbcterm.callPreCse (default OFF): share the ONE pre-call composition a call
+        // instruction needs instead of recomputing it at each of its three consumers.
+        boolean callPreCse = Boolean.getBoolean("bcterm.callPreCse");
 
         List<String> stateVars = PolyClpRelationBuilder.headArgs(frameLocals, frameStack);
         List<ItsLinearExpression> havoc = exprs(PolyClpRelationBuilder.outArgs(frameLocals, frameStack));
@@ -159,10 +162,19 @@ final class PolyItsEmitter {
                 for (int ci = 0; ci < instrs.size(); ci++) {
                     if (instrs.get(ci) instanceof CallInstruction) { firstCall = ci; break; }
                 }
+                // The pre-call composition of the FIRST call, kept for continuationUpdates
+                // below (single-call blocks: firstCall is that call, so it is the very same
+                // fold the divergent-edge guard already paid for). Null when CSE is off.
+                PreCall firstCallPre = null;
                 // Connect each call to its callee's entry IN THE CALL-SITE CONTEXT.
                 for (int ci = 0; ci < instrs.size(); ci++) {
                     if (!(instrs.get(ci) instanceof CallInstruction)) continue;
                     CallInstruction call = (CallInstruction) instrs.get(ci);
+                    PreCall pre = (callPreCse && !skeleton)
+                            ? new PreCall(b, n, mIn, ci, cyclicity, sharing, aliasing, typing,
+                                    constLocals)
+                            : null;
+                    if (ci == firstCall) firstCallPre = pre;
                     // Divergent call (Def 53 clause 6), one transition PER dispatch
                     // target: a virtual call reaches any concrete override (CHA,
                     // resolveCalleeEntries), so each implementation's (possibly
@@ -170,7 +182,7 @@ final class PolyItsEmitter {
                     // declared method would model the call as a terminating sink.
                     List<String> calleeEntries = resolveCalleeEntries(method, b, ci, call, n, mIn,
                             cyclicity, sharing, aliasing, typing, constLocals, callResolver,
-                            droppableCallees, candidateSink, skeleton);
+                            droppableCallees, candidateSink, skeleton, pre);
                     if (!calleeEntries.isEmpty()) {
                         // Bind the callee's entry arguments to the actual call arguments
                         // — exactly the CLP's b_callee(SO_argBase…). Without this the
@@ -186,7 +198,7 @@ final class PolyItsEmitter {
                             argGuard = noGuard;
                             argBind = havoc;
                         } else {
-                            PLPolyhedron cPre = PolyDenotations.compose(b, n, mIn, 0, ci,
+                            PLPolyhedron cPre = preCall(pre, b, n, mIn, ci,
                                     cyclicity, sharing, aliasing, typing, constLocals);
                             argGuard = ItsConstraints.extract(cPre, ItsVars.IN_LOC, ItsVars.IN_STK, ItsVars.OUT_LOC, ItsVars.OUT_STK);
                             argBind = divergentCallUpdates(
@@ -251,7 +263,8 @@ final class PolyItsEmitter {
                         contUpd = havoc;
                     } else {
                         contUpd = continuationUpdates(b, firstCall, n, mIn, frameLocals, frameStack,
-                                cyclicity, sharing, aliasing, typing, constLocals, program, cycEffects);
+                                cyclicity, sharing, aliasing, typing, constLocals, program,
+                                cycEffects, firstCallPre);
                     }
                 }
                 for (BasicBlock s : succs) {
@@ -332,7 +345,7 @@ final class PolyItsEmitter {
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals, CallTargetResolver callResolver,
             java.util.Set<String> droppableCallees, java.util.Set<String> candidateSink,
-            boolean skeleton) {
+            boolean skeleton, PreCall pre) {
         if (callResolver == null) return java.util.Collections.emptyList();
         // Pre-call operand-stack height: the full build reads it off the pre-call
         // composition's output frame; skeleton mode takes the identical value from the
@@ -341,7 +354,7 @@ final class PolyItsEmitter {
         // callee context names — are therefore byte-identical across the two modes.
         int mPre = skeleton
                 ? typing.before(b, ci).stackCount()
-                : PolyDenotations.compose(b, n, mIn, 0, ci,
+                : preCall(pre, b, n, mIn, ci,
                         cyclicity, sharing, aliasing, typing, constLocals).getSo();
         int argc = call.getActualCount();
         int argBase = mPre - argc;
@@ -416,12 +429,12 @@ final class PolyItsEmitter {
             BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
             BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
             Map<Integer, Integer> constLocals, Program program,
-            CyclicityEffects.Summary cycEffects) {
+            CyclicityEffects.Summary cycEffects, PreCall pre) {
         List<String> outVars = PolyClpRelationBuilder.outArgs(frameLocals, frameStack);   // LO.., SO..
         List<ItsLinearExpression> upd = exprs(outVars);            // default: havoc (self)
         try {
             CallInstruction call = (CallInstruction) PolyClpRelationBuilder.instrAt(b, ci);
-            PLPolyhedron cPre = PolyDenotations.compose(b, n, mIn, 0, ci,
+            PLPolyhedron cPre = preCall(pre, b, n, mIn, ci,
                     cyclicity, sharing, aliasing, typing, constLocals);
             int mPre = cPre.getSo();
             int p = call.getParameterCount();
@@ -500,6 +513,61 @@ final class PolyItsEmitter {
      * with an empty stack — exact, not an assumption). Set {@code -Dbcterm.havocCalleeLocals=false}
      * to restore the legacy zero-fill (for A/B only; it reintroduces the unsoundness).
      */
+    /**
+     * The pre-call composition {@code compose(b, n, mIn, 0, ci, ...)} of ONE call
+     * instruction, computed at most once and shared by its consumers
+     * (-Dbcterm.callPreCse, default OFF).
+     *
+     * <p>A call instruction folds that same prefix up to THREE times with literally
+     * identical arguments: {@link #resolveCalleeEntries} (which only reads {@code getSo()}
+     * and drops the polyhedron), the divergent-edge guard, and {@link #continuationUpdates}.
+     * {@code PolyDenotations.compose} is a pure function of its arguments and memoises
+     * nothing, so each call re-runs the whole Apron fold of instructions {@code 0..ci}.
+     *
+     * <p>Byte-identity: this is plain common-subexpression elimination inside one loop
+     * iteration — same function, same arguments, therefore the same value; every consumer
+     * is read-only (getSo / toLincons / PolyToClp.emit, no mutation and no dispose on this
+     * path). It is NOT the refuted prefixCompose: no cache, no key, no cross-block or
+     * cross-context retention — the holder dies with the call instruction that made it.
+     * Lazy on purpose, so a call whose consumers all bail out early (null resolver,
+     * skeleton mode) still composes exactly zero times, as before.
+     */
+    private static final class PreCall {
+        private final BasicBlock b; private final int n, mIn, ci;
+        private final BytecodeCyclicityAnalysis.Result cyclicity;
+        private final BytecodeSharingAnalysis.Result sharing;
+        private final BytecodeAliasingAnalysis.Result aliasing;
+        private final BytecodeTypeAnalysis.Result typing;
+        private final Map<Integer, Integer> constLocals;
+        private PLPolyhedron value;
+
+        PreCall(BasicBlock b, int n, int mIn, int ci,
+                BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
+                BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
+                Map<Integer, Integer> constLocals) {
+            this.b = b; this.n = n; this.mIn = mIn; this.ci = ci;
+            this.cyclicity = cyclicity; this.sharing = sharing; this.aliasing = aliasing;
+            this.typing = typing; this.constLocals = constLocals;
+        }
+
+        PLPolyhedron get() {
+            if (value == null)
+                value = PolyDenotations.compose(b, n, mIn, 0, ci,
+                        cyclicity, sharing, aliasing, typing, constLocals);
+            return value;
+        }
+    }
+
+    /** The shared pre-call composition when CSE is on, a fresh one otherwise (identical value). */
+    private static PLPolyhedron preCall(PreCall pre, BasicBlock b, int n, int mIn, int ci,
+            BytecodeCyclicityAnalysis.Result cyclicity, BytecodeSharingAnalysis.Result sharing,
+            BytecodeAliasingAnalysis.Result aliasing, BytecodeTypeAnalysis.Result typing,
+            Map<Integer, Integer> constLocals) {
+        if (pre != null) return pre.get();
+        return PolyDenotations.compose(b, n, mIn, 0, ci,
+                cyclicity, sharing, aliasing, typing, constLocals);
+    }
+
     private static List<ItsLinearExpression> divergentCallUpdates(
             PLPolyhedron cPre, CallInstruction call, int frameLocals, int frameStack,
             List<ItsLinearExpression> havoc) {
