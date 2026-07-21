@@ -30,6 +30,17 @@ final class ItsExportPipeline {
     private ItsExportPipeline() {}
 
     /**
+     * Read timeout on an accepted IPC socket, in ms. This is a deadlock backstop, NOT an
+     * analysis cap: {@code ServerSocket.setSoTimeout} only bounds {@code accept()}, so a child
+     * that hangs (native deadlock) without closing its socket would otherwise block the parent
+     * forever on {@code readObject()}. Sized an order of magnitude above the largest measured
+     * gap between two streamed fragments (the giant big-jar fragment builds in ~410 s), so it
+     * cannot fire on a merely slow build — a legitimate long build must never be turned into
+     * an export failure.
+     */
+    private static final int IPC_READ_TIMEOUT_MS = 3_600_000;
+
+    /**
      * The {@code --__its-fork=<out>} child side: computes the whole-program ITS (the
      * only Apron-heavy phase) and serialises it to {@code forkOut}, then returns so the
      * child JVM exits and the OS reclaims every native polyhedron. See {@link #build}.
@@ -258,7 +269,7 @@ final class ItsExportPipeline {
         int procs = Integer.getInteger("bcterm.exportProcs", 1).intValue();
         if (procs > 1 && !dropAtExport && shouldForkExport(program)) {
             try {
-                return shardedItsExport(args, program, procs);
+                return shardedItsExport(args, program, procs, backend);
             } catch (Exception ex) {
                 System.err.println("[BCTerm] sharded export failed (" + ex
                         + ") — falling back to plain build");
@@ -277,9 +288,11 @@ final class ItsExportPipeline {
 
     /**
      * The {@code --__its-shard=<port>,<id>,<count>} child side (K-process build): connects
-     * back to the parent's loopback server, restricts {@link ItsExporter} to build only its
-     * canonical-index residue ({@code i % count == id}) via {@link ItsExporter#setExportShard},
-     * and streams its {@link ItsExporter.StreamHeader} then one {@link ItsExporter.StreamedFragment}
+     * back to the parent's loopback server, restricts {@link ItsExporter} to build only the
+     * fragments the cost-balanced (LPT) partition assigns to this shard via
+     * {@link ItsExporter#setExportShard} — NOT a round-robin {@code i % count == id} residue,
+     * which left one shard carrying ~= the whole mono build — and streams its
+     * {@link ItsExporter.StreamHeader} then one {@link ItsExporter.StreamedFragment}
      * per built fragment. Closing the socket signals this shard is done — the parent merges all
      * shards' fragments by index and attaches the numeric tier itself. Because each child builds
      * only ~1/K of the fragments its transient native Apron peak is ~1/K, so no single process
@@ -330,7 +343,8 @@ final class ItsExportPipeline {
      * numeric entries). Any export-time analysis failure surfaces as a {@code failed} fragment,
      * whose method is marked unsupported (as the fork/stream path's explicit list does).
      */
-    private static Built shardedItsExport(String[] args, Program program, int K) throws Exception {
+    private static Built shardedItsExport(String[] args, Program program, int K,
+            Main.Backend backend) throws Exception {
         boolean numeric = !"false".equals(System.getProperty("bcterm.numericClosedWorld", "true"));
         // Sequential slices (-Dbcterm.shardSequential, default OFF): run the K shard children ONE
         // AT A TIME instead of concurrently. A child's exit is the only mechanism that actually
@@ -350,7 +364,11 @@ final class ItsExportPipeline {
         // still pending after the last slice are left to VerdictLoop (same memo contract as
         // the stream path). Recovers part of the proof wall under the build wall; the cost is
         // proof RSS on top of the live child's build peak, which is why it is opt-in.
-        boolean sliceOverlap = sequential && Boolean.getBoolean("bcterm.sliceOverlap");
+        // Guarded like shouldStreamOverlap: the OverlapProver only reproduces the RaTI cascade,
+        // so with any other backend (or RaTI unavailable) it would prove for nothing — pure
+        // wasted work, no verdict risk either way.
+        boolean sliceOverlap = sequential && Boolean.getBoolean("bcterm.sliceOverlap")
+                && backend == Main.Backend.RANKING && RatiProver.isAvailable();
         OverlapProver prover = sliceOverlap ? new OverlapProver(program) : null;
         // Numeric-state prefetch (-Dbcterm.numericPrefetch, default OFF, sequential mode only):
         // computeState(program) is a pure function of the program that the parent otherwise runs
@@ -363,6 +381,7 @@ final class ItsExportPipeline {
         boolean numericPrefetch = sequential && numeric
                 && Boolean.getBoolean("bcterm.numericPrefetch");
         java.util.concurrent.FutureTask<ItsExporter.BuildState> stateTask = null;
+        try {
         try (java.net.ServerSocket server = new java.net.ServerSocket(
                 0, K, java.net.InetAddress.getLoopbackAddress())) {
             server.setSoTimeout(600_000);
@@ -377,9 +396,20 @@ final class ItsExportPipeline {
                     java.util.List<String> cmd =
                             childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
                     Process p = new ProcessBuilder(cmd).inheritIO().start();
+                    // A reader-thread error, an accept() timeout, or a non-zero exit from a
+                    // LATER slice must not leave THIS (or any earlier-launched) child running:
+                    // an orphaned heavy JVM plus the caller's plain-build fallback is the
+                    // measured double-heavy-process OOM. Guarantee this slice's child is dead
+                    // before any exception leaves this iteration; a no-op once waitFor() below
+                    // has already returned normally.
+                    try {
                     try (java.net.Socket sock = server.accept();
                          java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
                             new java.io.BufferedInputStream(sock.getInputStream()))) {
+                        // Deadlock backstop, not an analysis cap (see IPC_READ_TIMEOUT_MS):
+                        // server.setSoTimeout only bounds accept(); without this, a hung child
+                        // blocks the parent forever on readObject()/q.take().
+                        sock.setSoTimeout(IPC_READ_TIMEOUT_MS);
                         if (prover == null) {
                             while (true) {
                                 Object o;
@@ -440,9 +470,23 @@ final class ItsExportPipeline {
                         st.setDaemon(true);
                         st.start();
                     }
+                    } finally {
+                        if (p.isAlive()) {
+                            p.destroyForcibly();
+                            try { p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS); }
+                            catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
+                        }
+                    }
                 }
             } else {
             java.util.List<Process> procs = new java.util.ArrayList<Process>(K);
+            // Guarantee every launched shard child is dead before an exception (reader
+            // error, accept() timeout, or a sibling's non-zero exit) leaves this block —
+            // otherwise the caller's plain-build fallback starts another heavy JVM while
+            // these orphans are still alive (the measured double-heavy-process OOM). A
+            // no-op on the normal path: every process has already exited via waitFor()
+            // below by the time this finally runs.
+            try {
             for (int id = 0; id < K; id++) {
                 java.util.List<String> cmd =
                         childCommand(args, "--__its-shard=" + port + "," + id + "," + K);
@@ -452,6 +496,10 @@ final class ItsExportPipeline {
             java.util.List<Thread> readers = new java.util.ArrayList<Thread>(K);
             for (int c = 0; c < K; c++) {
                 final java.net.Socket sock = server.accept();
+                // Deadlock backstop, not an analysis cap (see IPC_READ_TIMEOUT_MS): bounds
+                // readObject() the same way server.setSoTimeout bounds accept(), so a hung
+                // shard child cannot block this reader thread forever.
+                sock.setSoTimeout(IPC_READ_TIMEOUT_MS);
                 Thread rt = new Thread(() -> {
                     try (java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
                             new java.io.BufferedInputStream(sock.getInputStream()))) {
@@ -477,6 +525,15 @@ final class ItsExportPipeline {
             for (Process p : procs) {
                 int code = p.waitFor();
                 if (code != 0) throw new IOException("shard-export subprocess exited with " + code);
+            }
+            } finally {
+                for (Process p : procs) {
+                    if (p.isAlive()) {
+                        p.destroyForcibly();
+                        try { p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS); }
+                        catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
+                    }
+                }
             }
             }
             if (headers.isEmpty()) throw new IOException("no shard header received");
@@ -526,6 +583,13 @@ final class ItsExportPipeline {
             }
             return new Built(merged, prover == null ? null : prover.memo());
         }
+        } catch (Exception ex) {
+            // On the fallback path (the caller catches and rebuilds in-process) the prefetch
+            // daemon would otherwise keep materialising native Apron summaries (GB of RAM)
+            // for a build result nobody uses.
+            if (stateTask != null) stateTask.cancel(true);
+            throw ex;
+        }
     }
 
 
@@ -538,19 +602,26 @@ final class ItsExportPipeline {
      */
     private static Built streamItsExport(String[] args, Program program) throws Exception {
         // The child builds fragments callees-first so a method's closure arrives before the
-        // method; forwarded through childCommand's bcterm.* copy.
+        // method; forwarded through childCommand's bcterm.* copy. Restored in `finally` so a
+        // failure here (falling back to a plain build, possibly forking another child) never
+        // leaves the bottom-up build order stuck on for every later export in this process.
+        String prevStreamExport = System.getProperty("bcterm.streamExport");
         System.setProperty("bcterm.streamExport", "true");
+        Process p = null;
         try (java.net.ServerSocket server = new java.net.ServerSocket(
                 0, 1, java.net.InetAddress.getLoopbackAddress())) {
             server.setSoTimeout(120_000);
             java.util.List<String> cmd =
                     childCommand(args, "--__its-stream=" + server.getLocalPort());
-            Process p = new ProcessBuilder(cmd).inheritIO().start();
+            p = new ProcessBuilder(cmd).inheritIO().start();
             OverlapProver prover = new OverlapProver(program);
             ExportPayload payload;
             try (java.net.Socket sock = server.accept();
                  java.io.ObjectInputStream ois = new java.io.ObjectInputStream(
                     new java.io.BufferedInputStream(sock.getInputStream()))) {
+                // Deadlock backstop, not an analysis cap (see IPC_READ_TIMEOUT_MS): without it
+                // a hung child blocks the parent forever on readObject() inside prover.run.
+                sock.setSoTimeout(IPC_READ_TIMEOUT_MS);
                 payload = prover.run(ois);
             }
             int code = p.waitFor();
@@ -565,6 +636,18 @@ final class ItsExportPipeline {
                 }
             }
             return new Built(payload.result, prover.memo());
+        } finally {
+            // Guarantee the child is dead before an exception leaves this method — otherwise
+            // the caller's plain-build fallback starts another heavy JVM while this one is
+            // still alive (the measured double-heavy-process OOM). A no-op on the normal path:
+            // the process has already exited via waitFor() above.
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+                try { p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException ignore) { Thread.currentThread().interrupt(); }
+            }
+            if (prevStreamExport == null) System.clearProperty("bcterm.streamExport");
+            else System.setProperty("bcterm.streamExport", prevStreamExport);
         }
     }
 
@@ -594,7 +677,7 @@ final class ItsExportPipeline {
             System.setProperty("bcterm.injectSummariesFile", sumFile.getAbsolutePath());
             try {
                 int procs = Integer.getInteger("bcterm.exportProcs", 1).intValue();
-                if (procs > 1) return shardedItsExport(args, program, procs);
+                if (procs > 1) return shardedItsExport(args, program, procs, backend);
                 if (shouldStreamOverlap(program, dropAtExport, backend))
                     return streamItsExport(args, program);
                 return new Built(build(args, program, dropAtExport), null);

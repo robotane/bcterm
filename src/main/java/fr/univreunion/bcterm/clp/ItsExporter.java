@@ -828,8 +828,10 @@ public final class ItsExporter {
     public static void setStreamSink(StreamSink s) { streamSink = s; }
     private static volatile StreamSink streamSink;
 
-    /** K-process export shard selector: the sequential build loop builds only fragments
-     *  whose canonical index {@code i} satisfies {@code i % count == id}. {@code count=1}
+    /** K-process export shard selector: the sequential build loop builds only the fragments
+     *  assigned to shard {@code id} by the cost-balanced (LPT) partition over {@code count}
+     *  shards (see {@link #buildShardAssignment}) — NOT a round-robin {@code i % count == id}
+     *  residue, which left one shard carrying ~= the whole mono build. {@code count=1}
      *  (default) builds every fragment. Set (child-side) before {@link #export}; reset to
      *  {@code (0,1)} after. See {@link ItsExportPipeline#shardedItsExport}. */
     public static void setExportShard(int id, int count) { shardId = id; shardCount = count; }
