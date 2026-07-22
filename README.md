@@ -30,7 +30,9 @@ termination report* below).
 
 ## Reference papers
 
-PDFs are in `docs/references/`.
+Full citations, including the ranking and certification background, are in
+[`docs/references/`](docs/references/README.md). The PDFs themselves are under
+publisher copyright and are not redistributed here.
 
 | Stage        | Paper                                                                                                     | Package               |
 |--------------|----------------------------------------------------------------------------------------------------------|-----------------------|
@@ -90,7 +92,9 @@ solvers/koat/fetch.sh                            # downloads the static binary
 ## Running an analysis
 
 ```
-bcterm <Example.class | app.jar> [method] [--ranking | --portfolio | --irankfinder | --cti] [--koat] [--complexity] [--cross-check] [--certify]
+bcterm <Example.class | app.jar> [method] [--ranking | --portfolio | --irankfinder | --cti]
+        [--koat] [--complexity] [--report] [--report-json] [--cross-check] [--certify]
+        [--acyclic-stats] [--acyclic-list] [--proof-export=<method>]
 ```
 
 - the input is a single `.class` or a whole `.jar` (every class it contains);
@@ -100,8 +104,22 @@ bcterm <Example.class | app.jar> [method] [--ranking | --portfolio | --irankfind
 - `--irankfinder` = iRankFinder only; `--cti` = cTI only;
 - `--koat` = also dump each method's KoAT-format ITS next to the `.class`;
 - `--complexity` = also run KoAT2 for a worst-case runtime bound per method;
+- `--report` = grouped whole-program termination report (five buckets, with the
+  cause for each non-terminating or unproven method);
+- `--report-json` = the same report as dependency-free JSON for a CI gate; implies
+  `--report`;
 - `--cross-check` = cross-validate each verdict across the backends (read-only);
-- `--certify` = formally re-check each RaTI verdict with CeTA (read-only).
+- `--certify` = formally re-check each RaTI verdict with CeTA (read-only);
+- `--acyclic-stats` / `--acyclic-list` = how many methods are trivially acyclic (no
+  ranking proof needed) vs. cyclic — counts only, or the full per-method listing;
+- `--proof-export=<method>` = also write that method's proof (loop/call graph,
+  per-location invariants, ranking certificate or recurrent-set witness) as JSON;
+  `--proof-export=all` bundles every method, indexed by verdict.
+
+`bcterm --help` prints the full reference, including the 124 tuning switches
+registered in `Flags.java` (85 `-Dbcterm.*`, 34 `-Drati.*`, plus the `binterm.*`
+and `sct.*` prefixes); an unregistered `-D` switch is rejected rather than
+silently ignored.
 
 Apron is a JNI library, so **every** run needs the native lib path:
 
@@ -349,7 +367,12 @@ solvers/irankfinder.Dockerfile   slim CLI-only iRankFinder image
 solvers/koat/              KoAT2 static binary (fetch.sh) — complexity bounds
 solvers/ceta/              CeTA certifier (fetch.sh) + CPF/LTS schemas — --certify
 lib/                       Apron JNI native libraries
-docs/references/           PDFs of the reference papers
+docs/references/           full citations of the reference papers (no PDFs — publisher copyright)
+examples/                  paper-aligned example programs
+demo/                      end-to-end demo + the POJA deployment gate
+benchmarks/                measurement scripts + the Julia 2009 TPDB corpus
+attic/                     archived earlier pipeline, kept only for the javadoc
+                           cross-references in src/ — not built (absent from pom.xml)
 ```
 
 ## References
@@ -363,6 +386,9 @@ docs/references/           PDFs of the reference papers
 - Brockschmidt, Cook, Fuhs. *Better Termination Proving through Cooperation.* CAV 2013. *(the LTS cooperation-program method CeTA checks)*
 - Thiemann, Sternagel, et al. *IsaFoR/CeTA — a verified certifier for termination and complexity.* http://cl-informatik.uibk.ac.at/isafor/
 - Bagnara, Hill, Ricci, Zaffanella. *Precise Widening Operators for Convex Polyhedra.* SCP 2005.
+- Alias, Darte, Feautrier, Gonnord. *Multi-dimensional Rankings, Program Termination, and Complexity Bounds of Flowchart Programs.* SAS 2010.
+- Ben-Amram, Genaim. *On Multiphase-Linear Ranking Functions.* CAV 2017.
+- Podelski, Rybalchenko. *Transition Invariants.* LICS 2004.
 
 ## Contributors
 
