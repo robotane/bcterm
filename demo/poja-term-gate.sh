@@ -24,7 +24,7 @@
 # ---------------------------------------------------------------------------
 set -u
 JAR="${1:?usage: poja-term-gate.sh <app.jar>}"
-ROOT="/home/robotane/Projects/BCTerm-dev"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BCTERM="$ROOT/target/bcterm.jar"
 APRONLIB="$ROOT/solvers/rati/lib"
 [ -f "$JAR" ] || { echo "no such jar: $JAR"; exit 2; }

@@ -13,12 +13,20 @@ This product bundles several third-party components, each under its own licence:
   - org.ow2.asm:asm, asm-tree, asm-analysis — the ASM bytecode framework,
     licensed under the 3-Clause BSD License. See https://asm.ow2.io/ .
 
-This product also bundles, UNMODIFIED as to their licence terms and as
-separately-replaceable components, the Apron numerical abstract domain library
-and the GMP bindings:
+This product also bundles, as separately-replaceable components, the Apron
+numerical abstract domain library and the GMP bindings:
 
   - fr.inria.apron:apron  (lib/apron-0.9.13.jar, lib/libjapron.so)
   - fr.inria.apron:gmp    (lib/gmp-0.9.13.jar,   lib/libjgmp.so)
+
+MODIFICATIONS. As required by the LGPL, note that these four files are NOT the
+upstream releases. They are built from a locally patched japron fork, and the
+build outputs were further normalised for reproducibility: the Java classes are
+emitted at class-file version 61 (Java 17) with fixed archive timestamps, and
+the ELF .comment section was stripped from the shared objects. None of this
+changes the libraries' behaviour or their licence terms. Their upstream sources
+remain available at the address below; to substitute a stock or self-built
+Apron, replace the jars and the native libraries in lib/.
 
 Apron and GMP are licensed under the GNU Lesser General Public License (LGPL).
 See https://antoinemine.github.io/Apron/doc/ for their upstream sources and
